@@ -1,5 +1,6 @@
 // BufferGeometry and BufferAttribute (Three.js names). Attributes: "position" (3), "normal" (3), "uv" (2), "uv1" (2),
 // "tangent" (4), "color" (4 or 3). The index is a Uint16Array or Uint32Array.
+import { NovaError } from "../errors";
 import { Box3, Matrix3, Matrix4, Quaternion, Sphere, Vector3 } from "../math";
 
 let nextGeometryId = 1;
@@ -26,7 +27,21 @@ export function attributeValue(attr: BufferAttribute, index: number): number {
     return array[index] / (2 ** (8 * array.BYTES_PER_ELEMENT) - 1);
 }
 
-/** A typed array interpreted as items of `itemSize` numbers. */
+// Each consumer reads from its own revision. No consumer clears another's pending edits.
+const changes = new WeakMap<BufferAttribute, { start: number; end: number }[]>();
+const historyLength = 32;
+
+/** @internal Append complete item ranges since a cache revision, or return false for full refresh. */
+export function collectEdits(attribute: BufferAttribute, version: number, out: { start: number; end: number }[]): boolean {
+    const count = attribute.version - version;
+    if (!count) return true;
+    const history = changes.get(attribute);
+    if (!history || count < 0 || count > history.length) return false;
+    for (let i = history.length - count; i < history.length; i++) out.push(history[i]!);
+    return true;
+}
+
+/** A typed array interpreted as items of `itemSize` numbers. See {@link BufferAttribute.markUpdated} for local edits. */
 export class BufferAttribute {
     readonly isBufferAttribute = true;
     version = 0;
@@ -34,10 +49,33 @@ export class BufferAttribute {
         if (!Number.isSafeInteger(itemSize) || itemSize < 1 || array.length % itemSize !== 0) throw new Error(`BufferAttribute: array length ${array.length} is not a multiple of itemSize ${itemSize}`);
     }
     get count(): number { return this.array.length / this.itemSize; }
-    /** Mark once after a batch of in-place edits. Invalidates dependent uploads on all owners, position
-     * bounds and stale index groupings. Use setAttribute/setIndex to attach streams to their owners. */
+    /** Mark a complete stream change, including replacing the array or changing its layout.
+     * For in-place item ranges use {@link BufferAttribute.markUpdated} instead. */
     set needsUpdate(v: boolean) {
         if (!v) return;
+        changes.delete(this);
+        this.invalidate();
+    }
+    /** Publish in-place edits to all owners and {@link GpuGeometryCache} consumers, including Renderer.
+     * Start and count use zero-based vertex or index items. No needsUpdate or reset required.
+     * See {@link GpuGeometryCache.uploadedBytes} or {@link Renderer.graphicsSnapshot} for upload costs.
+     * Bounds and index groupings invalidate as for a full edit. Each cache merges overlapping ranges.
+     * After more than 32 missed edits, a full change or a layout change the affected buffer refreshes in full.
+     * NV-GEOMETRY-0001 rejects empty, fractional or out-of-bounds ranges before invalidation.
+     * @example
+     * positions.array.set(updatedXYZ, firstVertex * 3);
+     * positions.markUpdated(firstVertex, updatedXYZ.length / 3);
+     */
+    markUpdated(start: number, count = 1): void {
+        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(count) || start < 0 || count < 1 || start + count > this.count)
+            throw new NovaError("NV-GEOMETRY-0001", `markUpdated expects an item range inside [0, ${this.count}), got start=${start} count=${count}`);
+        let history = changes.get(this);
+        if (!history) changes.set(this, history = []);
+        if (history.length === historyLength) history.shift();
+        history.push({ start, end: start + count });
+        this.invalidate();
+    }
+    private invalidate(): void {
         this.version++;
         const refs = owners.get(this);
         if (!refs) return;
@@ -61,8 +99,30 @@ export class BufferAttribute {
     clone(): BufferAttribute { return new BufferAttribute(this.array.slice() as TypedArray, this.itemSize, this.normalized); }
 }
 
+// Only allocate block bounds for large, locally edited position streams. A removed extreme
+// must shrink the box again. Recompute changed blocks, then union their current extrema.
+const blockSize = 512;
+const localBounds = new WeakMap<BufferGeometry, { version: number; layout: number; boxes: Box3[] }>();
+
+function updateBlocks(g: BufferGeometry, p: BufferAttribute): Box3[] {
+    const layout = geometryLayoutVersion(g), count = Math.ceil(p.count / blockSize);
+    const old = localBounds.get(g), ranges: { start: number; end: number }[] = [];
+    const partial = old && old.layout === layout && old.boxes.length === count && old.version !== p.version &&
+        collectEdits(p, old.version, ranges);
+    const boxes = partial ? old!.boxes : [];
+    if (!partial) ranges.push({ start: 0, end: p.count });
+    for (const { start, end } of ranges) {
+        for (let block = Math.floor(start / blockSize); block * blockSize < end; block++) {
+            const first = block * blockSize * 3;
+            (boxes[block] ??= new Box3()).setFromArray(p.array.subarray(first, first + blockSize * 3));
+        }
+    }
+    localBounds.set(g, { layout, boxes, version: p.version });
+    return boxes;
+}
+
 /** Vertex and index data of a mesh. Use {@link EditableMesh.fromGeometry} for topology editing or
- * {@link GpuGeometryCache} for custom shader draws. Sample surfaces with {@link MeshSurfaceSampler}. Mark changed streams with BufferAttribute.needsUpdate. */
+ * {@link GpuGeometryCache} for custom shader draws. Sample surfaces with {@link MeshSurfaceSampler}. Publish edits with {@link BufferAttribute.markUpdated} or {@link BufferAttribute.needsUpdate}. */
 export class BufferGeometry {
     readonly isBufferGeometry = true;
     readonly id = nextGeometryId++;
@@ -133,16 +193,30 @@ export class BufferGeometry {
         return box;
     }
     computeBoundingSphere(): Sphere {
-        const box = this.computeBoundingBox();
-        const sphere = (this.boundingSphere ??= new Sphere());
+        const p = this.attributes.position;
+        const blocks = p && p.itemSize === 3 && p.count >= 4096 && changes.has(p) ? updateBlocks(this, p) : null;
+        const box = blocks ? (this.boundingBox ??= new Box3()).makeEmpty() : this.computeBoundingBox();
+        if (blocks) for (const bounds of blocks) box.union(bounds);
+        else localBounds.delete(this);
         const center = box.getCenter();
         let r2 = 0;
-        const p = this.attributes.position;
         if (p) {
+            // Only skip a block when even its farthest box corner cannot increase the exact radius.
             const v = new Vector3();
-            for (let i = 0; i < p.count; i++) r2 = Math.max(r2, v.set(p.getX(i), p.getY(i), p.getZ(i)).distanceToSquared(center));
+            for (let block = 0; block < (blocks?.length ?? 1); block++) {
+                const bounds = blocks?.[block];
+                if (bounds) {
+                    const { min, max } = bounds;
+                    const dx = Math.max(center.x - min.x, max.x - center.x);
+                    const dy = Math.max(center.y - min.y, max.y - center.y);
+                    const dz = Math.max(center.z - min.z, max.z - center.z);
+                    if (dx * dx + dy * dy + dz * dz <= r2) continue;
+                }
+                const start = block * blockSize, end = blocks ? Math.min(start + blockSize, p.count) : p.count;
+                for (let i = start; i < end; i++) r2 = Math.max(r2, v.set(p.getX(i), p.getY(i), p.getZ(i)).distanceToSquared(center));
+            }
         }
-        return sphere.set(center, Math.sqrt(r2));
+        return (this.boundingSphere ??= new Sphere()).set(center, Math.sqrt(r2));
     }
 
     /** Area-weighted smooth vertex normals from the triangles (replaces any existing normal attribute). */

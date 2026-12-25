@@ -408,6 +408,7 @@ export class Renderer {
     private lightGridNear = 0.1;
     private lightGridFar = 1000;
     private fogProjection: [number, number, number, number] = [0, 0, 0, 0];
+    private readonly depthProjection = new Matrix4();
     private projFocal: [number, number] = [1, 1];
     private perspective = true;
     private sceneY: [number, number] | null = null;
@@ -845,6 +846,8 @@ export class Renderer {
     private lastDrawables: Mesh[] = [];
 
     /** Last submitted graph, not GPU completion. Sizes in pixels; frame budget in ms. Null before first render.
+     * geometryUploadBytes counts CPU payload queued by the geometry cache during this render, excluding
+     * instances, materials, GPU deformation and acceleration structures. See {@link BufferAttribute.markUpdated}.
      * aoRequested is the switch. ao identifies the submitted separate visibility path ("screen", "ray" or null).
      * aoRadiusMeters is its float32 input. A submitted pass need not affect every pixel or the final image.
      * @example console.log(renderer.graphicsSnapshot());
@@ -940,11 +943,11 @@ export class Renderer {
         return { frame, kind: "mesh", triangle, instance: tag - 1 - range.start, ...range };
     }
 
-    private publishGraphics(): void {
+    private publishGraphics(geometryUploadBytes: number): void {
         const reference = this.modeName === "reference";
         const vendor = this.upscalerName === "dlss" || this.upscalerName === "fsr";
         const ao = reference ? null : this.rtaoActive ? "ray" : this.aoActive ? "screen" : null;
-        this.lastGraphics = { ...this.info, aoRequested: this.ao.enabled, ao, aoRadiusMeters: ao ? Math.fround(this.ao.radius) : null,
+        this.lastGraphics = { ...this.info, geometryUploadBytes, aoRequested: this.ao.enabled, ao, aoRadiusMeters: ao ? Math.fround(this.ao.radius) : null,
             toneMapping: this.toneOp[0], requestedMode: renderConfig.mode, mode: this.modeName, packageModes: renderConfig.packageModes,
             upscaler: reference || this.lookData ? "off" : vendor ? this.upscalerName : this.temporal ? "taa" : this.upscaling ? "spatial" : "off",
             denoiser: this.hybridLike ? (this.rayReconstruction ? "rr" : "nrd") : null,
@@ -1142,12 +1145,13 @@ export class Renderer {
         if (this.lookData && (this.modeName !== "raster" || this.upscaling || this.hdrOutput)) {
             throw new NovaError("NV-RENDER-0001", "look data needs SDR raster at output resolution");
         }
+        const uploaded = this.resources.uploadedBytes;
         this.atmosphereState?.beforeRender();
         this.prepare(scene, camera);
         this.graph.execute();
         this.frameIndex++;
         this.info.frame = this.frameIndex;
-        this.publishGraphics();
+        this.publishGraphics(this.resources.uploadedBytes - uploaded);
     }
 
     dispose(): void {
@@ -1715,7 +1719,7 @@ export class Renderer {
         this.prevJitter = this.jitter;
         const phases = this.jitterPhases;
         this.jitter = this.temporal ? [halton(this.frameIndex % phases + 1, 2) - 0.5, halton(this.frameIndex % phases + 1, 3) - 0.5] : [0, 0];
-        const proj = camera.projectionMatrix.clone();
+        const proj = this.depthProjection.copy(camera.projectionMatrix);
         this.projFocal = [proj.elements[0]!, proj.elements[5]!];
         this.perspective = proj.elements[11] === -1;
         const e = proj.elements;
@@ -1997,7 +2001,7 @@ export class Renderer {
         const screenAo = this.ao.enabled && !this.rtaoActive;
         if (!screenAo && !contact) return;
         // Hybrid mode traces its occlusion (the resolve pass); the screen space version then only serves the contact shadows.
-        this.ao.run(this.depth, this.frameBuffer!, [this.renderWidth, this.renderHeight], this.projFocal, this.frameIndex, screenAo);
+        this.ao.run(this.depth, this.frameBuffer!, [this.renderWidth, this.renderHeight], this.depthProjection, this.frameIndex, screenAo);
         this.aoActive = screenAo;
     }
 

@@ -7,7 +7,7 @@ import { buildMipChainRgba8 } from "../assets/mips";
 import { NovaError } from "../errors";
 import { packFiniteHalf } from "../math/half";
 import { Matrix4 } from "../math";
-import { attributeValue, geometryLayoutVersion, type BufferGeometry } from "../scene/geometry";
+import { attributeValue, collectEdits, geometryLayoutVersion, type BufferGeometry } from "../scene/geometry";
 import {
     Material, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, LeafMaterial, OpenPBRMaterial, SlangMaterial, DoubleSide, BackSide,
 } from "../scene/material";
@@ -97,22 +97,25 @@ function vertexChannels(g: BufferGeometry) {
         g.getAttribute("uv1"), g.getAttribute("tangent"), g.getAttribute("color")] as const;
 }
 
-function packIndices(g: BufferGeometry): Uint32Array {
+function packIndices(g: BufferGeometry, start = 0, end = g.indexCount): Uint32Array {
     const fail = (why: string): never => { throw new NovaError("NV-GEOMETRY-0001", `${g.name || g.type}: ${why}`); };
     const n = g.vertexCount;
     const idx = g.index;
     if (idx && (idx.itemSize !== 1 || idx.normalized)) fail("expected scalar non-normalized indices");
     if (!g.indexCount || g.indexCount % 3) fail("expected complete triangles");
-    if (idx) for (let i = 0; i < idx.count; i++) {
+    if (idx) for (let i = start; i < end; i++) {
         const v = idx.array[i];
         if (!Number.isInteger(v) || v < 0 || v >= n) fail(`index ${i} references invalid vertex ${v} of ${n}`);
     }
-    if (idx) return idx.array instanceof Uint32Array ? idx.array : Uint32Array.from(idx.array);
+    if (idx) {
+        const slice = idx.array.subarray(start, end);
+        return slice instanceof Uint32Array ? slice : Uint32Array.from(slice);
+    }
     return Uint32Array.from({ length: n }, (_, i) => i);
 }
 
 /** Builds the 64-byte-per-vertex layout of common.slang. */
-function packVertices(g: BufferGeometry, channels: ReturnType<typeof vertexChannels>): Float32Array {
+function packVertices(g: BufferGeometry, channels: ReturnType<typeof vertexChannels>, start = 0, end = g.vertexCount): Float32Array {
     const [pos, nrm, uv0, uv1, tan, col] = channels;
     const fail = (why: string): never => { throw new NovaError("NV-GEOMETRY-0001", `${g.name || g.type}: ${why}`); };
     if (!pos || pos.itemSize !== 3 || pos.normalized || !pos.count) return fail("expected non-normalized XYZ position data");
@@ -122,11 +125,11 @@ function packVertices(g: BufferGeometry, channels: ReturnType<typeof vertexChann
         if (channel && (channel.count !== n || channel.itemSize < size || channel.itemSize > max))
             fail(`expected '${name}' with ${size === max ? size : `${size} or ${max}`} components for ${n} vertices`);
     }
-    const out = new Float32Array(n * VERTEX_FLOATS);
+    const out = new Float32Array((end - start) * VERTEX_FLOATS);
     const outBits = new Uint32Array(out.buffer);
     const colScale = col && !col.normalized ? (col.array instanceof Uint8Array ? 1 / 255 : col.array instanceof Uint16Array ? 1 / 65535 : 1) : 1;
-    for (let i = 0; i < n; i++) {
-        const o = i * VERTEX_FLOATS;
+    for (let i = start; i < end; i++) {
+        const o = (i - start) * VERTEX_FLOATS;
         out[o] = pos.getX(i); out[o + 1] = pos.getY(i); out[o + 2] = pos.getZ(i);
         if (nrm) { out[o + 3] = attributeValue(nrm, i * 3); out[o + 4] = attributeValue(nrm, i * 3 + 1); out[o + 5] = attributeValue(nrm, i * 3 + 2); }
         if (uv0) { out[o + 6] = attributeValue(uv0, i * 2); out[o + 7] = attributeValue(uv0, i * 2 + 1); }
@@ -148,6 +151,21 @@ function packVertices(g: BufferGeometry, channels: ReturnType<typeof vertexChann
     return out;
 }
 
+type Range = { start: number; end: number };
+
+// Copy ranges before coalescing: the input records belong to a shared revision history.
+function merged(ranges: Range[], stride = 1, alignment = 1): Range[] {
+    const result: Range[] = [];
+    for (const range of ranges.sort((a, b) => a.start - b.start)) {
+        const start = Math.floor(range.start * stride / alignment) * alignment;
+        const end = Math.ceil(range.end * stride / alignment) * alignment;
+        const last = result[result.length - 1];
+        if (last && start <= last.end) last.end = Math.max(last.end, end);
+        else result.push({ start, end });
+    }
+    return result;
+}
+
 type PackedEntry = { gpu: GpuGeometry; layout: number; channels: number[]; index: number | undefined };
 
 /** Reuse {@link BufferGeometry} in custom GPU passes, with the same packed vertex format as Renderer.
@@ -165,13 +183,24 @@ export class GpuGeometryCache {
     private readonly geometries = new Map<number, PackedEntry>();
     private readonly streams = new Map<number, Map<string, { buffer: GpuBuffer; layout: number; version: number }>>();
 
+    private submitted = 0;
+    /** Cumulative CPU payload bytes queued by this cache's geometry writes, including raw stream padding.
+     * Subtract before/after values to measure {@link BufferAttribute.markUpdated}. Excludes GPU copies and acceleration structures. */
+    get uploadedBytes(): number { return this.submitted; }
+
+    private writeGeometry(buffer: GpuBuffer, data: ArrayBufferView, offset = 0): void {
+        buffer.write(data, offset);
+        this.submitted += data.byteLength;
+    }
+
     /** Triangle data: uint32 indices and 64-byte vertices (float32 XYZ, normal, UV0, tangent, UV1, half RGBA).
      * Supply complete triangles, non-normalized XYZ and one value per vertex for each included channel.
      * Normalized integer channels decode before packing. Uint8/16 colors always use [0,1].
      * NV-GEOMETRY-0001 reports invalid layouts and out-of-bounds indices on CPU meshes.
      * Other attributes stay on the CPU until requested via {@link GpuGeometryCache.getAttributeBuffer}.
      * Edits marked via {@link BufferAttribute.needsUpdate} re-upload the affected buffer only. Standard
-     * vertex channels share one interleaved buffer. Changing the vertex count also revalidates indices.
+     * vertex channels share one interleaved buffer. {@link BufferAttribute.markUpdated} rewrites only changed
+     * records in place while history is available. Reacquire after edits. Vertex count changes revalidate indices.
      * GPU-deformed buffers are borrowed from their owner. Update deformation before the draw. */
     getGeometry(g: BufferGeometry): GpuGeometry {
         // Geometries deformed on the GPU (SkinnedMesh) own their vertex buffer.
@@ -191,14 +220,24 @@ export class GpuGeometryCache {
             previous.gpu.version = g.version;
             return previous.gpu;
         }
-        const vertices = keepVertices ? null : channels ? packVertices(g, channels) : baked.bakedVertices;
-        const indices = keepIndices ? null : channels ? packIndices(g) : baked.bakedIndices;
+        // Stage and validate every changed range before modifying any GPU buffer, including mixed index/vertex edits.
+        const vertexRanges: Range[] = [], indexRanges: Range[] = [];
+        const patchVertices = reusable && !keepVertices && channels.every((channel, i) =>
+            !channel || collectEdits(channel, previous.channels[i]!, vertexRanges));
+        const patchIndices = reusable && !keepIndices && g.index && previous.index !== undefined &&
+            previous.gpu.indexCount === g.indexCount && collectEdits(g.index, previous.index, indexRanges);
+        const vertices = keepVertices || patchVertices ? null : channels ? packVertices(g, channels) : baked.bakedVertices;
+        const indices = keepIndices || patchIndices ? null : channels ? packIndices(g) : baked.bakedIndices;
+        const vertexWrites = patchVertices ? merged(vertexRanges).map(({ start, end }) =>
+            ({ data: packVertices(g, channels!, start, end), offset: start * VERTEX_FLOATS * 4 })) : [];
+        const indexWrites = patchIndices ? merged(indexRanges).map(({ start, end }) =>
+            ({ data: packIndices(g, start, end), offset: start * 4 })) : [];
         const accel = rayTracingSupported() ? BufferUsage.AccelInput : 0;
         const created: GpuBuffer[] = [];
         const upload = (label: string, data: Float32Array | Uint32Array, extra = 0): GpuBuffer => {
             const buffer = createBuffer({ size: Math.max(data.byteLength, 16), usage: BufferUsage.Storage | BufferUsage.CopyDst | extra, name: `${label} ${g.type}#${g.id}` });
             created.push(buffer);
-            buffer.write(data);
+            this.writeGeometry(buffer, data);
             return buffer;
         };
         let entry: GpuGeometry;
@@ -207,6 +246,14 @@ export class GpuGeometryCache {
                 indices: indices ? upload("indices", indices, accel) : previous!.gpu.indices,
                 indexCount: g.indexCount, vertexCount: g.vertexCount, version: g.version };
             if (baked.bakedSkin) entry.skinInputs = upload("skin inputs", baked.bakedSkin);
+            for (const write of vertexWrites) this.writeGeometry(entry.vertices, write.data, write.offset);
+            for (const write of indexWrites) this.writeGeometry(entry.indices, write.data, write.offset);
+            // SceneAccel keys BLASes by GpuGeometry. Position or index changes need a new key even
+            // when the same GPU allocation is reused. Pure shading edits can keep their BLAS.
+            if (patchVertices && keepIndices && versions[0] === previous!.channels[0]) {
+                entry = previous!.gpu;
+                entry.version = g.version;
+            }
         } catch (error) {
             for (const buffer of created) buffer.dispose();
             throw error;
@@ -219,6 +266,7 @@ export class GpuGeometryCache {
     /** Bind an attribute as a raw ByteAddressBuffer without layout conversion or packing the rest of the mesh.
      * Exact typed-array bytes in vertex order, with zero padding to a multiple of four. Read itemSize,
      * array.BYTES_PER_ELEMENT and normalized from the attribute. Custom shaders decide how to interpret it.
+     * {@link BufferAttribute.markUpdated} patches only the covering four-byte words while history is available.
      * @example const weights = cache.getAttributeBuffer(geometry, "weights"); */
     getAttributeBuffer(g: BufferGeometry, name: string): GpuBuffer {
         const channel = g.getAttribute(name);
@@ -230,15 +278,23 @@ export class GpuGeometryCache {
         if (previous && previous.layout === layout && previous.version === channel.version) return previous.buffer;
         const array = channel.array;
         const size = Math.ceil(array.byteLength / 4) * 4;
+        const ranges: Range[] = [];
+        const bytes = (start: number, end: number): Uint8Array => {
+            const data = new Uint8Array(array.buffer, array.byteOffset + start, Math.min(end, array.byteLength) - start);
+            if (end <= array.byteLength) return data;
+            const padded = new Uint8Array(end - start);
+            padded.set(data);
+            return padded;
+        };
+        if (previous && previous.layout === layout && previous.buffer.size === size && collectEdits(channel, previous.version, ranges)) {
+            for (const { start, end } of merged(ranges, channel.itemSize * array.BYTES_PER_ELEMENT, 4))
+                this.writeGeometry(previous.buffer, bytes(start, end), start);
+            previous.version = channel.version;
+            return previous.buffer;
+        }
         const buffer = createBuffer({ size, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: `${name} ${g.type}#${g.id}` });
-        try {
-            if (size === array.byteLength) buffer.write(array);
-            else {
-                const padded = new Uint8Array(size);
-                padded.set(new Uint8Array(array.buffer, array.byteOffset, array.byteLength));
-                buffer.write(padded);
-            }
-        } catch (error) { buffer.dispose(); throw error; }
+        try { this.writeGeometry(buffer, bytes(0, size)); }
+        catch (error) { buffer.dispose(); throw error; }
         previous?.buffer.dispose();
         if (!streams) this.streams.set(g.id, streams = new Map());
         streams.set(name, { buffer, layout, version: channel.version });

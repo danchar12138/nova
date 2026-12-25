@@ -1,6 +1,7 @@
 // Screen space ambient occlusion with bent normals (GTAO). Runs between the visibility pass and the lighting pass; the
 // lighting multiplies the diffuse and specular ambient terms with it. Shaders: gtao_depth, gtao, gtao_blur.
 import { renderConfig } from "../app";
+import type { Matrix4 } from "../math";
 import { NovaError } from "../errors";
 import {
     ComputePipeline, GpuBuffer, GpuTexture, TextureUsage, createComputePipeline, createTexture,
@@ -82,22 +83,30 @@ export class AmbientOcclusion {
     get texture(): GpuTexture | null { return this.result; }
 
     /** Trace a project-owned perspective depth texture without constructing Renderer or a frame buffer.
-     * Sampled 2D r32float or r16float. Positive forward meters, zero for sky. Focal = positive projection
-     * scales [P00,P11] for a centered frustum. Frame selects a 64-phase pattern. Pass false to skip the 5x5 filter.
+     * Sampled 2D r32float or r16float. Positive forward meters, zero for sky. Pass the perspective
+     * projection matrix used to draw depth, including lens shift and jitter (clip W = -view Z, no skew),
+     * or positive [P00,P11] for a centered frustum. Frame selects a 64-phase pattern. False skips the 5x5 filter.
      * Returns borrowed RGBA16F (visibility, view-space bent normal XYZ) until resize/dispose, overwritten on reuse.
      * Up to 2*slices*steps samples per pixel. Search limited to 256 pixels, skipped below 1.5 pixels.
      * No offscreen or hidden surfaces. Missing depth derivatives assume zero slope on that axis.
      * NV-RENDER-0001 rejects invalid texture, camera or sampling settings.
      * @example
      * const ao = new AmbientOcclusion();
-     * const visibility = ao.fromLinearDepth(meters, [projection.elements[0], projection.elements[5]], frame);
+     * const visibility = ao.fromLinearDepth(meters, camera.projectionMatrix, frame);
      * shade.dispatchThreads({ visibility }, [meters.width, meters.height]);
      * ao.dispose();
      */
-    fromLinearDepth(depth: GpuTexture, focal: readonly [number, number], frameIndex = 0, blur = true): GpuTexture {
+    fromLinearDepth(depth: GpuTexture, projection: Matrix4 | readonly [number, number], frameIndex = 0, blur = true): GpuTexture {
         if (depth.disposed || depth.depth !== 1 || depth.arrayLayers !== 1 || !(depth.usage & TextureUsage.Sampled) ||
             (depth.format !== "r32float" && depth.format !== "r16float"))
             throw new NovaError("NV-RENDER-0001", "AO requires live Sampled 2D r32float or r16float forward depth in meters");
+        if (!projection || typeof projection !== "object")
+            throw new NovaError("NV-RENDER-0001", "AO requires a perspective matrix or [P00,P11]");
+        const e = "elements" in projection ? projection.elements : null;
+        if (e && (e[11] !== -1 || e[15] !== 0 || e[1] !== 0 || e[4] !== 0 || e[12] !== 0 || e[13] !== 0 ||
+            e[3] !== 0 || e[7] !== 0 || !Number.isFinite(Math.fround(e[8]!)) || !Number.isFinite(Math.fround(e[9]!))))
+            throw new NovaError("NV-RENDER-0001", "AO needs an unskewed perspective projection with finite lens shift and clip W = -view Z");
+        const focal = "elements" in projection ? [projection.elements[0]!, projection.elements[5]!] : projection;
         if (focal.length !== 2 || !focal.every(v => Number.isFinite(v) && Math.fround(v) > 0 && Number.isFinite(Math.fround(v))) ||
             !Number.isSafeInteger(frameIndex) || frameIndex < 0 || typeof blur !== "boolean")
             throw new NovaError("NV-RENDER-0001", "AO requires positive perspective scales, a nonnegative frame integer and boolean blur");
@@ -108,6 +117,7 @@ export class AmbientOcclusion {
         this.raw ??= this.target(size, "rgba16float", "raw");
         this.tracePipeline ??= createComputePipeline({ file: "nova/gtao.slang", entry: "main", name: "nova gtao" });
         this.tracePipeline.dispatchThreads({ viewDepth: depth, output: this.raw.uav, size, focal: [focal[0], focal[1]],
+            shift: e ? [e[8]!, e[9]!] : [0, 0],
             radius: this.radius, falloff: this.falloff, slices: this.slices, steps: this.steps, frameNumber: frameIndex % 64 }, size);
         if (!blur) { this.result = this.raw; return this.raw; }
         this.blurred ??= this.target(size, "rgba16float", "filtered");
@@ -126,10 +136,10 @@ export class AmbientOcclusion {
     }
 
     /**
-     * Computes the occlusion of the frame that `depth` (reversed z, Sampled) holds. `focal` is the projection scale (the camera's
-     * projection matrix elements [0] and [5]); only perspective cameras are supported.
+     * Computes the occlusion of the frame that `depth` (reversed z, Sampled) holds. Match the perspective projection
+     * used to write the depth buffer, as for {@link AmbientOcclusion.fromLinearDepth}.
      */
-    run(depth: GpuTexture, frame: GpuBuffer, size: readonly [number, number], focal: readonly [number, number], frameIndex: number, occlusion = true): void {
+    run(depth: GpuTexture, frame: GpuBuffer, size: readonly [number, number], projection: Matrix4 | readonly [number, number], frameIndex: number, occlusion = true): void {
         if (size[0] !== depth.width || size[1] !== depth.height)
             throw new NovaError("NV-RENDER-0001", "AO size must match the depth texture");
         this.prepare(size);
@@ -142,7 +152,7 @@ export class AmbientOcclusion {
             this.touch.dispatch({ buffer: this.linear }, [1]);
             return;
         }
-        this.fromLinearDepth(this.linear!, focal, frameIndex);
+        this.fromLinearDepth(this.linear!, projection, frameIndex);
     }
 
     private target(size: readonly [number, number], format: string, role: string): GpuTexture {

@@ -8,6 +8,7 @@ struct Params
     DescriptorHandle<RWTexture2D<float4>> output;
     uint2 size;
     float2 focal;          // projection scale (proj[0][0], proj[1][1])
+    float2 shift;          // proj[0][2], proj[1][2], including jitter
     float radius;          // meters
     float falloff;         // fraction of the radius over which samples fade out
     uint slices;
@@ -24,7 +25,7 @@ float3 viewPosition(Texture2D<float> depthTex, int2 px, float2 invSize, float2 f
     float d = depthTex.Load(int3(px, 0));
     valid = d > 0.0;
     float2 ndc = (float2(px) + 0.5) * invSize * float2(2, -2) + float2(-1, 1);
-    return float3(ndc.x * d / focal.x, ndc.y * d / focal.y, -d);
+    return float3((ndc + p.shift) * d / focal, -d);
 }
 
 float hash12(uint2 v, uint seed)

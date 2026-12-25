@@ -96,3 +96,37 @@ it("ambient visibility > a moving perspective camera keeps an open plane lit and
         expect(renderer.graphicsSnapshot()?.ao).toBe(null);
     } finally { renderer.dispose(); }
 });
+
+it("ambient visibility > bent normals match the surface under lens shift and temporal jitter", async () => {
+    const width = 96, height = 64, angle = 0.36;
+    const renderer = new Renderer({ width, height, present: false, upscaler: "off" });
+    renderer.mode = "raster"; renderer.autoExposure = false;
+    renderer.gi.enabled = renderer.caustics.enabled = false;
+    renderer.ao.enabled = true;
+    const camera = new PerspectiveCamera(50, width / height, 0.01, 100), scene = new Scene();
+    camera.position.z = 3;
+    const plane = new Mesh(new PlaneGeometry(40, 40).rotateY(angle), new MeshPhysicalMaterial({ side: DoubleSide }));
+    scene.add(plane);
+    const rows: number[] = [];
+    try {
+        for (const aa of ["none", "taa"] as const) for (const shift of [-0.55, 0, 0.55]) {
+            renderer.antialiasing = aa;
+            camera.projectionMatrix.elements[8] = shift;
+            camera.projectionMatrix.elements[9] = -0.25 * shift;
+            camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+            renderer.render(scene, camera);
+            const image = await renderer.ao.texture!.read();
+            const bits = new Uint16Array(image.data);
+            let worst = 0;
+            for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+                const v = bits[y * image.rowPitch / 2 + x * 4 + 1]!, e = (v >>> 10) & 31;
+                if (v >= 0x7c00) throw new Error("invalid positive normal X");
+                const nx = ((v & 1023) + (e ? 1024 : 0)) * 2 ** (Math.max(1,e)-25);
+                worst = Math.max(worst, Math.abs(nx - Math.sin(angle)));
+            }
+            rows.push(worst);
+        }
+        fs.writeFile(".nova/ambient-shift.json", JSON.stringify(rows));
+        expect(Math.max(...rows)).toBeLessThan(0.001);
+    } finally { renderer.dispose(); }
+});

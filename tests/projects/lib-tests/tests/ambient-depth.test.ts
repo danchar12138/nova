@@ -1,4 +1,4 @@
-import { AmbientOcclusion, createTexture, encodePng, fs, TextureUsage, type GpuTexture } from "nova";
+import { AmbientOcclusion, createTexture, encodePng, fs, Matrix4, TextureUsage, type GpuTexture } from "nova";
 import { expect, it } from "nova/test";
 
 async function readVisibility(texture: GpuTexture, expectedNormalX?: number): Promise<number[]> {
@@ -83,6 +83,10 @@ it("ambient depth > rejects ambiguous inputs before dispatch", () => {
     try {
         expect(() => { ao.radius = 1e-60; }).toThrow("radius");
         expect(() => { ao.intensity = -1; }).toThrow("intensity");
+        expect(() => ao.fromLinearDepth(depth, new Matrix4())).toThrow("perspective");
+        const invalid = new Matrix4().makePerspectiveInfiniteReverseZ(1,1,0.1);
+        invalid.elements[8] = Infinity;
+        expect(() => ao.fromLinearDepth(depth, invalid)).toThrow("shift");
         expect(() => ao.fromLinearDepth(depth, [1, 0])).toThrow("perspective");
         expect(() => ao.fromLinearDepth(depth, [1, 1], -1)).toThrow("frame");
         ao.slices = 5;
@@ -95,4 +99,21 @@ it("ambient depth > rejects ambiguous inputs before dispatch", () => {
         expect(() => ao.fromLinearDepth(depth, [1, 1])).toThrow("Sampled");
         expect(ao.texture).toBe(null);
     } finally { ao.dispose(); if (!depth.disposed) depth.dispose(); }
+});
+
+it("ambient depth > shifted project depth reconstructs the same view normal", async () => {
+    const width = 81, height = 49, depth = createTexture({ width, height, format: "r32float", usage });
+    const ao = new AmbientOcclusion(), projection = new Matrix4().makePerspectiveInfiniteReverseZ(1, width / height, 0.1);
+    const slope = 0.35, e = projection.elements;
+    try {
+        for (const shift of [-0.6, 0, 0.4]) {
+            e[8] = shift;
+            depth.write(Float32Array.from({ length: width*height }, (_, i) => {
+                const x = ((i % width + 0.5) * 2 / width - 1 + shift) / e[0]!;
+                return 2 / (1 + slope * x);
+            }));
+            const values = await readVisibility(ao.fromLinearDepth(depth, projection), -slope / Math.hypot(1,slope));
+            expect(Math.min(...values)).toBeGreaterThan(0.999);
+        }
+    } finally { ao.dispose(); depth.dispose(); }
 });
