@@ -98,7 +98,7 @@ export class Raycaster {
         this.far = far;
     }
     set(origin: Vector3, direction: Vector3): void { this.ray.set(origin, direction); }
-    /** `coords` are normalized device coordinates: x and y in -1..1, y up. */
+    /** Build a picking ray (鼠标点选场景物体) from normalized device coordinates x,y in -1..1, y up. Then call {@link Raycaster.intersectObject} for hits. */
     setFromCamera(coords: Vector2 | { x: number; y: number }, camera: Camera): void {
         camera.updateWorldMatrix(true, false);
         if (camera instanceof PerspectiveCamera) {

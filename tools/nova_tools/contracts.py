@@ -148,8 +148,8 @@ def project_fields(root=REPO):
         'runtime': dict(type='array', items=dict(type='string', choices=list(PACKAGE_RUNTIME)), unique=True,
                         default=list(PACKAGE_RUNTIME), description='Vendor runtimes to ship. [] omits both.'),
         'include': dict(type='array', items=dict(type='string'), description='Extra project-relative globs applied after exclusions.'),
-        'exclude': dict(type='array', items=dict(type='string'), description='Patterns against project-relative archive paths.'),
-        'icon': dict(type='string', description='Project-relative executable icon (.ico).'),
+        'exclude': dict(type='array', items=dict(type='string'), description='Exclude resources from the package (打包时排除资源) by project-relative path pattern, before include.'),
+        'icon': dict(type='string', description='Exported application icon (程序图标), project-relative .ico path.'),
         **{key: dict(type='string', description='Executable version information.') for key in ('description', 'version', 'company', 'copyright')},
     }
     return sections

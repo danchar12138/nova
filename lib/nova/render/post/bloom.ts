@@ -27,7 +27,7 @@ export class Bloom extends PostEffect {
     radius = 0.65;
     /** Number of pyramid levels (1 to 8); the smallest level never goes below 2 pixels. */
     levels = 6;
-    /** Radiance (1.0 = diffuse white under exposure 1) below which a pixel does not bloom. 0 = no threshold (the energy conserving default). */
+    /** Bloom threshold (泛光，亮度阈值). Pixels below this radiance do not bloom. 1.0 is diffuse white at exposure 1. 0 = no threshold (the energy conserving default). */
     threshold = 0;
 
     private downPipeline: ComputePipeline | null = null;

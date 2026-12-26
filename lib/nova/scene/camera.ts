@@ -44,7 +44,7 @@ export class PerspectiveCamera extends Camera {
     }
 }
 
-/** An orthographic camera; `left/right/top/bottom` are view-space extents in meters. */
+/** Orthographic projection (正交投影，远近物体保持相同投影比例，远处与近处等大). `left/right/top/bottom` are view-space extents in meters. */
 export class OrthographicCamera extends Camera {
     readonly isOrthographicCamera = true;
 

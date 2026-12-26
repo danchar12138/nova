@@ -694,7 +694,7 @@ export class BufferGeometry {
         return g;
     }
     /**
-     * Moves every vertex by (x, y, z) meters, in place.
+     * Offset all vertices in place by metres (调整旋转中心、转轴、枢轴). To put local point p at the origin, translate by -p. Clone shared geometry first.
      *
      * @example
      * new BoxGeometry(1, 1, 1).translate(0, 0.5, 0);   // pivot at the bottom face

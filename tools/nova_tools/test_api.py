@@ -189,6 +189,28 @@ class ApiLookupTests(unittest.TestCase):
         self.assertTrue(result["matches"], query)
         return result["matches"]
 
+    def test_long_queries_expose_literal_evidence_with_and_without_vectors(self):
+        questions = {'how can I keep pixel art sharp when zooming in': 'Texture.magFilter',
+                     'attach an object to an animated hand bone': 'Animator.boneMatrix',
+                     '怎么把门的旋转中心移到门轴上': 'BufferGeometry.translate',
+                     '怎么在攻击动画挥到一半时触发事件': 'Animator.onMarker',
+                     '怎么看当前画面一共提交了多少次绘制': 'ctl.perf.get',
+                     '运行时怎么把物体的碰撞范围画出来': 'DebugView.physics',
+                     '正式打包时怎么排除测试用的资源': 'nova.json.package.exclude'}
+        unrelated = ['怎么把扫描的合同转成可编辑文档', 'remove duplicate contacts from my phone',
+                     'how to set up automatic replies for vacation emails']
+        for model in ('off', ''):
+            with patch.dict(os.environ, NOVA_API_MODEL=model):
+                results = lookup(['search ' + q for q in [*questions, *unrelated]])['results']
+            for q, result in zip(questions, results):
+                self.assertTrue(result['partial'], q)
+                hit = result['matches'][0]
+                self.assertEqual(hit['name'], questions[q], q)
+                self.assertTrue(hit['matched'] and all(t in q for t in hit['matched']), q)
+            for result in results[len(questions):]:
+                self.assertFalse(result['matches'] or result['semantic'].get('suggestions'), result['query'])
+        self.assertEqual(self.exact('DeformedGeometry.translate')[0]['name'], 'DeformedGeometry.translate')
+
     def test_offline_semantics_are_traceable_and_separate_from_literal_matches(self):
         with patch.dict(os.environ, NOVA_API_MODEL=''):
             rows = lookup(['search ' + term for term in ('sea waves', '天空', '风速', '体积雾', '倒角', '光追反射', '何以解忧')])['results']

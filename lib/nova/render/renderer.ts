@@ -181,7 +181,7 @@ interface CoverageLayers {
 /** Per-frame statistics, like Three.js `renderer.info.render`. */
 export interface RendererInfo {
     frame: number;
-    /** Logical instance draws before culling, counted once across spatial samples. See graphicsSnapshot().spatialSamples. */
+    /** Logical instance draws before culling (实例数量), counted once across spatial samples. For recorded draw commands see ctl perf.get display.output.last.draws. */
     drawCalls: number;
     triangles: number;
     instances: number;
@@ -2868,7 +2868,7 @@ export class Renderer {
         value?.attach(this.effects, "fog");
     }
 
-    /** Volumetric fog and light shafts (体积雾, off until `renderer.fog.enabled = true`); runs in `effects` after the aerial perspective. */
+    /** Volumetric fog and light shafts fade distant objects (体积雾, off until `renderer.fog.enabled = true`); runs in `effects` after the aerial perspective. */
     get fog(): VolumetricFog {
         if (!this.fogState) {
             this.fogState = this.effects.add(new VolumetricFog());

@@ -368,7 +368,7 @@ export class Physics {
         for (const listener of [...this.contactListeners]) listener(contact);
     }
 
-    /** Calls `listener` for contacts of bodies created with `contactEvents: true`, and for every sensor overlap. @returns an unsubscribe function. */
+    /** Report sensorBegin/sensorEnd for trigger volumes (进入或离开区域的触发事件) and contacts (接触) on bodies with `contactEvents: true`. @returns an unsubscribe function. */
     onContact(listener: (contact: Contact) => void): () => void {
         this.contactListeners.add(listener);
         return () => void this.contactListeners.delete(listener);

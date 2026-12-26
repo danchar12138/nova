@@ -791,7 +791,7 @@ export class EditableMesh {
         return sides;
     }
 
-    /** Advance a face along its outward normal by positive metres. Returns the new wall IDs. */
+    /** Extrude one mesh face (沿法线向外挤出单个面) by positive metres along its outward normal. Returns the new wall IDs. */
     extrudeFace(id: number, distance: number): number[] {
         positive(distance, id, "distance");
         return this.raise(id, 0, distance);

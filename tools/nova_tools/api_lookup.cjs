@@ -161,20 +161,27 @@ function fragments(q, term) {
 function partialHits(q, pool) {
     const aliases = Object.entries(hints).filter(([key]) => /\p{Script=Han}/u.test(key) && q.includes(key));
     const candidates = [], locations = new Set(), supported = new Set();
+    const long = (q.match(/\p{Script=Han}/gu) || []).length >= 10;
     for (const row of [...pool, ...(input.discovery || [])]) {
         if (row.qualified_only || (row.module === "nova-native" && !row.type_users && input.module !== "nova-native")) continue;
         const terms = (row.doc || row.summary || "").match(/\p{Script=Han}{2,}/gu) || [];
         for (const [key, name] of aliases) if (row.name.toLowerCase() === name) terms.push(key);
         if (!terms.length) continue;
         if (row.name.endsWith(".constructor") && byName.get(ownerOf(row.name))?.doc === row.doc) continue;
-        const parts = [...new Set(terms.flatMap(t => fragments(q,t)))];
+        const parts = [...new Set(terms.flatMap(t => fragments(q,t)).map(t => t.replace(/^[的个了]|[的了]$/gu, ""))
+            .filter(t => [...t].length >= 2))];
         if (!parts.length) continue;
         const location = `${row.source}:${row.line}:${row.name.split(".").at(-1)}`;
         if (locations.has(location)) continue;
         locations.add(location);
         const matched = parts.filter(t => !parts.some(other => other !== t && other.includes(t)));
-        const score = matched.reduce((n,t) => n + t.length ** 2 + Number(terms.includes(t)), 0);
+        // A continuous phrase beats the same characters in scattered fragments.
+        // Give independent evidence a bonus only across gaps in the request.
+        const ordered = matched.slice().sort((a,b) => q.indexOf(a) - q.indexOf(b));
+        const score = ordered.reduce((n,t,i) => n + t.length ** 2 + Number(terms.includes(t)) +
+            (i && q.indexOf(t) > q.indexOf(ordered[i-1]) + ordered[i-1].length ? 9 : 0), 0);
         const weak = matched.length === 1 && !terms.includes(matched[0]);
+        if (long && weak && matched[0].length === 2 && !aliases.some(([key]) => key === matched[0])) continue;
         if (!weak) for (const t of matched) supported.add(t);
         candidates.push({row, matched, score, weak});
     }
@@ -184,7 +191,58 @@ function partialHits(q, pool) {
         (!supported.size || [...matched[0]].length > 2)));
 }
 const headline = row => (row.doc || row.summary || "").split(/\r?\n|(?<=[.!?])\s/)[0];
-const nameWords = row => row.name.replace(/([a-z])([A-Z])/g, "$1 $2").replaceAll(".", " ").toLowerCase();
+const splitName = name => name.replace(/([a-z])([A-Z])/g, "$1 $2").replaceAll(".", " ").toLowerCase();
+
+const nameWords = row => splitName(row.name);
+
+// Long requests rarely use exactly the vocabulary of a declaration. Require at least
+// two distinct content words, and count each source location once in term frequencies.
+const filler = new Set(("a about all along an and are as at be been being by can could do does each for from get has have how i if in " +
+    "into is it its just like make most my of on one only or out over so set than that the their them then there these they this through " +
+    "to up use using was what when where which while who whose why will with without would you your").split(" "));
+const wordsOf = text => (text.toLowerCase().match(/[a-z0-9]+/g) || []).filter(w => w.length > 1 && !filler.has(w));
+let englishIndex;
+function wordHits(q) {
+    const words = [...new Set(wordsOf(q))];
+    if (words.length < 2 || words.length > 32) return [];
+    if (!englishIndex) {
+        englishIndex = new Map();
+        const locations = new Set();
+        for (const row of [...rows, ...(input.discovery || [])]) {
+            if (row.qualified_only || (row.module === 'nova-native' && !row.type_users) || row.name.endsWith('.constructor')) continue;
+            const id = `${row.source}:${row.line}:${row.name.split('.').at(-1)}`;
+            if (locations.has(id)) continue;
+            locations.add(id);
+            const terms = new Set(wordsOf(nameWords(row) + " " + headline(row).slice(0,180)));
+            for (const term of terms) {
+                if (!englishIndex.has(term)) englishIndex.set(term, []);
+                englishIndex.get(term).push(row);
+            }
+        }
+    }
+    const hits = new Map();
+    for (const word of words) {
+        const found = englishIndex.get(word) || [];
+        if (!found.length) continue;
+        const weight = Math.log1p(rows.length / found.length);
+        for (const row of found) {
+            if (!hits.has(row)) hits.set(row, {row, matched:[], score:0});
+            const hit = hits.get(row);
+            hit.matched.push(word);
+            hit.score += weight * (nameWords(row).split(' ').includes(word) ? 1.25 : 1);
+        }
+    }
+    // A two-word fragment in a narrative needs an anchor in the symbol or
+    // a literal phrase in the summary. Generic prose alone is weak evidence.
+    return [...hits.values()].filter(({matched, row}) => {
+        if (matched.length >= 3) return true;
+        if (matched.length < 2 || !matched.some(w => englishIndex.get(w).length * 100 < rows.length)) return false;
+        const names = wordsOf(nameWords(row));
+        const phrase = matched.join(" ");
+        return words.length <= 5 || matched.some(w => names.includes(w)) ||
+            (q.includes(phrase) && headline(row).toLowerCase().includes(phrase));
+    });
+}
 
 // When the visible declaration already covers the entire query, avoid suggestions
 // driven by just one generic word. Keep semantic fallback on partial matches.
@@ -207,7 +265,14 @@ function semantic(text, scored, base, limit, covered) {
         if (text.length > 1024) info.truncated = true;
         const matches = new Map(scored.map(m => [m.row, m]));
         info.suggestions = [];
-        const cutoff = Math.max(0.45, (ranked[0]?.score ?? 0) - 0.1);
+        const words = new Set(wordsOf(text));
+        const long = words.size >= 4 || (text.match(/\p{Script=Han}/gu) || []).length >= 10;
+        // Sparse prose can still have a technical anchor: a literal match, or
+        // a public type shared with the closest result.
+        const top = ranked[0]?.row.name.split(".")[0];
+        const supported = scored.length || (top && /^[A-Z]/.test(top) &&
+            wordsOf(splitName(top)).some(w => words.has(w) && w.length >= 4));
+        const cutoff = Math.max(long && !supported ? 0.53 : 0.45, (ranked[0]?.score ?? 0) - 0.1);
         const suggestions = !covered && (!scored.length || base.partial || /\s/.test(text));
         for (const {row, score, via} of ranked) {
             const match = matches.get(row);
@@ -310,6 +375,10 @@ function query(text) {
     }
     if (!scored.length && !input.members && /\p{Script=Han}/u.test(q)) {
         scored.push(...partialHits(q, pool));
+        if (scored.length) base.partial = true;
+    }
+    if (!scored.length && explicit && !input.module && !input.members && tokens.length >= 3 && /^[a-z][a-z0-9\s'?,.]*$/.test(q)) {
+        scored.push(...wordHits(q));
         if (scored.length) base.partial = true;
     }
     const offset = input.offset ?? 0, limit = input.limit ?? 20;

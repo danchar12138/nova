@@ -75,6 +75,7 @@ export class Texture {
     colorSpace: ColorSpace = "linear";
     wrapS: WrapMode = "repeat";
     wrapT: WrapMode = "repeat";
+    /** Magnification filter (纹理放大), "nearest" keeps pixel art sharp when zooming in. */
     magFilter: FilterMode = "linear";
     minFilter: FilterMode = "linear";
     /** Filter between mip levels. Spatial filtering uses minFilter and magFilter.

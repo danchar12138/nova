@@ -23,7 +23,7 @@ import { trackAsset } from "./assets/hot";
 export interface AudioOptions {
     /** Play through the default sound device (default: not in deterministic runs, which are silent). */
     device?: boolean;
-    /** A physics world: its geometry occludes spatial sources. */
+    /** Physics world for sound occlusion (声音遮挡). Its walls can muffle spatial sources on AudioSystem.update. */
     physics?: Physics;
     /** Layers that block sound (a Physics layer bit mask; default all). */
     occlusionMask?: number;
@@ -32,15 +32,17 @@ export interface AudioOptions {
 /** Options of `AudioSystem.play`: volume, pitch, looping, position (makes it spatial), distance range, rolloff and a name for the log. */
 export interface SoundPlayOptions {
     volume?: number;
+    /** Per-play pitch and playback speed multiplier (音调和播放速度), default 1. */
     pitch?: number;
+    /** Repeat the entire sound (循环播放) from the start, default false. */
     loop?: boolean;
-    /** World position in metres. Enables spatial sound (空间方向、声源定位) relative to the listener. */
+    /** World position in metres for spatial sound (空间方向、声源定位), panned toward the left or right ear relative to the listener. */
     position?: Vec3;
     /** Full volume within this distance (default 1 m). */
     minDistance?: number;
     /** Silent beyond this distance (default 50 m). */
     maxDistance?: number;
-    /** Distance attenuation (空间距离衰减). 1 = inverse distance (default); larger values fade faster. */
+    /** Distance attenuation of spatial sound (空间距离衰减，声音越远越弱). 1 = inverse distance (default); larger values fade faster. */
     rolloff?: number;
     /** Name used in logs. */
     name?: string;

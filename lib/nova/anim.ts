@@ -133,11 +133,11 @@ export class Skin {
 
 /** Options of `Animator.play`: looping, speed, crossfade time and start time. */
 export interface PlayOptions {
-    /** Loop the clip (default true). */
+    /** Loop the clip (default true). With false, forward playback holds the final pose (非循环动画，保留最后一帧) until replaced or faded out. */
     loop?: boolean;
-    /** Playback speed multiplier (default 1). */
+    /** Playback speed multiplier for one animation clip (动画播放速度). 0.5 plays at half speed, default 1. */
     speed?: number;
-    /** Crossfade duration in seconds (default 0.2 when something else is playing, else 0). */
+    /** Animation crossfade duration (动画切换、平滑过渡) in seconds. Defaults to 0.2 when something else is playing, else 0. */
     fade?: number;
     /** Start time in seconds (default 0). */
     time?: number;
@@ -390,7 +390,7 @@ export class Animator {
         return entry.data;
     }
 
-    /** Model-space matrix of a node after the last `update` (relative to the model root, metres). */
+    /** Attach an object to an animated bone (骨骼挂点) after `update`. The matrix is relative to the model root in metres. Multiply the model world matrix by it for world space. */
     boneMatrix(node: string | number, target = new Matrix4()): Matrix4 {
         if (this.modelDirty) { native.animReadModel(this.instance, this.modelMatrices); this.modelDirty = false; }
         return target.fromArray(this.modelMatrices, this.skeleton.nodeIndex(node) * 16);

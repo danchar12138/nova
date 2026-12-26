@@ -115,6 +115,7 @@ module.exports = function compile(ts, input, rootPath, references) {
     // The public owner determines the import. An inherited field may physically live
     // in nova-native.d.ts while its containing options type is exported from nova.
     const roots = new Set();
+    const inherited = new Set();
     function addRecord(name, symbol, declaration, parent = "", role = "root") {
         if (!declaration || isHidden(declaration)) return;
         const source = declaration.getSourceFile();
@@ -137,6 +138,9 @@ module.exports = function compile(ts, input, rootPath, references) {
         signatures.set(record, role === "constructor"
             ? checker.getTypeOfSymbolAtLocation(symbol, declaration).getConstructSignatures().map(s => s.getDeclaration()).filter(Boolean)
             : declarationsOf(symbol));
+        const owner = declaration.parent;
+        if (parent && owner && (ts.isClassDeclaration(owner) || ts.isInterfaceDeclaration(owner)) &&
+            owner.name && owner.name.text !== parent) inherited.add(record);
         rows.push(record);
         return record;
     }
@@ -347,5 +351,8 @@ module.exports = function compile(ts, input, rootPath, references) {
     for (const file of program.getSourceFiles()) {
         if (path.resolve(file.fileName).startsWith(render + path.sep)) visitBinding(file);
     }
+    // Deduplication by source location should prefer the public declaring type over
+    // whichever subclass happened to be exported first. Keep all qualified lookups.
+    rows.sort((a,b) => Number(inherited.has(a)) - Number(inherited.has(b)));
     return {rows, settings, version:ts.version, nativeNames:[...seen]};
 };

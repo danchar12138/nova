@@ -83,7 +83,7 @@ export class DirectionalLight extends Light {
         distance: 150,
         /** Fraction [0,1] of each non-final cascade used to blend into the next. Zero uses one map per receiver. */
         transition: 0.1,
-        /** 软阴影半径倍率。Penumbra scale: 1 = physical (PCSS, blocker distance times the light's angular size), 0 = fixed 4x4 comparisons. See {@link DirectionalShadowMaps}. */
+        /** 阴影边缘柔化，半影半径倍率。Penumbra scale: 1 = physical (PCSS, blocker distance times the light's angular size), 0 = fixed 4x4 comparisons. See {@link DirectionalShadowMaps}. */
         softness: 1,
         /** Widest penumbra the filter reaches, in shadow texels. */
         maxPenumbra: 12,

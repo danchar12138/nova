@@ -28,7 +28,7 @@ TOOLS = {
     'test': 'Run TypeScript or golden image tests',
     'review': 'Measure project diagnostics',
     'trial': 'Record and audit project evidence; brief manages optional task input',
-    'package': 'Build, verify, audit or diagnose a distribution (打包发布、项目导出)',
+    'package': 'Build, verify, audit or diagnose a Windows distribution (打包、导出、发布)',
     'job': 'Start, list or retrieve background jobs',
 }
 PASSTHROUGH = tuple(TOOLS)

@@ -80,7 +80,7 @@ export class Gamepad {
     wasPressed(button: string): boolean { return this.justPressed.has(button.toLowerCase()); }
     /** True in the frame in which the button went up. */
     wasReleased(button: string): boolean { return this.justReleased.has(button.toLowerCase()); }
-    /** Axis value: leftx, lefty, rightx, righty (-1..1, dead zone applied; up is negative like SDL reports it) and lefttrigger, righttrigger (0..1). */
+    /** Controller stick axes (摇杆死区): leftx, lefty, rightx, righty (-1..1, dead zone applied; up is negative like SDL reports it) and lefttrigger, righttrigger (0..1). */
     axis(name: string): number {
         const raw = this.axes.get(name.toLowerCase()) ?? 0;
         if (name.toLowerCase().endsWith("trigger")) return raw;
@@ -200,7 +200,7 @@ export const input = {
     },
     /** Input actions: names bound to keys, mouse buttons and controller buttons, and axes bound to key pairs or controller sticks. */
     actions: {
-        /** Binds `action` to sources: key names ("Space"), "mouse:1" and "pad:a" (any controller) or "pad0:a". Replaces earlier bindings of the name. */
+        /** Rebind an action to a key, mouse or gamepad button at runtime (修改按键绑定). Replace all sources with key names ("Space"), "mouse:1", "pad:a" (any controller) or "pad0:a". */
         bind(action: string, sources: string[]): void {
             actionSources.set(action, sources);
         },

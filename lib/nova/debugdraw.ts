@@ -20,7 +20,7 @@ export type Rgba = readonly [number, number, number, number];
 
 const floatsPerLine = 12;
 
-/** Collects debug lines and draws them with a compute shader. Call dispose() when done.
+/** Draw debug lines, boxes and spheres (调试线框) with a compute shader. Supply the bounds explicitly. Call dispose() when done.
  * @example const draw = new DebugDraw({ maxLines: 32 });
  */
 export class DebugDraw {

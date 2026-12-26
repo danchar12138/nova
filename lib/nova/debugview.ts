@@ -57,7 +57,7 @@ export class DebugView {
         }
     }
 
-    /** Adds the shapes of the bodies within `radius` metres of `center` and all constraints. */
+    /** Show collision shapes (绘制碰撞范围) within `radius` metres of `center` and all constraints. */
     physics(world: Physics, center: Vec3 = [0, 0, 0], radius = 60): void {
         this.lines(world.debugLines(center, radius));
     }

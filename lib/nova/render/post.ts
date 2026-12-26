@@ -33,7 +33,7 @@ export interface PostContext {
      * Borrow only during apply. Use with matching color history in {@link TemporalResolve.dispatch}.
      * Independent effects must still handle their own cuts, exposure and history validity. */
     readonly depthHistory?: TemporalInputs["depthHistory"];
-    /** Motion in UV units at render size. Previous UV = current UV + motion. Spatial averages retain
+    /** Motion vectors (运动矢量) in UV units at render size. Previous UV = current UV + motion. Spatial averages retain
      * the last projection's motion. Use {@link Renderer.sampleEffects} to access each projection. */
     readonly motion: GpuTexture;
     /** Borrowed auto exposure float4 when FrameData.environment.z is set. In effects, x is current and w previous.
@@ -47,7 +47,7 @@ export interface PostContext {
     /** A scratch HDR texture of the stack's size (rgba16float, Storage and Sampled); return it with {@link release} when no longer needed. */
     acquire(width?: number, height?: number): GpuTexture;
     release(texture: GpuTexture): void;
-    /** Axial distance in metres (线性深度), r32float at render size, zero where depth is clear.
+    /** Axial distance in metres (深度，沿相机轴的线性距离), r32float at render size, zero where depth is clear.
      * Computed on demand. For depth-dependent edges under spatial sampling use {@link Renderer.sampleEffects}.
      * In a regular post pass only the last projection remains. */
     linearDepth(): GpuTexture;
