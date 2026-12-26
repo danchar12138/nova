@@ -43,6 +43,16 @@ class SourceEvidenceTests(unittest.TestCase):
             self.assertEqual(stats['fallback'], 'scan')
             self.assertEqual(rows, [('value.ts', 'other')])
 
+    def test_shader_headers_outrank_same_named_files_and_return_expressions(self):
+        from .api_sources import snippets
+        for project in (False, True):
+            groups = {}
+            snippets([('shade.slang', 'return shade(x);\nif (shade(x)) {}\n// float shade(float x)'),
+                      ('z.hlsl', 'static inline float4 shade (float x)')], {'shade': 'literal'}, project, groups)
+            hits = sorted(groups['project' if project else 'shader'])
+            self.assertEqual(hits[0][-1]['path'], 'z.hlsl')
+            self.assertEqual(len(hits), 4)
+
     def test_shader_symbol_and_project_live_are_traceable(self):
         from .api_sources import CtlClient, CtlError
         def invoke(*args):

@@ -147,8 +147,15 @@ def snippets(rows, words, project, groups):
             boundary = not re.search(r'[a-zA-Z0-9]', left[-1:]) and not re.match(r'[a-zA-Z0-9]', right)
             score = (100 if words[word] == 'literal' else 0) + 10 * boundary
             score += 6 * (left.endswith('.') or right.startswith(('(', '.', ':'))) + 3 * (word in path.lower())
-            if kind == 'shader' and Path(path).stem.startswith(word):
-                score += 18
+            if path.endswith(('.slang', '.hlsl')):
+                # A typed function header outranks callers even in a same-named file.
+                # Text evidence only: control flow and return statements are not types.
+                if re.match(r'\s*\(', right) and re.fullmatch(
+                        r'\s*(?:(?:public|static|inline|export|extern)\s+)*(?!(?:return|if|else|while|for|switch)\b)'
+                        r'[A-Za-z_]\w*(?:::\w+)*(?:<[^;{}()]+>)?\s+', left):
+                    score += 32
+                if Path(path).stem.lower().startswith(word):
+                    score += 18
             if kind == 'engine' and re.search(r'\b(class|function|get|set|interface)\s+$', left):
                 score += 20
             if kind == 'test' and not boundary:
