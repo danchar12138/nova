@@ -115,7 +115,7 @@ export class NavMesh {
     }
 
     /**
-     * Carves a dynamic obstacle out of the mesh: the tiles it touches are re-baked at once (agent radius included), so paths and `Crowd` agents route around it from the next frame.
+     * Carve a dynamic obstacle (临时封路、绕行). Affected tiles rebake immediately with agent clearance. Paths and `Crowd` agents avoid it from the next frame.
      * A box is axis aligned unless `yaw` (radians around y) is set; `center` is the middle of the shape. Obstacles keep their ids until removed and are part of the deterministic bake.
      * @returns the obstacle id for {@link NavMesh.removeObstacle}.
      *
@@ -131,12 +131,12 @@ export class NavMesh {
         return native.navAddObstacle(this.id, obstacle.shape === "box" ? 0 : 1, obstacle.center, size, yaw);
     }
 
-    /** Removes an obstacle added with {@link NavMesh.addObstacle} and re-bakes the tiles it touched. */
+    /** Reopen a blocked area (移除障碍物) by id from {@link NavMesh.addObstacle} and rebake its tiles. */
     removeObstacle(id: number): void {
         native.navRemoveObstacle(this.id, id);
     }
 
-    /** Find a walking route on the baked mesh (寻路、绕开障碍物). Each end is snapped to the mesh within `extents` (default 2 x 4 x 2 m). */
+    /** Find a route to walk on the baked mesh (寻路、绕开障碍物), with points, length and partial status. Each end is snapped to the mesh within `extents` (default 2 x 4 x 2 m). */
     findPath(start: Vec3, end: Vec3, extents: Vec3 = [2, 4, 2]): Path {
         const p = native.navFindPath(this.id, start, end, extents);
         const flat = p.points ?? [];

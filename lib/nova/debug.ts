@@ -432,7 +432,7 @@ function applyState(target: StateSnapshot, rollback: boolean): string[] {
     return errors;
 }
 
-/** Restore registered JSON data through project setters and verify readback. Changed read-only data blocks writes.
+/** Restore registered simulation state (还原状态快照) through project setters and verify JSON readback. Changed read-only data blocks writes.
  * Failed setters trigger best-effort rollback. External effects, engine frame and GPU history never rewind.
  * @example const point = captureState(); simulate(); const report = restoreState(point);
  */

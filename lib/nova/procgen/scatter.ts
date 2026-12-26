@@ -93,7 +93,7 @@ export interface ScatterOptions {
     exclude?: readonly (readonly [number, number, number])[];
 }
 
-/** Places things on a height field: Poisson disk points are tested against the rules (height, slope, density, custom) and given scale and yaw. */
+/** Scatter objects such as trees on slopes (按坡度和海拔散布). Filter Poisson disk points by height, slope, density and custom rules, then assign scale and yaw. */
 export function scatter(options: ScatterOptions): Placement[] {
     const [x0, z0, x1, z1] = options.area;
     const heightAt = options.height ?? ((): number => 0);

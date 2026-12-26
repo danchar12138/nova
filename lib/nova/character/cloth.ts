@@ -104,7 +104,7 @@ export class Cloth {
         if (position) { this.pinTarget.set(index, position); this.inverseMass[index] = 0; }
         else { this.pinTarget.delete(index); this.inverseMass[index] = 1; }
     }
-    /** Pins every particle of the top row; `positions(i)` gives the place of column `i`. */
+    /** Pin the top row of cloth (固定布料上沿); `positions(i)` gives the place of column `i`. */
     pinTopRow(positions: (column: number) => [number, number, number]): void {
         for (let i = 0; i < this.columns; i++) this.pin(i, positions(i));
     }

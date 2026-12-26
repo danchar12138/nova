@@ -191,15 +191,16 @@ function partialHits(q, pool) {
         (!supported.size || [...matched[0]].length > 2)));
 }
 const headline = row => (row.doc || row.summary || "").split(/\r?\n|(?<=[.!?])\s/)[0];
-const splitName = name => name.replace(/([a-z])([A-Z])/g, "$1 $2").replaceAll(".", " ").toLowerCase();
+const splitName = name => name.replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2").replace(/([a-z])([A-Z])/g, "$1 $2").replaceAll(".", " ").toLowerCase();
 
 const nameWords = row => splitName(row.name);
 
 // Long requests rarely use exactly the vocabulary of a declaration. Require at least
 // two distinct content words, and count each source location once in term frequencies.
-const filler = new Set(("a about all along an and are as at be been being by can could do does each for from get has have how i if in " +
+const filler = new Set(("a about after all along an and are as at be been being by can could do does each even for from get has have how i if in " +
     "into is it its just like make most my of on one only or out over so set than that the their them then there these they this through " +
     "to up use using was what when where which while who whose why will with without would you your").split(" "));
+const operation = row => row.kind === "FunctionDeclaration" || row.kind === "MethodDeclaration";
 const wordsOf = text => (text.toLowerCase().match(/[a-z0-9]+/g) || []).filter(w => w.length > 1 && !filler.has(w));
 let englishIndex;
 function wordHits(q) {
@@ -213,34 +214,60 @@ function wordHits(q) {
             const id = `${row.source}:${row.line}:${row.name.split('.').at(-1)}`;
             if (locations.has(id)) continue;
             locations.add(id);
-            const terms = new Set(wordsOf(nameWords(row) + " " + headline(row).slice(0,180)));
-            for (const term of terms) {
+            const terms = new Map(wordsOf(nameWords(row) + " " + headline(row).slice(0,180)).map(w => [w, null]));
+            // Expose the operation accepting/returning a documented type, even when
+            // only the type describes the data. Keep this one hop and disclose it.
+            if (operation(row)) {
+                for (const type of references(row.signature)) {
+                    const target = byName.get(type);
+                    if (target?.kind !== "InterfaceDeclaration" || target.module !== row.module) continue;
+                    for (const w of wordsOf(splitName(type) + " " + headline(target).slice(0,180))) {
+                        if (!terms.has(w)) terms.set(w, type);
+                    }
+                }
+            }
+            for (const [term, type] of terms) {
                 if (!englishIndex.has(term)) englishIndex.set(term, []);
-                englishIndex.get(term).push(row);
+                englishIndex.get(term).push({row, type});
             }
         }
     }
     const hits = new Map();
     for (const word of words) {
-        const found = englishIndex.get(word) || [];
-        if (!found.length) continue;
-        const weight = Math.log1p(rows.length / found.length);
-        for (const row of found) {
-            if (!hits.has(row)) hits.set(row, {row, matched:[], score:0});
+        const alternate = word.length > 3 && word.endsWith('s') ? word.slice(0,-1) : word + 's';
+        const found = new Map();
+        for (const term of [word, alternate]) {
+            for (const {row,type} of englishIndex.get(term) || []) {
+                if (!found.has(row)) found.set(row, {term,type});
+            }
+        }
+        if (!found.size) continue;
+        const weight = Math.log1p(rows.length / found.size);
+        for (const [row,{type,term}] of found) {
+            if (!hits.has(row)) hits.set(row, {row, matched:[], score:0, rare:false});
             const hit = hits.get(row);
             hit.matched.push(word);
-            hit.score += weight * (nameWords(row).split(' ').includes(word) ? 1.25 : 1);
+            if (term !== word) (hit.matched_forms ??= {})[word] = term;
+            if (type) (hit.via_types ??= {})[word] = type;
+            hit.rare ||= found.size * 100 < rows.length;
+            const factor = type ? 0.6 : nameWords(row).split(' ').includes(term) ? 1.25 : 1;
+            hit.score += weight * factor * (word === term ? 1 : 0.8);
         }
     }
-    // A two-word fragment in a narrative needs an anchor in the symbol or
-    // a literal phrase in the summary. Generic prose alone is weak evidence.
-    return [...hits.values()].filter(({matched, row}) => {
+    // Two-word hits need direct evidence on the operation or symbol. Do not
+    // propagate an interface description to every caller of that type.
+    return [...hits.values()].filter(({matched, row, rare, via_types}) => {
+        if (via_types && Object.keys(via_types).length === matched.length) return false;
         if (matched.length >= 3) return true;
-        if (matched.length < 2 || !matched.some(w => englishIndex.get(w).length * 100 < rows.length)) return false;
+        if (matched.length < 2 || !rare) return false;
         const names = wordsOf(nameWords(row));
         const phrase = matched.join(" ");
         return words.length <= 5 || matched.some(w => names.includes(w)) ||
+            (operation(row) && !via_types && matched.every(w => w.length >= 4)) ||
             (q.includes(phrase) && headline(row).toLowerCase().includes(phrase));
+    }).map(hit => {
+        if (operation(hit.row)) hit.score *= 1.25;
+        return hit;
     });
 }
 
@@ -377,7 +404,7 @@ function query(text) {
         scored.push(...partialHits(q, pool));
         if (scored.length) base.partial = true;
     }
-    if (!scored.length && explicit && !input.module && !input.members && tokens.length >= 3 && /^[a-z][a-z0-9\s'?,.]*$/.test(q)) {
+    if (!scored.length && explicit && !input.module && !input.members && tokens.length >= 3 && /^[a-z][a-z0-9\s'?,.\-]*$/.test(q)) {
         scored.push(...wordHits(q));
         if (scored.length) base.partial = true;
     }
@@ -397,8 +424,9 @@ function query(text) {
     }
     scored.sort((a,b) => b.exact - a.exact || b.score - a.score || b.phrase - a.phrase ||
         (b.similarity || 0) - (a.similarity || 0) || a.row.name.localeCompare(b.row.name));
-    matches = scored.slice(offset, offset + limit).map(({row,matched,similarity}) => row.lookup_args ? {...row,qualified_only:undefined,matched,similarity} : ({
-        matched, similarity, type_users:row.type_users?.slice(0,3),
+    matches = scored.slice(offset, offset + limit).map(({row,matched,similarity,via_types,matched_forms}) => row.lookup_args ?
+        {...row,qualified_only:undefined,matched,matched_forms,similarity} : ({
+        matched, matched_forms, similarity, via_types, type_users:row.type_users?.slice(0,3),
         lookup_args: ["api", row.name], name: row.name, kind: row.kind, module: row.module, source: row.source, line: row.line,
         signature: row.signature.length > 400 ? row.signature.slice(0,397) + "..." : row.signature,
         signature_truncated: row.signature.length > 400,

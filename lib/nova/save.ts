@@ -64,10 +64,10 @@ export class SaveGames {
         native.fsWrite(this.path(slot), new TextEncoder().encode(file));
     }
 
-    /** True when the slot exists. */
+    /** True when the save slot exists (检查存档), even if its contents are invalid. */
     has(slot: string): boolean { return fs.exists(this.path(slot)); }
 
-    /** Names of the slots that exist. */
+    /** List save slot names (已有存档、档位) by JSON filename, without validating contents. */
     slots(): string[] {
         if (!fs.exists(this.directory)) return [];
         return fs.list(this.directory).filter((n) => n.endsWith(".json")).map((n) => n.slice(0, -5));

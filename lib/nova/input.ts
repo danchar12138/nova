@@ -169,7 +169,7 @@ export const input = {
      * Buttons with coordinates update position without synthesizing motion. */
     mouse: mouseState as Readonly<typeof mouseState>,
     /**
-     * Captures the mouse (a first or third person camera): the cursor is hidden and stays in the window, `input.mouse.dx/dy` keep reporting movement.
+     * Lock the mouse for continuous relative movement (第一人称视角、鼠标锁定). The hidden cursor stays in the window while `input.mouse.dx/dy` keep reporting deltas.
      * `lockMouse(false)` gives the cursor back. Ignored without a window (headless runs).
      */
     lockMouse(locked: boolean): void {

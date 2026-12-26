@@ -211,6 +211,20 @@ class ApiLookupTests(unittest.TestCase):
                 self.assertFalse(result['matches'] or result['semantic'].get('suggestions'), result['query'])
         self.assertEqual(self.exact('DeformedGeometry.translate')[0]['name'], 'DeformedGeometry.translate')
 
+    def test_action_results_disclose_interface_and_inflection_evidence(self):
+        with patch.dict(os.environ, NOVA_API_MODEL='off'):
+            image, state, mesh = lookup(['search export packed RGB image to exr',
+                'search how to restore a snapshot of the random streams',
+                'search how can I cap simple planar openings'])['results']
+        for result, action, term, source in [(image, 'encodeExrFloat', 'packed', 'FloatRgbImage'),
+                (state, 'restoreState', 'streams', 'StateSnapshot')]:
+            hit = result['matches'][0]
+            self.assertEqual(hit['name'], action)
+            self.assertEqual(hit['via_types'][term], source)
+            self.assertIn(source, hit['signature'])
+            self.assertIn(term, self.exact(source)[0]['doc'])
+        self.assertEqual(mesh['matches'][0]['matched_forms'], {'openings':'opening'})
+
     def test_offline_semantics_are_traceable_and_separate_from_literal_matches(self):
         with patch.dict(os.environ, NOVA_API_MODEL=''):
             rows = lookup(['search ' + term for term in ('sea waves', '天空', '风速', '体积雾', '倒角', '光追反射', '何以解忧')])['results']

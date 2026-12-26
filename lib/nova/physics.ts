@@ -101,12 +101,12 @@ export class RigidBody {
         native.physicsSetVelocity(this.handle, linear, angular);
     }
 
-    /** Applies an impulse in N*s at the centre of mass, or at a world-space point. */
+    /** Apply a single kick (刚体冲量) in N·s at the centre of mass or a world-space point. An off-centre impulse can also cause spin. */
     applyImpulse(impulse: Vec3, point?: Vec3): void {
         native.physicsApplyImpulse(this.handle, impulse, point ?? []);
     }
 
-    /** Applies a force in N for the next step. */
+    /** Apply force in newtons (施加力) for the next physics step only. */
     applyForce(force: Vec3): void {
         native.physicsApplyForce(this.handle, force);
     }
@@ -440,7 +440,7 @@ export class Physics {
         return null;
     }
 
-    /** Limit a camera boom by sphere cast from a clear pivot (防止相机穿墙). All distances in metres. Does not depenetrate a blocked pivot.
+    /** Limit a camera boom by sphere cast from a clear pivot (跟拍镜头防穿墙). All distances in metres. Does not depenetrate a blocked pivot.
      * @example const { position } = physics.limitCamera(pivot, desired, 0.12, { ignore: player });
      */
     limitCamera(pivot: Vec3, desired: Vec3, radius: number, options: { layerMask?: number; ignore?: RigidBody; margin?: number } = {}):

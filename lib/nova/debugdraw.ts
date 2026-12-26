@@ -77,7 +77,7 @@ export class DebugDraw {
         }
     }
 
-    /** Adds three lines of length `size` from `origin` along +x (red), +y (green) and +z (blue). */
+    /** Draw coordinate axes (三色坐标轴) of length `size` from `origin` along +x (red), +y (green) and +z (blue). */
     axes(origin: Point, size = 1): void {
         const [x, y, z] = [origin[0], origin[1], origin[2] ?? 0];
         this.line([x, y, z], [x + size, y, z], [1, 0, 0, 1]);

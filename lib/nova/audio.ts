@@ -278,7 +278,7 @@ export class AudioSystem {
     private resolveBus(bus: string | AudioBus): AudioBus { return typeof bus === "string" ? this.bus(bus) : bus; }
 
     /**
-     * Ducking: while any source plays on bus `when`, bus `bus` is lowered to `gain` (`attack` seconds down, `release` seconds back up). Evaluated in `update()`.
+     * Duck a bus while another plays (自动压低音量，如旁白让背景乐减弱). `when` triggers `bus` to drop to `gain` over `attack` seconds and recover over `release` seconds. Evaluated in `update()`.
      * @returns a function that removes the rule.
      *
      * @example
@@ -378,13 +378,13 @@ export class AudioSystem {
         return source;
     }
 
-    /** Sets the listener: position, the direction it looks in, and up. */
+    /** Set the listener pose (听者位置和朝向) in world space, with forward and up directions. */
     setListener(position: Vec3, forward: Vec3 = [0, 0, -1], up: Vec3 = [0, 1, 0]): void {
         this.listenerPos = position;
         native.audioSetListener({ position, forward, up });
     }
 
-    /** Makes the camera the listener (updated every `update()`). */
+    /** Hear spatial audio from the camera (听者跟随镜头). `update()` applies its pose. Pass null to stop following. */
     follow(camera: Camera | null): void { this.camera = camera; }
 
     private updateOcclusion(source: AudioSource): void {

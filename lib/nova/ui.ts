@@ -294,7 +294,7 @@ export class UI {
         Object.assign(this, { width, height, scale });
     }
 
-    /** Changes the density-independent pixel ratio (layout and glyphs are redone). */
+    /** Scale the interface (界面缩放、放大文字) in pixels per dp. Recompute layout and rasterize glyphs at the new scale. */
     setScale(scale: number): void {
         this.resize(this.width, this.height, scale);
     }

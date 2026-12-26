@@ -558,7 +558,7 @@ export class EditableMesh {
     /** Directed boundary vertex IDs (边界环), without repeated endpoints. Returns detached copies. */
     boundaryLoops(): number[][] { return this.topology().loops.map(ring => [...ring]); }
 
-    /** Fill a simple planar boundary (封孔, 补面) selected by any one of its vertex IDs. Supply one vertex
+    /** Cap a simple planar opening with a new face (封孔、补面) using any one boundary vertex ID. Supply one vertex
      * per inner loop for holes. Winding follows the existing adjacent faces. Returns the new face ID.
      * Plane tolerance is in metres, default float32 roundoff. UVs use the selected first edge as the U axis.
      * Copies matching custom values from the two incident boundary edges. Resolve seams with interpolate

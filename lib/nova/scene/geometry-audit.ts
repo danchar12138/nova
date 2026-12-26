@@ -37,7 +37,7 @@ export function geometrySource(g: BufferGeometry) {
         tangent: channel("tangent", 8, 4), uv1: channel("uv1", 12, 2) };
 }
 
-/** Inspect local triangle data without mutation, GPU readback or materializing baked attributes. O(vertices + indices).
+/** Check local geometry (退化三角形、法线、UV) without mutation, GPU readback or materializing baked attributes. O(vertices + indices).
  * Deformed geometry reports its bind pose. Opposing average normals suggest a winding or shading issue, not a repair rule.
  * UV diagnostics use UV0. Missing channels, invalid layouts and untested normals are not passes.
  * @example const report = auditGeometry(new BoxGeometry()); console.log(report.normalsCompared, report.issues);

@@ -53,7 +53,7 @@ export function trackAsset<T extends object>(kind: AssetKind, path: string, deps
 }
 
 /**
- * Calls `callback` after every reload of a texture, model or sound (also failed ones).
+ * Get notified on texture, model or sound reload (资源热重载通知), including failures.
  *
  * @example
  * const off = onAssetReload((e) => console.log(`${e.kind} ${e.path}: ${e.ok ? "reloaded" : e.error}`));

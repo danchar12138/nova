@@ -74,7 +74,7 @@ export class RibbonTrail {
         return this;
     }
 
-    /** Throws the existing ribbon away so the next position starts a new one (use it for teleports). */
+    /** Start a new ribbon trail at the next position (瞬移后重置拖尾). Discards the existing strip. */
     restart(): void {
         this.points.length = 0;
         this.hasHead = false;
