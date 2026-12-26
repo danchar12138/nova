@@ -67,21 +67,74 @@ def changes(root, base='HEAD', all_files=False, staged=False):
     return result
 
 
+def header_consumers(root, db, outputs, headers, report):
+    """Use the last Dev build's transitive includes. Never narrow on an incomplete record."""
+    def fallback(reason):
+        report['headerScope'] = 'all: ' + reason
+        return set(outputs)
+
+    ninja = shutil.which('ninja')
+    if not ninja or not (db / '.ninja_deps').is_file() or not all(outputs.values()):
+        return fallback('no Ninja object dependencies')
+    try:
+        targets = {Path(os.path.relpath(path, db)).as_posix(): name for name, path in outputs.items()}
+        if len(targets) != len(outputs):
+            return fallback('ambiguous object paths')
+        rc, text = run([ninja, '-t', 'deps', *targets], cwd=db, timeout=15)
+        if rc or '\ufffd' in text:
+            return fallback('cannot read Ninja dependencies')
+        stamps, found, selected, seen = {}, set(), set(), set()
+        wanted = {os.path.normcase(os.path.normpath(root / h)) for h in headers}
+        for record in re.split(r'\n\s*\n', text.strip()):
+            line, *deps = record.splitlines()
+            match = re.fullmatch(r'(.+): #deps (\d+), deps mtime \d+ \(VALID\)', line)
+            if not match or match[1] not in targets or len(deps) != int(match[2]) or not deps:
+                return fallback('missing or stale include list')
+            unit = targets[match[1]]
+            if unit in seen:
+                return fallback('duplicate dependency record')
+            seen.add(unit)
+            stamp = outputs[unit].stat().st_mtime_ns
+            if (root / unit).stat().st_mtime_ns > stamp:
+                selected.add(unit)
+            for dep in deps:
+                path = os.path.normcase(os.path.normpath(db / dep.strip()))
+                if path in wanted:
+                    selected.add(unit)
+                    found.add(path)
+                if path not in stamps:
+                    stamps[path] = os.stat(path).st_mtime_ns
+                # Recheck consumers of newer inputs too: their include graph may have changed.
+                if stamps[path] > stamp:
+                    selected.add(unit)
+        if seen != outputs.keys() or found != wanted:
+            return fallback('untracked header or compilation unit')
+    except (OSError, ValueError):
+        return fallback('unavailable build inputs')
+    report['headerScope'] = 'Dev Ninja dependencies plus units with newer inputs'
+    return selected
+
+
 def analyze(root, exe, files, full, report):
     db = root / 'build/dev'
     if not (db / 'compile_commands.json').is_file():
         raise ValueError('missing compile_commands.json; run nova build --config dev')
-    units = set()
+    units = {}
     for entry in json.loads((db / 'compile_commands.json').read_text(encoding='utf-8')):
         path = (Path(entry['directory']) / entry['file']).resolve()
         if path.is_relative_to(root):
             name = path.relative_to(root).as_posix()
             if owned(name) and path.suffix.lower() in SOURCES and path.is_file():
-                units.add(name)
+                output = entry.get('output')
+                units[name] = (Path(entry['directory']) / output) if output and name not in units else None
     sources = {name for name in files if Path(name).suffix.lower() in SOURCES}
-    if sources - units or not units:
-        raise ValueError('missing Dev compile commands; check CMake and rebuild: ' + ', '.join(sorted(sources - units)))
-    selected = sorted(units if full or files.keys() - sources else sources)
+    if sources - units.keys() or not units:
+        raise ValueError('missing Dev compile commands; check CMake and rebuild: ' + ', '.join(sorted(sources - units.keys())))
+    headers = files.keys() - sources
+    report['availableUnits'] = len(units)
+    if headers and not full:
+        sources.update(header_consumers(root, db, units, headers, report))
+    selected = sorted(units if full else sources)
     env = msvc_env()
     if not env:
         raise ValueError('MSVC environment required by clang-tidy')

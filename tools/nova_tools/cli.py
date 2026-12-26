@@ -79,7 +79,7 @@ def build_parser():
         scope.add_argument("--base", default="HEAD", help="compare the working tree against this commit")
         scope.add_argument("--all", action="store_true", help="check all owned C++ files, including historical formatting")
         scope.add_argument("--staged", action="store_true", help="check staged C++ and the working-tree content boundary (pre-commit)")
-        p.add_argument("--full-tidy", action="store_true", help="analyze all Dev translation units")
+        p.add_argument("--full-tidy", action="store_true", help="analyze all Dev units. By default header edits use recorded Ninja includes, falling back to all units if incomplete")
 
         p = register("accept", help="engineering checks")
         p.add_argument("phase", nargs="?", choices=("engineering",), default="engineering")
