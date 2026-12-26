@@ -13,7 +13,7 @@ from nova_tools.engine_run import RunningEngine, exe_path, last_json, run_engine
 from nova_tools.project_inputs import file_digest
 from nova_tools.version import source_version
 
-SOURCES = ("VERSION", "engine/gpu/src/gpu.cpp", "engine/app/src/run.cpp", "engine/script/src/host.cpp", "tools/nova_tools/cmd_test.py",
+SOURCES = ("VERSION", "native/gpu/src/gpu.cpp", "native/app/src/run.cpp", "native/script/src/host.cpp", "tools/nova_tools/cmd_test.py",
            "tools/nova_tools/engine_run.py", "tools/verify_script_startup.py")
 FAILURES = (("syntax", "const broken = ;\n", "NV-SCRIPT-0001", "Unexpected"),
             ("import", 'import "./absent-startup-probe";\n', "NV-SCRIPT-0001", "absent-startup-probe"),

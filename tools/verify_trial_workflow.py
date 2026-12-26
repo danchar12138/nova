@@ -164,7 +164,7 @@ def verify(output):
                 require((folder / "source/custom/level.bin").read_bytes() == b"project-owned content"
                         and "custom/level.bin" in row["source"], "project-owned content snapshot " + folder.name)
                 require(row["binary_sha256"] == binary_hash and row["schema"] == 6, "binary identity " + folder.name)
-                require(row["runtime"]["library"] == inventory(REPO / "lib")
+                require(row["runtime"]["library"] == inventory(REPO / "engine")
                         and row["runtime_sha256"] == runtime_identity(row["runtime"])
                         and inventory(folder / "runtime/library") == row["runtime"]["library"],
                         "retained public library and runtime identity " + folder.name)
@@ -215,7 +215,7 @@ def verify(output):
             result["source_sha256"] = {name: hashlib.sha256((REPO / name).read_bytes()).hexdigest()
                                        for name in ("tools/verify_trial_workflow.py", "tools/nova_tools/cmd_trial.py",
                                                     "tools/nova_tools/trial_audit.py", "tools/nova_tools/trial_pair.py", "tools/nova_tools/task_brief.py", "tools/nova_tools/engine_run.py", "tools/nova_tools/project_inputs.py",
-                                                    "engine/app/src/run.cpp", "engine/gpu/src/gpu.cpp", "lib/nova/debug.ts")}
+                                                    "native/app/src/run.cpp", "native/gpu/src/gpu.cpp", "engine/debug.ts")}
         # Only the retained copy is available now. No live project or current engine is needed.
         archived = output / "trials" / source_version() / final_audit["request_sha256"]
         copied = cli("read retained archive without original project", ["trial", archived, "--audit", "--archive"])

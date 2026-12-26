@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import sqlite3
 
+from .layout import SOURCE_ROOTS
 from .common import REPO, LOCAL_TOOLS
 from .ctl_client import CtlClient, CtlError
 
@@ -32,7 +33,7 @@ def files(root, project, skipped):
             on_error(exc)
             return False
 
-    for folder in (['.'] if project else ['lib', 'engine', 'tools', 'types', 'tests', 'third_party']):
+    for folder in (['.'] if project else SOURCE_ROOTS):
         start = root / folder
         if not start.is_dir() or not local(start):
             continue
@@ -42,7 +43,7 @@ def files(root, project, skipped):
                 dirs.clear()
                 continue
             if parent == root / 'third_party':
-                dirs[:] = [d for d in dirs if d not in ('vendor', '_downloads')]
+                dirs[:] = [d for d in dirs if d not in ('vendor', 'build')]
             dirs[:] = [d for d in dirs if d.lower() not in SKIP and not d.startswith('.')
                        and local(parent / d)]
             for name in names:
@@ -239,7 +240,7 @@ def presentation(perf, paths, query):
             found = []
             for i, path in enumerate(files):
                 if by_file:
-                    relative = path.removeprefix('lib/shaders/') if path.startswith('lib/shaders/') else path.removeprefix('shaders/')
+                    relative = path.removeprefix('engine:shaders/') if path.startswith('engine:shaders/') else path.removeprefix('shaders/')
                     if filename not in (path, path.split('/')[-1], relative):
                         continue
                     via = 'filename'
@@ -266,7 +267,9 @@ def live_graphics(project, words, groups, query):
     paths = {}
     for kind in ('shader', 'project'):
         for _, path, _, item in sorted(groups.get(kind, []), key=lambda h:h[:3]):
-            if path.startswith('lib/shaders/' if kind == 'shader' else 'shaders/'):
+            if kind == 'shader' and path.startswith('shaders/'):
+                paths.setdefault('engine:' + path, item['via'])
+            elif kind == 'project' and path.startswith('shaders/'):
                 paths.setdefault(path, item['via'])
     try:
         with CtlClient.connect_project(project, timeout=2, wait=0.25) as client:
@@ -404,7 +407,7 @@ def evidence(query, result, project, live):
         found[kind] = dict(lines=len(hits), snippets=[h[-1] for h in chosen[:3]])
     report = dict(scope='Groups are text matches. References use TypeScript declarations. Neither implies execution. Paths relative to index roots.',
                   indexes=indexes, groups=found, semantic=semantic,
-                  coverage=dict(binary_boundary='third_party/components.json', engine_tests=(REPO / 'tests').is_dir(), native_source=(REPO / 'engine/app/src/run.cpp').is_file(),
+                  coverage=dict(binary_boundary='third_party/components.json', engine_tests=(REPO / 'tests').is_dir(), native_source=(REPO / 'native/app/src/run.cpp').is_file(),
                                 project=bool(project)))
     if 'references' in result:
         report['references'] = result.pop('references')

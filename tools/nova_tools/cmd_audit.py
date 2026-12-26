@@ -1,7 +1,7 @@
 """nova package audit [--package <dir>] [--out FILE]: the dependency and transparency audit.
 
 Every file of a package (the folder `nova package` made) is assigned to a class:
-  built      compiled from this repository's source (engine/);
+  built      compiled from this repository's source (native/);
   prebuilt   open source upstream, shipped as a prebuilt binary whose version and hash are pinned (third_party/downloads.json); the upstream source is public
              and the binary archive is supplied in the SDK.
   closed     closed source: only pinned redistributables (DLSS models, platform layer: D3D12 Agility SDK, DirectStorage, VC runtime);
@@ -21,7 +21,7 @@ from .common import EXIT_ERROR, EXIT_USAGE, REPO, log, summary
 RULES = [
     ("data/game.pak", "data", "the game's archive (project data, baked models, shader cache, bundled script)", "the project's own"),
     ("licenses/*", "data", "license notice", "-"),
-    ("*.exe", "built", "the engine executable (engine/, this repository)", "this repository"),
+    ("*.exe", "built", "the engine executable (native/, this repository)", "this repository"),
     ("v8*.dll", "prebuilt", "V8 13.0.245.25", "BSD-3-Clause; NuGet package sha256 in third_party/downloads.json"),
     ("icuuc.dll", "prebuilt", "ICU (V8 redistributable)", "Unicode license; part of the V8 package"),
     ("third_party_icu_*.dll", "prebuilt", "ICU (V8 redistributable)", "Unicode license; part of the V8 package"),
@@ -73,7 +73,7 @@ def source_inventory(third, sources):
 
     counts = {}
     for name in sorted(names):
-        folder = third / name
+        folder = third / "src" / name
         if not folder.is_dir() or folder.resolve() != folder.absolute():
             raise ValueError(f'missing or linked dependency: {name}')
         count = 0
@@ -115,7 +115,7 @@ def audit(package, out):
         counts[r[2]] = counts.get(r[2], 0) + 1
     lines = ["# 依赖审计报告", "", f"审计对象：`{package}`（{len(rows) + len(unclassified)} 个文件）。分类见 `tools/nova_tools/cmd_audit.py`。", "",
              "## 汇总", "", "| 类别 | 含义 | 文件数 |", "|---|---|---|",
-             f"| built | 由本仓库源码编译（engine/） | {counts.get('built', 0)} |",
+             f"| built | 由本仓库源码编译（native/） | {counts.get('built', 0)} |",
              f"| prebuilt | 开源上游的预编译二进制，版本与哈希锁定，上游源码公开，二进制压缩包由 SDK 附件提供 | {counts.get('prebuilt', 0)} |",
              f"| closed | 闭源，且已锁定清单列出的（DLSS 模型、D3D12 Agility SDK、DirectStorage、Microsoft Visual C++ 运行库） | {counts.get('closed', 0)} |",
              f"| data | 游戏数据与许可声明 | {counts.get('data', 0)} |", "", "## 逐文件", "", "| 文件 | 大小 | 类别 | 组件 | 许可/依据 |", "|---|---|---|---|---|"]
@@ -124,7 +124,7 @@ def audit(package, out):
     lines += ["", "## 锁定的源码依赖", "", "依据 `third_party/bootstrap.json` 与普通源码目录。文件数按磁盘统计，包含开发依赖，不代表本次链接清单。",
               "", "| 源码目录 | 上游 | 固定提交 | 文件数 |", "|---|---|---|---|"]
     for name, url, pin, count in sources:
-        lines.append(f"| `third_party/{name}` | {url} | `{pin}` | {count} |")
+        lines.append(f"| `third_party/src/{name}` | {url} | `{pin}` | {count} |")
     if source_errors:
         lines += ["", "## 源码目录检查失败", ""] + [f"- {error}" for error in source_errors]
     lines += ["", "## 开发工具与运行库", "", "MSVC 编译器、Slang、DXC、esbuild、Node、TypeScript、Git 和 Clang 仅用于开发和打包。游戏随附的 Microsoft Visual C++ 运行库按闭源文件逐项列出。"]

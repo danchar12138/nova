@@ -115,8 +115,8 @@ def verify(output):
             result["source_sha256"] = {name: file_digest(REPO / name) for name in
                                        ("tools/verify_cinema_workflow.py", "tools/nova_tools/cmd_cinema.py",
                                         "tools/nova_tools/project_inputs.py", "tools/nova_tools/engine_run.py",
-                                        "lib/nova/image.ts", "lib/nova/render/reference.ts", "lib/nova/render/camera-motion.ts", "lib/nova/render/cinema.ts",
-                                        "lib/shaders/nova/refcamera.slang", "lib/shaders/nova/pathtrace.slang")}
+                                        "engine/image.ts", "engine/render/reference.ts", "engine/render/camera-motion.ts", "engine/render/cinema.ts",
+                                        "shaders/nova/refcamera.slang", "shaders/nova/pathtrace.slang")}
         result["result"] = "passed"
     except Exception as exc:
         result["result"] = "failed"

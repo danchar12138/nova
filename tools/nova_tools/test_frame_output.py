@@ -8,8 +8,8 @@ from .common import REPO
 from .engine_run import run_engine
 
 
-@unittest.skipUnless((REPO / 'build/dev/bin/nova.exe').is_file()
-                     and (REPO / 'third_party/_downloads/esbuild/package/esbuild.exe').is_file(),
+@unittest.skipUnless((REPO / 'build/native/dev/bin/nova.exe').is_file()
+                     and (REPO / 'build/dependencies/esbuild/package/esbuild.exe').is_file(),
                      'build Nova and fetch esbuild first')
 class FrameOutputTests(unittest.TestCase):
     def test_script_bundle_rejects_non_utf8_imported_source_before_runtime(self):
@@ -65,7 +65,7 @@ class FrameOutputTests(unittest.TestCase):
             (project / 'src').mkdir()
             (project / 'nova.json').write_text('{"name":"module","entry":"src/main.ts"}', encoding='utf-8')
             config = project / 'tsconfig.json'
-            config.write_text(json.dumps({'extends': (REPO / 'lib/tsconfig.base.json').as_posix(),
+            config.write_text(json.dumps({'extends': (REPO / 'engine/tsconfig.base.json').as_posix(),
                                           'include': ['src']}), encoding='utf-8')
             # A local fixture, not the third-party library. The runtime must preserve both root and subpath imports.
             package = project / 'node_modules/three'
@@ -311,7 +311,7 @@ onFrame(() => {
             (project / 'src').mkdir()
             (project / 'nova.json').write_text('{"name":"output","entry":"src/main.ts"}', encoding='utf-8')
             (project / 'tsconfig.json').write_text(json.dumps({
-                'extends': (REPO / 'lib/tsconfig.base.json').as_posix(), 'include': ['src']}), encoding='utf-8')
+                'extends': (REPO / 'engine/tsconfig.base.json').as_posix(), 'include': ['src']}), encoding='utf-8')
             (project / 'src/main.ts').write_text(
                 'import { Renderer, Scene, PerspectiveCamera, RenderGraph, TextureUsage, createTexture, onFrame } from "nova"; '
                 + source, encoding='utf-8')
@@ -379,7 +379,7 @@ onFrame(() => {
             self.assertEqual(full['frames'], 5)
             self.assertEqual(full['sdr_blit_frames'], 2)
             self.assertEqual(full['no_blit_frames'], 3)
-            decoded = subprocess.run([str(REPO / 'build/dev/bin/nova_mp4.exe'), '--verify', 'video.mp4', '--markers'],
+            decoded = subprocess.run([str(REPO / 'build/native/dev/bin/nova_mp4.exe'), '--verify', 'video.mp4', '--markers'],
                                      cwd=folder, check=True, capture_output=True, timeout=60)
             markers = json.loads(decoded.stdout)['video_green8']
             self.assertEqual(len(markers), 5)
@@ -446,7 +446,7 @@ onFrame(() => {
             project = Path(directory).resolve()
             (project / 'src').mkdir()
             (project / 'tsconfig.json').write_text(json.dumps({
-                'extends': (REPO / 'lib/tsconfig.base.json').as_posix(), 'include': ['src']}), encoding='utf-8')
+                'extends': (REPO / 'engine/tsconfig.base.json').as_posix(), 'include': ['src']}), encoding='utf-8')
             config = project / 'nova.json'
             config.write_text('{"name":"entry"}', encoding='utf-8')
             (project / 'src/main.ts').write_text('export {};', encoding='utf-8')

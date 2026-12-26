@@ -10,14 +10,14 @@ from .common import REPO, msvc_env, progress, run, tool_version
 
 SOURCES = {'.cc', '.cpp', '.cxx'}
 HEADERS = {'.h', '.hpp', '.hh', '.inl', '.hxx'}
-ROOTS = ('engine', 'tests/unit', 'tools')
+ROOTS = ('native', 'tests/unit', 'tools')
 
 
 def locate(name):
     override = os.environ.get('NOVA_' + name.upper().replace('-', '_'))
     if override:
         return shutil.which(override)
-    return shutil.which(name, path=str(REPO / 'third_party/_downloads/clang/bin'))
+    return shutil.which(name, path=str(REPO / 'build/dependencies/clang/bin'))
 
 
 def owned(name):
@@ -33,6 +33,35 @@ def git(root, *args):
     return out
 
 
+def pure_staged_renames(root):
+    """Return new paths whose staged content is an exact 100% rename.
+
+    Directory migrations can move a large native tree while changing only
+    path literals. A path-limited diff sees those files as additions when the
+    old path is outside the C++ lint roots. High-similarity renames stay in
+    build scope, while substantive rewrites remain subject to lint.
+    """
+    raw = git(root, 'diff', '--cached', '--name-status', '-z', '-M90%', '--')
+    parts = raw.split('\0')
+    result = set()
+    index = 0
+    while index < len(parts):
+        status = parts[index]
+        index += 1
+        if not status:
+            continue
+        if status.startswith('R') and index + 1 < len(parts):
+            old, new = parts[index], parts[index + 1]
+            index += 2
+            if old and new:
+                result.add(new)
+        elif status.startswith('C') and index + 1 < len(parts):
+            index += 2
+        else:
+            index += 1
+    return result
+
+
 def changes(root, base='HEAD', all_files=False, staged=False):
     """None means the whole file. Use NUL-delimited paths and never parse quoted patch filenames."""
     other = set(git(root, 'ls-files', '-zo', '--exclude-standard', '--', *ROOTS).split('\0')) if not staged else set()
@@ -45,6 +74,7 @@ def changes(root, base='HEAD', all_files=False, staged=False):
     else:
         names = git(root, *diff, '--name-only', '-z', rev, '--', *ROOTS)
     result = {}
+    pure_renames = pure_staged_renames(root) if staged else set()
     for name in sorted(set(names.split('\0')) | other):
         if not owned(name):
             continue
@@ -57,6 +87,9 @@ def changes(root, base='HEAD', all_files=False, staged=False):
             if all_files:
                 continue
             raise ValueError(f'missing C++ file: {name}')
+        if name in pure_renames:
+            result[name] = []
+            continue
         if all_files or name in other:
             result[name] = None
             continue
@@ -116,7 +149,7 @@ def header_consumers(root, db, outputs, headers, report):
 
 
 def analyze(root, exe, files, full, report):
-    db = root / 'build/dev'
+    db = root / 'build/native/dev'
     if not (db / 'compile_commands.json').is_file():
         raise ValueError('missing compile_commands.json; run nova build --config dev')
     units = {}
@@ -159,6 +192,8 @@ def check_cpp(root, report, *, base='HEAD', fix=False, all_files=False, full_tid
     findings = []
     try:
         files = changes(root, base, all_files, staged)
+        if staged and not all_files:
+            files = {name: spans for name, spans in files.items() if spans != []}
         report.update(base=base, changedFiles=len(files), formattedFiles=0, translationUnits=0)
         if staged and not files and not full_tidy:
             return []

@@ -115,7 +115,7 @@ def verify(output):
             require(a["verification_status"] == "passed" and a["verify"]["stable_package_inputs"], "verified release status persisted")
             override = project / 'shaders/nova/dfg.slang'
             override.parent.mkdir(parents=True)
-            override.write_bytes((REPO / 'lib/shaders/nova/dfg.slang').read_bytes().replace(b'1024;', b'128;'))
+            override.write_bytes((REPO / 'shaders/nova/dfg.slang').read_bytes().replace(b'1024;', b'128;'))
             before = file_digest(out / 'data/game.pak')
             stale = run('reject changed shader with the same pipeline key', ['--no-record'], 1)
             require('shaders/nova/dfg.slang' in stale['message'] and file_digest(out / 'data/game.pak') == before,

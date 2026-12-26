@@ -17,8 +17,8 @@ function index(ts, config, root) {
     let imported = false, syntaxErrors = 0;
     for (const file of program.getSourceFiles()) {
         const source = relative(root, file);
-        if (source === 'lib/nova/index.ts') imported = true;
-        if (file.isDeclarationFile || source.startsWith('lib/nova/')) continue;
+        if (source === 'engine/index.ts') imported = true;
+        if (file.isDeclarationFile || source.startsWith('engine/')) continue;
         const name = relative(project, file);
         if (name.startsWith('../') || path.isAbsolute(name) || /(^|\/)(node_modules|\.nova)\//.test(name)) continue;
         files++;
@@ -26,7 +26,7 @@ function index(ts, config, root) {
         const lines = file.text.split(/\r\n?|\n|\u2028|\u2029/);
         function add(node, declaration, role) {
             const src = declaration.getSourceFile(), origin = relative(root, src);
-            if (!origin.startsWith('lib/nova/') && origin !== 'types/nova-native.d.ts') return;
+            if (!origin.startsWith('engine/') && origin !== 'engine/bindings/generated/nova-native.d.ts') return;
             const at = src.getLineAndCharacterOfPosition(declaration.getStart(src));
             const id = key(origin, at.line + 1, at.character + 1);
             const {line,character} = file.getLineAndCharacterOfPosition(node.getStart(file));

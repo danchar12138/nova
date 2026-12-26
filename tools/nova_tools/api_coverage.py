@@ -1,9 +1,9 @@
-"""API documentation coverage of lib/nova (static evidence only).
+"""API documentation coverage of engine (static evidence only).
 
-Rules, applied to every `export` of every .ts file under lib/nova (recursively, .d.ts excluded):
+Rules, applied to every `export` of every .ts file under engine (recursively, .d.ts excluded):
   JSDoc     the declaration is directly preceded by a /** ... */ comment;
   example   functions, classes, constants and enums only (types and interfaces are shown through the function that uses them): the name is used in
-            tests/ or a lib/**/tests/ file, OR the declaration's JSDoc has an @example tag.
+            tests/ or a engine/**/tests/ file, OR the declaration's JSDoc has an @example tag.
 
 `python tools/nova_tools/api_coverage.py` prints the missing items; engineering acceptance invokes this command.
 """
@@ -30,7 +30,7 @@ def example_words(root):
         for p in base.rglob("*"):
             if p.suffix == ".ts" and p.is_file() and not ({"node_modules", ".nova"} & set(p.parts)) and p.stat().st_size < 2_000_000:
                 chunks.append(p.read_text(encoding="utf-8", errors="ignore"))
-    for p in (root / "lib").rglob("tests/*.ts"):
+    for p in (root / "engine").rglob("tests/*.ts"):
         chunks.append(p.read_text(encoding="utf-8", errors="ignore"))
     return set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", "\n".join(chunks)))
 
@@ -41,12 +41,12 @@ def coverage(root):
     words = example_words(root)
     total = 0
     no_doc, no_example = [], []
-    paths = [p for p in sorted((root / "lib" / "nova").rglob("*.ts")) if not p.name.endswith(".d.ts")]
+    paths = [p for p in sorted((root / "engine").rglob("*.ts")) if not p.name.endswith(".d.ts")]
     inventory = exported_declarations(paths)
     for path in paths:
         if path.name.endswith(".d.ts"):
             continue
-        rel = path.relative_to(root / "lib" / "nova").as_posix()
+        rel = path.relative_to(root / "engine").as_posix()
         for item in inventory[path.resolve()]:
             total += 1
             kind, name, doc = item["kind"], item["name"], item["doc"]

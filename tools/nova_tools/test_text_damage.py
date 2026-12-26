@@ -12,7 +12,7 @@ class TextDamageTests(unittest.TestCase):
         from . import cmd_lint
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            engine = root / 'lib/nova/diagnostics.ts'
+            engine = root / 'engine/diagnostics.ts'
             engine.parent.mkdir(parents=True)
             project = root / 'src.ts'
             source = ('// ???\n/** 正常说明与 foo ?? 1 */\n/** 采样\n * (????) */\n'

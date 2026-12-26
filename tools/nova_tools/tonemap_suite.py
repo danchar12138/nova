@@ -73,7 +73,7 @@ def delta_e00(l1, l2):
     return np.sqrt((dL / SL) ** 2 + (dC / SC) ** 2 + (dH / SH) ** 2 + RT * (dC / SC) * (dH / SH))
 
 
-# ---- the operators (numpy ports of lib/shaders/nova/tonemap.slang; input linear Rec.709 where 1.0 = diffuse white, output display linear 0..1) --------------------
+# ---- the operators (numpy ports of shaders/nova/tonemap.slang; input linear Rec.709 where 1.0 = diffuse white, output display linear 0..1) --------------------
 
 
 def hill(c):

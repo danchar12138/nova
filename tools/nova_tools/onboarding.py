@@ -72,14 +72,14 @@ def introduction(root, *, initial=True):
         state = root / 'project/.nova/last-discovery.json'
         if first.stat().st_size > 1024**2:
             raise ValueError('task exceeds 1 MiB')
-        key = hashlib.sha256(str(first).encode() + first.read_bytes() + (root / 'runtime/VERSION').read_bytes()).hexdigest()
+        key = hashlib.sha256(str(first).encode() + first.read_bytes() + (root / 'nova/VERSION').read_bytes()).hexdigest()
         if not initial and state.is_file() and state.resolve()==state and time.time()-state.stat().st_mtime < 300:
             if state.read_text(encoding='ascii') == key:
                 return item
         if initial:
             # Use the exported snapshot and its own dependencies, even on a fresh host checkout.
             import sys
-            engine = root / 'runtime'
+            engine = root / 'nova'
             program = ("import sys,json;sys.path.insert(0,sys.argv[1]);"
                        "from nova_tools.cmd_api import discover_task;print(json.dumps(discover_task(sys.argv[2],preview=True)))")
             data = json.loads(subprocess.check_output([sys.executable, '-X', 'utf8', '-B', '-c', program,
@@ -112,7 +112,7 @@ def gpu_limit(text):
     found = re.search(r'(dispatch|draw): the parameter block is (\d+) bytes, the limit is (\d+)', text)
     if not found or 'NV-GPU-0007' not in text:
         return None
-    src = 'engine/script/src/api_gpu.cpp'
+    src = 'native/script/src/api_gpu.cpp'
     path = REPO / src
     checks = [i for i,line in enumerate(path.read_text(encoding='utf8').splitlines(),1)
               if found[1]+': the parameter block' in line] if path.is_file() else []

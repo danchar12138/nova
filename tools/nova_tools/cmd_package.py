@@ -83,7 +83,7 @@ def parse(argv):
 
 
 def find_esbuild():
-    found = sorted((REPO / "third_party" / "_downloads" / "esbuild").rglob("esbuild.exe"))
+    found = sorted((REPO / "build" / "dependencies" / "esbuild").rglob("esbuild.exe"))
     return found[0] if found else None
 
 
@@ -92,7 +92,7 @@ def bundle(project, entry, out_file):
     esbuild = find_esbuild()
     if esbuild is None:
         raise RuntimeError("esbuild is missing: run nova fetch")
-    nova_lib = str(REPO / "lib/nova")
+    nova_lib = str(REPO / "engine")
     args = [str(esbuild), str(project / entry), "--bundle", "--format=esm", "--target=es2023", "--platform=neutral", "--main-fields=module,main",
             "--minify", "--external:nova-native", f"--alias:nova={nova_lib}",
             "--log-level=error", "--color=false", "--log-limit=0", '--tsconfig-raw={"compilerOptions":{"useDefineForClassFields":true}}']
@@ -187,7 +187,7 @@ def third_party_notice(name):
         lines += ["=" * 78, f"{component} {version}", f"License: {license_name}", ""]
         directory = LICENSE_DIRS.get(component)
         if directory:
-            for candidate in sorted((REPO / "third_party" / directory).glob("*")):
+            for candidate in sorted((REPO / "third_party/src" / directory).glob("*")):
                 if candidate.is_file() and candidate.stem.upper() in ("LICENSE", "LICENCE", "COPYING", "LICENSE-MIT", "LICENSE.MIT", "FTL"):
                     lines += [candidate.read_text(encoding="utf-8", errors="replace").strip(), ""]
                     break
@@ -296,7 +296,7 @@ def recording_inputs(project, spec, resources):
         for arg in args:
             if arg.startswith('input='):
                 paths['/record/' + arg[6:]] = project / arg[6:]
-    for root, prefix in [(REPO / 'lib/shaders', '/engine/'), (project / 'shaders', 'shaders/')]:
+    for root, prefix in [(REPO / 'shaders', '/engine/'), (project / 'shaders', 'shaders/')]:
         for path in root.rglob('*'):
             if path.is_file():
                 paths[prefix + path.relative_to(root).as_posix()] = path
@@ -513,7 +513,7 @@ def package(opts, probes=(), binding=None):
     files["main.js"] = stage / "main.js"
     if 'prelude.js' in files:
         raise ValueError('prelude.js is reserved for the engine startup script')
-    files['prelude.js'] = REPO / 'lib/prelude.js'
+    files['prelude.js'] = REPO / 'engine/prelude.js'
     resources.update(files)
 
     recorded, report['baked_models'], report['recording'], expected = recording(opts, spec, stage, resources, probes)

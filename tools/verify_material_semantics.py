@@ -14,10 +14,10 @@ from nova_tools.version import source_version
 
 PROJECT = REPO / "tests/projects/render"
 SOURCES = (
-    "VERSION", "engine/gpu/src/gpu.cpp", "engine/gpu/include/nova/gpu/gpu.h", "engine/script/generated/bindings.cpp",
-    "lib/nova/render/gpuscene.ts", "lib/nova/render/renderer.ts", "lib/nova/render/reference.ts", "lib/nova/render/ddgi.ts",
-    "lib/nova/render/caustics.ts", "lib/nova/render/material-defines.ts", "lib/shaders/nova/common.slang",
-    "lib/shaders/nova/surface.slang", "lib/shaders/nova/forward.slang", "lib/shaders/nova/rtscene.slang",
+    "VERSION", "native/gpu/src/gpu.cpp", "native/gpu/include/nova/gpu/gpu.h", "native/script/generated/bindings.cpp",
+    "engine/render/gpuscene.ts", "engine/render/renderer.ts", "engine/render/reference.ts", "engine/render/ddgi.ts",
+    "engine/render/caustics.ts", "engine/render/material-defines.ts", "shaders/nova/common.slang",
+    "shaders/nova/surface.slang", "shaders/nova/forward.slang", "shaders/nova/rtscene.slang",
     "tests/projects/render/tests/material-semantics.test.ts", "tests/projects/render/shaders/material-semantics-probe.slang",
     "tools/verify_material_semantics.py",
 )
@@ -75,7 +75,7 @@ def verify(output):
         binary = json.loads(subprocess.check_output([str(exe_path()), "version"], timeout=15))
         if binary.get("version") != source_version():
             raise ValueError("source and binary versions differ")
-        result.update(binary_sha256=file_digest(exe_path()), source_sha256=source_hashes(), library=inventory(REPO / "lib"))
+        result.update(binary_sha256=file_digest(exe_path()), source_sha256=source_hashes(), library=inventory(REPO / "engine"))
         paths = {name: PROJECT / f".nova/material-semantics-{name}.json" for name in ("images", "probes")}
         for path in paths.values():
             if path.is_symlink() or not path.resolve().is_relative_to(PROJECT.resolve()):
@@ -95,7 +95,7 @@ def verify(output):
             shutil.copyfile(log, output / "engine.log")
         if (result["tests"].get("failed") or result["tests"].get("passed") != 2 or result["tests"].get("skipped") or "error" in result["tests"] or
                 result["source_sha256"] != source_hashes() or result["binary_sha256"] != file_digest(exe_path()) or
-                result["library"] != inventory(REPO / "lib")):
+                result["library"] != inventory(REPO / "engine")):
             raise ValueError("test coverage failed or implementation changed during capture")
     except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError) as exc:
         result.update(result="failed", error=str(exc))

@@ -57,7 +57,7 @@ class SourceEvidenceTests(unittest.TestCase):
             self.assertEqual(local['matches'][0]['kind'], 'project')
             self.assertEqual(local['matches'][0]['line'], 1)
             self.assertNotIn('evidence', local)
-            self.assertEqual(search('audio' + 'Init')['matches'][0]['path'], 'engine/script/src/api_audio.cpp')
+            self.assertEqual(search('audio' + 'Init')['matches'][0]['path'], 'native/script/src/api_audio.cpp')
             self.assertEqual(search('fogRect' + 'Angle')['matches'][0]['kind'], 'shader')
             self.assertEqual(search('JPH::' + 'BodyID')['matches'][0]['kind'], 'dependency')
             self.assertEqual(search('api_audio.cpp')['matches'][0]['via'], 'filename')
@@ -123,8 +123,8 @@ class SourceEvidenceTests(unittest.TestCase):
 
     def test_last_blit_separates_commands_writers_overrides_and_unavailable_paths(self):
         from .api_sources import presentation
-        engine, project = 'lib/shaders/a.slang', 'shaders/a.slang'
-        program = dict(pipeline='12', version=3, commands=2, entry='main', sources=['lib/shaders/b.slang', project])
+        engine, project = 'engine:shaders/a.slang', 'shaders/a.slang'
+        program = dict(pipeline='12', version=3, commands=2, entry='main', sources=['engine:shaders/b.slang', project])
         blit = dict(last_frame=7, source_id='32', trace_truncated=True,
                     programs=[program, dict(program, pipeline='13', sources=None)], trace=[])
         hdr = dict(blit, last_frame=8, trace=[dict(program=0, texture='33', op='draw', write_frame=5, command_index=3, pixel_arg='pixel=5:3:33:0:X:Y', depth_test_input=1, blend_inputs=[2])])
@@ -152,7 +152,7 @@ class SourceEvidenceTests(unittest.TestCase):
             root = Path(folder)
             (root / 'nova.json').write_text('{}')
             config = root / 'tsconfig.json'
-            config.write_text(json.dumps({'extends': (cmd_api.REPO / 'lib/tsconfig.base.json').as_posix(), 'include': ['*.ts']}))
+            config.write_text(json.dumps({'extends': (cmd_api.REPO / 'engine/tsconfig.base.json').as_posix(), 'include': ['*.ts']}))
             (root / 'bridge.ts').write_text('export { Renderer as Target } from "nova";')
             code = ('import { Target as View } from "./bridge";\n'
                     'const other = {fog: 42}; console.log(other.fog);\n'
@@ -534,7 +534,7 @@ class ApiLookupTests(unittest.TestCase):
         match, = self.exact("Physics.addCharacter")
         self.assertIn("addCharacter(options?:", match["signature"])
         self.assertIn("world metres", match["doc"])
-        self.assertEqual(match["source"], "lib/nova/physics.ts")
+        self.assertEqual(match["source"], "engine/physics.ts")
         self.assertGreater(match["line"], 0)
         self.assertEqual(match["import"], 'import { Physics } from "nova"')
 
@@ -672,7 +672,7 @@ class ApiLookupTests(unittest.TestCase):
         types = {t['name']: t for t in row['local_types']}
         self.assertEqual(set(types), {'Outline', 'XY', 'XYZ'})
         self.assertIn('readonly [number, number]', types['XY']['signature'])
-        self.assertEqual(types['XY']['source'], 'lib/nova/procgen/polygon.ts')
+        self.assertEqual(types['XY']['source'], 'engine/procgen/polygon.ts')
         self.assertIn('SweepOptions', row['next']['related'])
         self.assertIn('EditableMesh.fromGeometry', row['next']['related'])
         self.assertIn('EditableMesh.extrudeRegion', edit['matches'][0]['next']['related'])
@@ -689,9 +689,9 @@ class ApiDeclarationTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix="nova-api-declarations-")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        library = self.root / "lib/nova"
+        library = self.root / "engine"
         library.mkdir(parents=True)
-        (self.root / "lib/tsconfig.base.json").write_text(json.dumps({"compilerOptions": {
+        (self.root / "engine/tsconfig.base.json").write_text(json.dumps({"compilerOptions": {
             "strict": True, "target": "ES2023", "module": "ESNext", "moduleResolution": "Bundler"
         }}), encoding="utf-8")
         (library / "index.ts").write_text("""/** Units in metres. @example const amount = 2; */
@@ -770,7 +770,7 @@ export function size(value: Implementation): Implementation { return value; }
         links = ' '.join('{@link ' + name + '}' for name in names)
         source = f'/** {links} */\nexport const entry = 1;\n'
         source += '\n'.join(f'export const {name} = 1;' for name in names)
-        (self.root / 'lib/nova/index.ts').write_text(source, encoding='utf-8')
+        (self.root / 'engine/index.ts').write_text(source, encoding='utf-8')
         match, = lookup('entry')['matches']
         self.assertEqual(match['related'], names)
         reached = []
@@ -786,7 +786,7 @@ export function size(value: Implementation): Implementation { return value; }
         self.assertEqual(reached, names)
 
     def test_index_follows_source_bytes_new_resolution_targets_and_removals(self):
-        entry = self.root / 'lib/nova/index.ts'
+        entry = self.root / 'engine/index.ts'
         entry.write_text('export * from "./parts";', encoding='utf-8')
         folder = entry.parent / 'parts'
         folder.mkdir()
@@ -817,7 +817,7 @@ export function size(value: Implementation): Implementation { return value; }
         self.assertEqual(lookup('Sample.use')['mode'], 'exact')
 
     def test_malformed_source_reports_an_error(self):
-        (self.root / "lib/nova/index.ts").write_text("export class Broken {", encoding="utf-8")
+        (self.root / "engine/index.ts").write_text("export class Broken {", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "malformed TypeScript"):
             lookup("Broken")
 

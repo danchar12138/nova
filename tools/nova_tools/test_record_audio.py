@@ -603,10 +603,10 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
                        dict(frames=2, video_pts_100ns=[0, 1], pcm_windows=[[0, True, 0]])):
             self.assertTrue(record.check_audio_windows(path, broken))
 
-    @unittest.skipUnless((Path(__file__).resolve().parents[2] / 'build/dev/bin/nova_mp4.exe').is_file(),
+    @unittest.skipUnless((Path(__file__).resolve().parents[2] / 'build/native/dev/bin/nova_mp4.exe').is_file(),
                          'build nova_mp4 first')
     def test_timed_aac_omission_and_displacement_fail_even_with_matching_durations(self):
-        mp4 = Path(__file__).resolve().parents[2] / 'build/dev/bin/nova_mp4.exe'
+        mp4 = Path(__file__).resolve().parents[2] / 'build/native/dev/bin/nova_mp4.exe'
         events = (16, 91, 166)
         for i in range(1, 181):
             Image.new('RGB', (64, 64), 'white' if i in events else 'black').save(self.root / f'frame-{i:04d}.png')
@@ -702,10 +702,10 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
                     self.assertIn('signal', why)
                     self.assertIn(report['first_signal_mismatch']['frame'], range(80, 102))
 
-    @unittest.skipUnless((Path(__file__).resolve().parents[2] / 'build/dev/bin/nova_mp4.exe').is_file(),
+    @unittest.skipUnless((Path(__file__).resolve().parents[2] / 'build/native/dev/bin/nova_mp4.exe').is_file(),
                          'build nova_mp4 first')
     def test_native_frame_order_crosses_decimal_width_without_reordering_pixels(self):
-        mp4 = Path(__file__).resolve().parents[2] / 'build/dev/bin/nova_mp4.exe'
+        mp4 = Path(__file__).resolve().parents[2] / 'build/native/dev/bin/nova_mp4.exe'
         levels = [20, 85, 150, 220]
         for frame, value in zip([9998, 9999, 10000, 10001], levels):
             Image.new('RGB', (64, 64), (value,) * 3).save(self.root / f'frame-{frame:04d}.png')
@@ -737,7 +737,7 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
                 self.assertLessEqual(abs(actual - green), 6)
             Path(video).unlink()
 
-    @unittest.skipUnless((Path(__file__).resolve().parents[2] / 'build/dev/bin/nova_mp4.exe').is_file(),
+    @unittest.skipUnless((Path(__file__).resolve().parents[2] / 'build/native/dev/bin/nova_mp4.exe').is_file(),
                          'build nova_mp4 first')
     def test_silent_capture_decodes_count_and_cadence_before_publication(self):
         for i in range(1, 7):
@@ -974,10 +974,10 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
         self.assertEqual(result['media']['decoded_signal'], 'silent')
         self.assertEqual(result['media']['pcm_signal'], 'silent')
 
-    @unittest.skipUnless((Path(__file__).resolve().parents[2] / 'build/dev/bin/nova_mp4.exe').is_file(),
+    @unittest.skipUnless((Path(__file__).resolve().parents[2] / 'build/native/dev/bin/nova_mp4.exe').is_file(),
                          'build nova_mp4 first')
     def test_native_mp4_mux_and_silent_modes_have_expected_streams(self):
-        mp4 = Path(__file__).resolve().parents[2] / 'build/dev/bin/nova_mp4.exe'
+        mp4 = Path(__file__).resolve().parents[2] / 'build/native/dev/bin/nova_mp4.exe'
         frames = self.root / 'frames'
         frames.mkdir()
         for index in range(60):
@@ -1029,8 +1029,8 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
         self.assertNotEqual(changed.returncode, 0)
         self.assertIn('frame dimensions changed at frame-0003.png', changed.stdout)
 
-    @unittest.skipUnless((Path(__file__).resolve().parents[2] / 'build/dev/bin/nova_mp4.exe').is_file()
-                         and (Path(__file__).resolve().parents[2] / 'build/dev/bin/nova.exe').is_file(), 'build Nova first')
+    @unittest.skipUnless((Path(__file__).resolve().parents[2] / 'build/native/dev/bin/nova_mp4.exe').is_file()
+                         and (Path(__file__).resolve().parents[2] / 'build/native/dev/bin/nova.exe').is_file(), 'build Nova first')
     def test_auto_audio_observes_real_late_mixer_silence_and_absence(self):
         (self.root / 'nova.json').write_text(json.dumps(dict(name='capture', entry='src/main.ts', window=dict(width=64, height=64))))
         entry = self.root / 'src/main.ts'

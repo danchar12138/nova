@@ -30,7 +30,7 @@ def dev():
     code, details = build('dev')
     if code or details.get('warnings') != 0:
         return False, details
-    rc, out = run([str(REPO / 'build/dev/bin/nova.exe'), 'version'], cwd=REPO, timeout=30)
+    rc, out = run([str(REPO / 'build/native/dev/bin/nova.exe'), 'version'], cwd=REPO, timeout=30)
     if rc:
         return False, {'error': out[-800:]}
     details['runtime'] = json.loads(out.strip().splitlines()[-1])
@@ -140,7 +140,7 @@ def main():
         ('dev', dev),
         ('lint', lambda: contracts(base)),
         ('api', lambda: counted([sys.executable, 'tools/nova_tools/api_coverage.py'], r'(\d+) exports;')),
-        ('cpp', lambda: counted([str(REPO / 'build/dev/bin/nova_tests.exe')],
+        ('cpp', lambda: counted([str(REPO / 'build/native/dev/bin/nova_tests.exe')],
                                 r'\[doctest\] test cases:\s+(\d+)\s+\|\s+\1 passed \| 0 failed \| 0 skipped')),
         ('library', lambda: ts(LIB_TESTS)),
         ('fixedGraphics', lambda: ts('tests/projects/render', 'exact graphics')),

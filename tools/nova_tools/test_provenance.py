@@ -23,10 +23,10 @@ class BuildProvenance(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix='nova origin ')
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve() / 'source'
-        for name in (*p.ROOT_FILES, 'engine/app/app.cpp', 'engine/core/a.h', 'lib/prelude.js',
-                     'tools/flip/main.cpp', 'tools/mp4/main.cpp', 'tools/probe/main.cpp',
-                     'third_party/nrd/CMakeLists.txt', 'third_party/nrd/Shaders/Shaders.cfg',
-                     'third_party/sdl/src/lib.c', 'third_party/sdl/root.h', 'third_party/glue/extra.h'):
+        for name in (*p.ROOT_FILES, 'native/app/app.cpp', 'native/core/a.h', 'engine/prelude.js',
+                     'tools/native/flip/main.cpp', 'tools/native/mp4/main.cpp', 'tools/native/probe/main.cpp',
+                     'third_party/src/nrd/CMakeLists.txt', 'third_party/src/nrd/Shaders/Shaders.cfg',
+                     'third_party/src/sdl/src/lib.c', 'third_party/src/sdl/root.h', 'third_party/src/glue/extra.h'):
             self.put(name)
         self.put('third_party/bootstrap.json', b'{"sources":{"roots":{"sdl":["src"]}}}')
         self.put('VERSION', b'1.2.3\n')
@@ -35,7 +35,7 @@ class BuildProvenance(unittest.TestCase):
         self.put('third_party/downloads.json', json.dumps(manifest).encode())
         for name in self.ffx:
             self.put(p.SDK + 'fidelityfx/' + name)
-        self.put('third_party/jolt/Jolt/shape.gliffy')
+        self.put('third_party/src/jolt/Jolt/shape.gliffy')
         for folder in p.HEADERS:
             self.put(p.SDK + folder + '/sdk.h')
         for name in p.LIBS:
@@ -44,14 +44,14 @@ class BuildProvenance(unittest.TestCase):
         for config in ('dev', 'shipping'):
             for name, source in p._copies(self.root, config).items():
                 self.put(source, name.encode())
-                self.put(f'build/{config}/bin/' + name, name.encode())
-        self.put('build/shipping/bin/nova.pdb')
+                self.put(f'build/native/{config}/bin/' + name, name.encode())
+        self.put('build/native/shipping/bin/nova.pdb')
         self.git = dict(git_head='a' * 40, git_dirty=True, git_status={'staged': 1, 'unstaged': 0, 'untracked': 0})
         self.counter = 0
         self.run_build()
 
     def run_build(self, config='dev', target=None, linked=p.TARGETS, during=None, expected=0):
-        directory = self.root / 'build' / config
+        directory = self.root / 'build/native' / config
         self.counter += 1
 
         def cmake(step, **kwargs):
@@ -59,7 +59,7 @@ class BuildProvenance(unittest.TestCase):
             if step[1] == '--preset':
                 self.put(directory / 'CMakeCache.txt', (f'CMAKE_HOME_DIRECTORY:INTERNAL={self.root}\n'
                          f'CMAKE_CACHEFILE_DIR:INTERNAL={directory}\n').encode())
-                self.put('third_party/nrd/Shaders/NRDConfig.hlsli', str(self.counter).encode())
+                self.put('third_party/src/nrd/Shaders/NRDConfig.hlsli', str(self.counter).encode())
                 return 0, '-- Build files have been written to: ' + str(directory)
             if during:
                 during()
@@ -88,12 +88,12 @@ class BuildProvenance(unittest.TestCase):
         self.assertEqual(original['git_head'], self.git['git_head'])
         self.assertNotIn('nova.pdb', original['artifacts'])
         self.root = self.root.rename(self.root.with_name('relocated'))
-        for name in ('lib/prelude.js', 'lib/nova/index.ts', 'lib/shaders/example.slang', 'engine/app/extra.slang',
-                     'third_party/sdl/examples/new.cpp', 'third_party/nrd/Shaders/NRDConfig.hlsli',
-                     'third_party/sdl/CMakeFiles/probe.cpp', 'build/dev/CMakeFiles/temp.cpp'):
+        for name in ('engine/prelude.js', 'engine/index.ts', 'shaders/example.slang', 'native/app/extra.slang',
+                     'third_party/src/sdl/examples/new.cpp', 'third_party/src/nrd/Shaders/NRDConfig.hlsli',
+                     'third_party/src/sdl/CMakeFiles/probe.cpp', 'build/native/dev/CMakeFiles/temp.cpp'):
             self.put(name)
         self.assertEqual(self.inspect(), original)
-        for name in ('third_party/sdl/root.h', 'third_party/glue/extra.h', 'third_party/sdl/src/lib.c',
+        for name in ('third_party/src/sdl/root.h', 'third_party/src/glue/extra.h', 'third_party/src/sdl/src/lib.c',
                      'CMakePresets.json', 'VERSION'):
             path = self.root / name
             data = path.read_bytes()
@@ -107,7 +107,7 @@ class BuildProvenance(unittest.TestCase):
         for extra in ('ffx_api.hpp', 'dx12/ffx_api_dx12.hpp', 'unused.h'):
             self.put(prefix + 'Kits/FidelityFX/api/include/' + extra)
         self.assertEqual(before, self.inspect())
-        for name in [prefix + path for path in self.ffx] + ['third_party/jolt/Jolt/shape.gliffy']:
+        for name in [prefix + path for path in self.ffx] + ['third_party/src/jolt/Jolt/shape.gliffy']:
             self.put(name, b'y')
             self.assertEqual(self.inspect(False)['changed_inputs'], [name])
             self.put(name)
@@ -126,7 +126,7 @@ class BuildProvenance(unittest.TestCase):
         self.assertIn('third_party/bootstrap.json', self.inspect(False)['changed_inputs'])
 
     def test_missing_nrd_is_disclosed_and_partial_nrd_fails(self):
-        nrd = self.root / 'third_party/nrd'
+        nrd = self.root / 'third_party/src/nrd'
         held = nrd.rename(self.root / 'held')
         self.assertTrue(self.inspect(False)['rebuild_blockers'])
         nrd.mkdir()
@@ -135,18 +135,18 @@ class BuildProvenance(unittest.TestCase):
         self.assertEqual(len(info['missing_inputs']), 2)
         with self.assertRaisesRegex(ValueError, 'NRD'):
             p.prepare_directory(self.root, 'dev')
-        self.put('engine/app/app.cpp', b'y')
+        self.put('native/app/app.cpp', b'y')
         self.inspect(False)
-        self.put('engine/app/app.cpp')
+        self.put('native/app/app.cpp')
         shutil.copyfile(held / 'CMakeLists.txt', nrd / 'CMakeLists.txt')
-        self.assertIn('third_party/nrd/Shaders/Shaders.cfg', self.inspect(False)['changed_inputs'])
+        self.assertIn('third_party/src/nrd/Shaders/Shaders.cfg', self.inspect(False)['changed_inputs'])
 
     def test_missing_tampered_and_wrong_configuration(self):
         self.run_build('shipping')
         self.assertIn('nova.pdb', self.inspect(config='shipping')['artifacts'])
         for name in ('nova.exe', 'nova_flip.exe', 'nova.pdb', 'D3D12/D3D12Core.dll', 'v8.dll',
                      p.SLANG + '/module.slang-module'):
-            path = self.root / 'build/shipping/bin' / name
+            path = self.root / 'build/native/shipping/bin' / name
             data, stamp = path.read_bytes(), path.stat().st_mtime_ns
             path.write_bytes(b'z' * len(data))
             os.utime(path, ns=(stamp, stamp))
@@ -154,8 +154,8 @@ class BuildProvenance(unittest.TestCase):
             path.unlink()
             self.inspect(False, 'shipping')
             path.write_bytes(data)
-        receipt = self.root / 'build/dev' / p.ORIGIN
-        receipt.write_bytes((self.root / 'build/shipping' / p.ORIGIN).read_bytes())
+        receipt = self.root / 'build/native/dev' / p.ORIGIN
+        receipt.write_bytes((self.root / 'build/native/shipping' / p.ORIGIN).read_bytes())
         self.inspect(False)
         receipt.write_text('{}')
         self.inspect(False)
@@ -167,7 +167,7 @@ class BuildProvenance(unittest.TestCase):
         self.git = dict(self.git, git_head='b' * 40, git_dirty=False)
         self.run_build(linked=[])
         self.assertEqual(self.inspect(), previous)
-        self.put('engine/app/app.cpp', b'y')
+        self.put('native/app/app.cpp', b'y')
         self.run_build(target='nova_app_lib', linked=[])
         stale = self.inspect(False)
         self.assertEqual(stale['modules'], ['app'])
@@ -178,14 +178,14 @@ class BuildProvenance(unittest.TestCase):
         self.inspect(False)
         self.run_build(target='nova', linked=['nova'])
         self.assertEqual(self.inspect()['git_head'], self.git['git_head'])
-        links = json.loads((self.root / 'build/dev' / p.ORIGIN).read_text())['links']
+        links = json.loads((self.root / 'build/native/dev' / p.ORIGIN).read_text())['links']
         self.assertEqual(links['nova_mp4']['git_head'], previous['git_head'])
-        self.put('engine/core/a.h', b'z')
+        self.put('native/core/a.h', b'z')
         self.run_build(target='nova', linked=['nova'])
         self.assertIn('nova_mp4', self.inspect(False)['targets'])
 
     def test_race_and_unlinked_exe(self):
-        self.run_build(during=lambda: self.put('engine/app/app.cpp', b'y'), expected=1)
+        self.run_build(during=lambda: self.put('native/app/app.cpp', b'y'), expected=1)
         self.inspect(False)
         self.run_build(linked=['nova'], expected=1)
         self.inspect(False)
@@ -207,7 +207,7 @@ class BuildProvenance(unittest.TestCase):
             p._check_kit(self.root, toolchain)
 
     def test_preset_short_name_preserves_only_resolved_bundled_cache(self):
-        directory = self.root / 'build/dev'
+        directory = self.root / 'build/native/dev'
         with (directory / 'CMakeCache.txt').open('a', encoding='utf8') as cache:
             cache.write('CMAKE_CXX_COMPILER:UNINITIALIZED=cl\n')
             for key, value in zip(('MAJOR', 'MINOR', 'PATCH'), '445'):
@@ -221,12 +221,12 @@ class BuildProvenance(unittest.TestCase):
 
     def test_old_cache_is_retained_and_user_files_stay_put(self):
         self.root = self.root.rename(self.root.with_name('new'))
-        user = self.put('build/dev/user.txt')
-        self.put('build/dev/CMakeFiles/keep.txt')
+        user = self.put('build/native/dev/user.txt')
+        self.put('build/native/dev/CMakeFiles/keep.txt')
         backup = Path(p.prepare_directory(self.root, 'dev'))
         self.assertTrue((backup / 'CMakeCache.txt').exists())
         self.assertTrue((backup / 'CMakeFiles/keep.txt').exists())
-        self.assertFalse((self.root / 'build/dev/CMakeCache.txt').exists())
+        self.assertFalse((self.root / 'build/native/dev/CMakeCache.txt').exists())
         self.assertEqual(user.read_bytes(), b'x')
         self.inspect()
 
@@ -241,7 +241,7 @@ class BuildProvenance(unittest.TestCase):
         digest = hashlib.sha256(raw).hexdigest()
         self.put('third_party/vendor/sdk.zip.part000', raw[:32])
         last = self.put('third_party/vendor/sdk.zip.part001', raw[32:] + b'x')
-        dest = third / '_downloads/sdk'
+        dest = third.parent / 'build/dependencies/sdk'
         with self.assertRaisesRegex(ValueError, 'SHA256'):
             _unpack(third, 'sdk', digest, dest)
         self.assertFalse(dest.exists())
@@ -250,18 +250,18 @@ class BuildProvenance(unittest.TestCase):
         self.assertEqual((dest / 'nrd/Shaders/Shaders.cfg').read_bytes(), b'x')
 
     def test_sdk_survives_clean_build_tree_and_rejects_wrong_origin(self):
-        base = self.root / 'base'
-        (self.root / 'build').rename(base)
+        base = self.root / 'runtime'
+        (self.root / 'build/native').rename(base)
         record = p._read(base / 'dev', 'dev')
         manifest = {'commit':'a' * 40, 'builds': {'dev': {'origin_sha256':record['origin_sha256']}}}
         self.put('SDK.json', json.dumps(manifest).encode())
         (self.root / p.SDK).rename(self.root / 'build-only-inputs')
-        self.assertEqual(self.inspect()['executable'], 'base/dev/bin/nova.exe')
-        self.put('engine/app/app.cpp', b'changed')
-        self.assertIn('engine/app/app.cpp', self.inspect(False)['changed_inputs'])
-        self.put('engine/app/app.cpp')
-        self.put('base/dev/bin/v8.dll', b'changed')
+        self.assertEqual(self.inspect()['executable'], 'runtime/dev/bin/nova.exe')
+        self.put('native/app/app.cpp', b'changed')
+        self.assertIn('native/app/app.cpp', self.inspect(False)['changed_inputs'])
+        self.put('native/app/app.cpp')
+        self.put('runtime/dev/bin/v8.dll', b'changed')
         self.assertIn('v8.dll', str(self.inspect(False)['errors']))
-        self.put('base/dev/bin/v8.dll', b'v8.dll')
+        self.put('runtime/dev/bin/v8.dll', b'v8.dll')
         self.put('SDK.json', json.dumps({'builds':{'dev':{'origin_sha256':'bad'}}}).encode())
         self.assertFalse(p.inspect_build(self.root, 'dev')['ok'])

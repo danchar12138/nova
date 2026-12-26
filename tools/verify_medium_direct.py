@@ -20,8 +20,8 @@ CASES = [("air", [1, 1, 1], False, False, False), ("clear dielectric", [1, 1, 1]
          ("near black dielectric", [1e-4, 1e-6, 0], True, False, False),
          ("clear dielectric displaces air", [1, 1, 1], True, True, False),
          ("clear standard surface", [1, 1, 1], True, False, True), ("gray standard surface", [0.5, 0.5, 0.5], True, False, True)]
-SOURCES = ("VERSION", "lib/shaders/nova/ptcore.slang", "lib/shaders/nova/rtscene.slang", "lib/shaders/nova/pbr.slang",
-           "lib/nova/render/reference.ts", "tests/projects/render/tests/reference-medium-direct.test.ts",
+SOURCES = ("VERSION", "shaders/nova/ptcore.slang", "shaders/nova/rtscene.slang", "shaders/nova/pbr.slang",
+           "engine/render/reference.ts", "tests/projects/render/tests/reference-medium-direct.test.ts",
            "tools/verify_medium_direct.py", "tools/verify_volume_absorption.py")
 
 
@@ -63,7 +63,7 @@ def verify(output):
         binary = json.loads(subprocess.check_output([str(exe_path()), "version"], timeout=15))
         if binary.get("version") != source_version():
             raise ValueError("source and binary versions differ")
-        result.update(binary_sha256=file_digest(exe_path()), source_sha256=source_hashes(), library=inventory(REPO / "lib"))
+        result.update(binary_sha256=file_digest(exe_path()), source_sha256=source_hashes(), library=inventory(REPO / "engine"))
         raw = PROJECT / ".nova/medium-direct-captures.json"
         if raw.exists():
             if raw.is_symlink() or not raw.resolve().is_relative_to(PROJECT.resolve()):
@@ -79,7 +79,7 @@ def verify(output):
             shutil.copyfile(log, output / "engine.log")
         if (result["tests"].get("failed") or result["tests"].get("passed", 0) < 1 or "error" in result["tests"] or
                 result["source_sha256"] != source_hashes() or result["binary_sha256"] != file_digest(exe_path()) or
-                result["library"] != inventory(REPO / "lib")):
+                result["library"] != inventory(REPO / "engine")):
             raise ValueError("tests failed or implementation changed during capture")
     except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError) as exc:
         result.update(result="failed", error=str(exc))

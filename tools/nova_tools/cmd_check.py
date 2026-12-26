@@ -6,12 +6,12 @@ from .common import EXIT_ENV, EXIT_ERROR, EXIT_OK, EXIT_USAGE, REPO, log, run, s
 
 
 def node_exe():
-    found = sorted((REPO / "third_party" / "_downloads" / "node").glob("node-*/node.exe"))
+    found = sorted((REPO / "build" / "dependencies" / "node").glob("node-*/node.exe"))
     return found[-1] if found else None
 
 
 def tsc_js():
-    path = REPO / "third_party" / "_downloads" / "typescript" / "package" / "lib" / "typescript.js"
+    path = REPO / "build" / "dependencies" / "typescript" / "package" / "lib" / "typescript.js"
     return path if path.exists() else None
 
 
@@ -22,7 +22,7 @@ def render_contract_errors(spec):
         return []
     node = node_exe()
     script = Path(__file__).with_name("check_render_settings.cjs")
-    module = REPO / "lib" / "nova" / "render" / "setting-rules.ts"
+    module = REPO / "engine" / "render" / "setting-rules.ts"
     if not node or not script.is_file() or not module.is_file():
         missing = 'Node' if not node else str(script if not script.is_file() else module)
         return [{"group": "", "key": "", "message": "render rules unavailable, missing " + missing, "lookup": "nova.json.render"}]
@@ -42,7 +42,7 @@ def run_tsc(tsconfig, cwd, *, inspect=False, entry=None):
     """Check once, preserving structured compiler locations and full diagnostic chains."""
     node, tsc = node_exe(), tsc_js()
     if not node or not tsc:
-        raise RuntimeError("portable Node/TypeScript not found in third_party/_downloads: run `nova fetch`")
+        raise RuntimeError("portable Node/TypeScript not found in build/dependencies: run `nova fetch`")
     script = Path(__file__).with_name("check_project.cjs")
     rc, out = run([str(node), str(script), str(tsc), str(tsconfig),
                    str(REPO), "project" if inspect else "library", entry or ""], cwd=cwd, timeout=300)
@@ -145,7 +145,7 @@ def main(args):
     tsconfig = project / "tsconfig.json"
     if not tsconfig.is_file():
         diagnostics.append({"file": project.as_posix(), "line": 1, "column": 1, "severity": "error", "code": "NOVA-TSCONFIG",
-                            "message": "tsconfig.json is missing or not a file (it should extend lib/tsconfig.base.json of the engine)"})
+                            "message": "tsconfig.json is missing or not a file (it should extend engine/tsconfig.base.json of the engine)"})
     else:
         try:
             diagnostics.extend(run_tsc(tsconfig, project, inspect=True,

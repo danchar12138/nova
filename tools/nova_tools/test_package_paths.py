@@ -90,8 +90,8 @@ class PackageDestinationTests(unittest.TestCase):
         for path in [candidate / 'game.exe', pdb, receipt]:
             self.assertEqual(path.read_bytes(), b'new')
 
-    @unittest.skipUnless((pkg.REPO / 'build/dev/bin/nova.exe').is_file() and
-                         (pkg.REPO / 'third_party/_downloads/esbuild/package/esbuild.exe').is_file(),
+    @unittest.skipUnless((pkg.REPO / 'build/native/dev/bin/nova.exe').is_file() and
+                         (pkg.REPO / 'build/dependencies/esbuild/package/esbuild.exe').is_file(),
                          'build Nova and fetch esbuild first')
     def test_recording_prepares_plain_material_without_changing_submitted_shader(self):
         source = self.project / 'src/main.ts'
@@ -108,7 +108,7 @@ class PackageDestinationTests(unittest.TestCase):
         for recording in (False, True):
             folder = self.root / str(recording)
             env = dict(os.environ, NOVA_RECORD_BAKES=str(folder/'bakes.txt') if recording else '')
-            rc, _, stdout, err = pkg.run_exe(pkg.REPO/'build/dev/bin/nova.exe', ['run', str(self.project),
+            rc, _, stdout, err = pkg.run_exe(pkg.REPO/'build/native/dev/bin/nova.exe', ['run', str(self.project),
                 'headless=1','ctl=0','hot=0','frames=1','res=32x32',f'run-dir={folder}'], env=env)
             self.assertEqual(rc, 0, err[-1500:])
             result = next(line.split('recording-check ',1)[1] for line in (stdout+err).splitlines() if 'recording-check ' in line)
@@ -133,7 +133,7 @@ class PackageDestinationTests(unittest.TestCase):
             else:
                 self.assertIsNone(prepared)
 
-    @unittest.skipUnless((pkg.REPO / 'build/dev/bin/nova.exe').is_file(), 'requires Dev')
+    @unittest.skipUnless((pkg.REPO / 'build/native/dev/bin/nova.exe').is_file(), 'requires Dev')
     def test_virtual_texture_recording_tracks_source_bytes_and_keeps_runtime_overrides(self):
         import numpy as np
         from .pngio import write_png
@@ -158,7 +158,7 @@ class PackageDestinationTests(unittest.TestCase):
             # Same length, same timestamp. PNG permits trailing data after IEND.
             image.write_bytes(image.read_bytes().ljust(1024, b'\0'))
             os.utime(image, (1700000000,1700000000))
-            rc, _, _, err = pkg.run_exe(pkg.REPO/'build/dev/bin/nova.exe', ['run', str(self.project),
+            rc, _, _, err = pkg.run_exe(pkg.REPO/'build/native/dev/bin/nova.exe', ['run', str(self.project),
                 'headless=1','ctl=0','hot=0','frames=1','res=32x32'], env=dict(os.environ, NOVA_RECORD_BAKES=str(log)))
             self.assertEqual(rc, 0, err[-1000:])
             paths.append(log.read_text(encoding='utf8').splitlines()[-1].split('\t'))

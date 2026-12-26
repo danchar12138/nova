@@ -145,7 +145,7 @@ def observer(row):
         return 'ctl.input.replay'
     if row['name'].startswith(('EditableMesh', 'BufferGeometry')):
         return 'auditGeometry'
-    source = row['source'].removeprefix('lib/nova/').split('/')[0].removesuffix('.ts')
+    source = row['source'].removeprefix('engine/').split('/')[0].removesuffix('.ts')
     return OBSERVERS.get(source, 'test')
 
 

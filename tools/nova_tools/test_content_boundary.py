@@ -13,12 +13,12 @@ from .common import REPO
 
 class ContentBoundaryTests(unittest.TestCase):
     def test_content_and_backdoors_fail(self):
-        for path, content in [("engine/a.WAV", ""), ("lib/b.glb", ""), ("types/c.PNG", ""), ("lib/v.mp4", ""),
+        for path, content in [("native/a.WAV", ""), ("lib/b.glb", ""), ("types/c.PNG", ""), ("lib/v.mp4", ""),
                               ("docs/acceptance/out.mp4", ""), ("tests/projects/new/asset.gltf", ""), ("tools/a.zip", ""),
-                              ("lib/a.ts", 'import "../../tests/scene";'), ("engine/r.cpp", "void makeProceduralMesh();"),
+                              ("lib/a.ts", 'import "../../tests/scene";'), ("native/r.cpp", "void makeProceduralMesh();"),
                               ("lib/a.slang", "void applyAutomaticDetail();"), ("lib/b.ts", "const surfaceWeather = {};"),
-                              ("engine/a.cpp", "void withDefaultStyle();"), ("lib/night.slang", "float starField();"),
-                              ("lib/nova/quality.ts", ""), ("tools/asset_gen/provider.py", ""),
+                              ("native/a.cpp", "void withDefaultStyle();"), ("lib/night.slang", "float starField();"),
+                              ("engine/quality.ts", ""), ("tools/asset_gen/provider.py", ""),
                               ("templates/blank/extra.ts", ""), ("examples/old", ""), ("tests/data/manifest.json", ""),
                               ("third_party/vendor/sample.zip.part000", ""), ("third_party/misc/scene.zip", ""),
                               ("third_party/downloads.json", '{"downloads":[{"name":"sample"}]}')]:
@@ -41,7 +41,7 @@ class ContentBoundaryTests(unittest.TestCase):
             self.assertEqual((project / "src/main.ts").read_text(), 'import { onFrame } from "nova";\n\nonFrame(() => {});\n')
             self.assertEqual(json.loads((project / "nova.json").read_text()), {"entry": "src/main.ts", "name": 'a"b'})
             self.assertEqual(json.loads((project / "tsconfig.json").read_text()),
-                             {"extends": (REPO / "lib/tsconfig.base.json").as_posix(), "include": ["src", "tests"]})
+                             {"extends": (REPO / "engine/tsconfig.base.json").as_posix(), "include": ["src", "tests"]})
             with self.assertRaises(FileExistsError):
                 instantiate("blank", project)
             with self.assertRaises(ValueError):

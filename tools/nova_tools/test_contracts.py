@@ -87,9 +87,9 @@ class Discovery(unittest.TestCase):
 
     def test_control_registry_reaches_native_and_script_handlers(self):
         registry = cmd_ctl.methods()
-        source = (REPO / 'engine/app/src/run.cpp').read_text(encoding='utf-8')
+        source = (REPO / 'native/app/src/run.cpp').read_text(encoding='utf-8')
         native = source.split('auto handleCtl =', 1)[1].split('method.at("script")', 1)[0]
-        script = (REPO / 'lib/nova/debug.ts').read_text(encoding='utf-8')
+        script = (REPO / 'engine/debug.ts').read_text(encoding='utf-8')
         self.assertEqual({k for k, v in registry.items() if not v['script']}, set(re.findall(r'm == "([\w.]+)"', native)))
         self.assertEqual({k for k, v in registry.items() if v['script']}, set(re.findall(r'case "([\w.]+)":', script)) - {'replay.check'})
         for method, spec in registry.items():

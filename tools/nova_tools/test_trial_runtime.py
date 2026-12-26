@@ -25,8 +25,8 @@ class TrialRuntime(unittest.TestCase):
                      "checks": [{"frame": 2, "eval": "ready", "equals": True}]}
         (self.project / "input.json").write_bytes(json.dumps(self.plan).encode("utf8"))
         self.repo = self.root / "repo"
-        (self.repo / "lib/shaders").mkdir(parents=True)
-        self.library = self.repo / "lib/shaders/probe.slang"
+        (self.repo / "shaders").mkdir(parents=True)
+        self.library = self.repo / "shaders/probe.slang"
         self.library.write_bytes(b"original shader")
         self.exe = self.repo / "nova.exe"
         self.exe.write_bytes(b"original binary")

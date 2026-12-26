@@ -20,8 +20,8 @@ ORACLES = {"translation": (0.5, 0, 1, 2), "pan": (0.5, 0, 1, 2),
            "focused moving lens": (0.5, 0, 1, 2), "moving camera fog absorption": (0.5 * math.exp(-0.2), 0, 1, 2),
            "moving camera enclosing absorption": (0.25, 0, 1, 2)}
 SOURCES = ("tools/verify_reference_camera_motion.py", "tools/nova_tools/cmd_test.py", "tools/nova_tools/engine_run.py",
-           "lib/nova/render/camera-motion.ts", "lib/nova/render/cinema.ts", "lib/nova/render/reference.ts",
-           "lib/shaders/nova/refcamera.slang", "lib/shaders/nova/pathtrace.slang",
+           "engine/render/camera-motion.ts", "engine/render/cinema.ts", "engine/render/reference.ts",
+           "shaders/nova/refcamera.slang", "shaders/nova/pathtrace.slang",
            "tests/projects/render/tests/reference-camera-motion.test.ts",
            "tests/projects/render/shaders/camera-motion-probe.slang")
 
@@ -80,7 +80,7 @@ def verify(output):
         binary = json.loads(subprocess.check_output([str(exe_path()), "version"], timeout=15))
         if binary.get("version") != source_version():
             raise ValueError("source and binary versions differ")
-        receipt.update(binary_sha256=file_digest(exe_path()), source_sha256=source_hashes(), library=inventory(REPO / "lib"))
+        receipt.update(binary_sha256=file_digest(exe_path()), source_sha256=source_hashes(), library=inventory(REPO / "engine"))
         raw = PROJECT / ".nova/camera-motion-captures.json"
         if raw.exists():
             if raw.is_symlink() or not raw.resolve().is_relative_to(PROJECT.resolve()):
@@ -98,7 +98,7 @@ def verify(output):
         if log.is_file():
             shutil.copyfile(log, output / "engine.log")
         if (tests.get("failed") or tests.get("passed", 0) < 7 or "error" in tests
-                or receipt["source_sha256"] != source_hashes() or receipt["library"] != inventory(REPO / "lib")
+                or receipt["source_sha256"] != source_hashes() or receipt["library"] != inventory(REPO / "engine")
                 or receipt["binary_sha256"] != file_digest(exe_path())):
             receipt["result"] = "failed"
             receipt["error"] = "tests failed, required tests were missing, or implementation changed during capture"

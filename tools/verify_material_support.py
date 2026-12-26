@@ -14,8 +14,8 @@ from nova_tools.project_inputs import file_digest, inventory
 from nova_tools.version import source_version
 
 PROJECT = REPO / "tests/projects/render"
-SOURCES = ("VERSION", "lib/nova/render/material-support.ts", "lib/nova/render/renderer.ts",
-           "lib/nova/render/gpuscene.ts", "lib/nova/scene/material.ts", "tools/verify_material_support.py",
+SOURCES = ("VERSION", "engine/render/material-support.ts", "engine/render/renderer.ts",
+           "engine/render/gpuscene.ts", "engine/scene/material.ts", "tools/verify_material_support.py",
            "tests/projects/render/tests/material-support.test.ts", "tests/projects/render/tests/custom-ray.test.ts",
            "tests/projects/render/shaders/probeEmission.slang", "tests/projects/render/shaders/probeDiffuse.slang")
 
@@ -91,7 +91,7 @@ def evaluate_rays(primary, mirror, playable):
 def verify(output):
     output.mkdir(parents=True, exist_ok=False)
     sources = {path: file_digest(REPO / path) for path in SOURCES}
-    library = inventory(REPO / "lib")
+    library = inventory(REPO / "engine")
     binary_hash = file_digest(exe_path())
     result = dict(result="failed", independent_evaluation=False, source_sha256=sources,
                   library=library, binary_sha256=binary_hash, version=source_version())
@@ -120,7 +120,7 @@ def verify(output):
         tests = result["tests"]
         if tests.get("failed") or tests.get("passed", 0) < 10 or tests.get("skipped") or "error" in tests:
             raise ValueError("material observation tests failed")
-        if sources != {path: file_digest(REPO / path) for path in SOURCES} or library != inventory(REPO / "lib") or binary_hash != file_digest(exe_path()):
+        if sources != {path: file_digest(REPO / path) for path in SOURCES} or library != inventory(REPO / "engine") or binary_hash != file_digest(exe_path()):
             raise ValueError("implementation changed during capture")
         result["result"] = result["comparison"]["result"]
     except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError) as exc:

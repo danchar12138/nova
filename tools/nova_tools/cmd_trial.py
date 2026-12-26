@@ -84,9 +84,19 @@ def snapshot(project, replay, folder=None):
 
 
 def runtime_snapshot(folder=None):
-    """Record the executed binary and public TS/shader library, optionally retaining its readable source."""
-    return {"version": source_version(), "binary_sha256": file_digest(exe_path()),
-            "library": inventory(REPO / "lib", destination=folder / "library" if folder else None)}
+    """Record the executed binary and readable engine/shader sources."""
+    library = folder / "library" if folder else None
+    if library is not None:
+        library.mkdir(parents=True, exist_ok=True)
+    files = {}
+    for name in ("engine", "shaders"):
+        source = REPO / name
+        if not source.is_dir():
+            continue
+        destination = library / name if library is not None else None
+        for relative, digest in inventory(source, destination=destination).items():
+            files[f"{name}/{relative}"] = digest
+    return {"version": source_version(), "binary_sha256": file_digest(exe_path()), "library": files}
 
 
 def runtime_identity(value):

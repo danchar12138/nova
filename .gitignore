@@ -3,9 +3,6 @@
 /out/
 /dist/
 
-# Downloaded prebuilt dependencies
-/third_party/_downloads/
-
 # Per-project runtime output (logs, shots, cache, bench history, crash dumps)
 .nova/
 
@@ -23,6 +20,6 @@ __pycache__/
 *.tmp
 *.dmp
 
-/third_party/nrd/Shaders/NRDConfig.hlsli
-/base/
+/third_party/src/nrd/Shaders/NRDConfig.hlsli
+/runtime/
 /SDK.json

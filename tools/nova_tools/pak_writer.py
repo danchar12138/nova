@@ -1,4 +1,4 @@
-"""Writer and reader of the NPK1 game archive (engine/core/src/pak.cpp is the C++ side).
+"""Writer and reader of the NPK1 game archive (native/core/src/pak.cpp is the C++ side).
 
 Layout: 32-byte header ("NPK1", u32 version, u64 index offset, u64 index size, u32 entry count, u32 reserved), the entry data, the index.
 Index entry: u16 path length, path (UTF-8), u64 offset, u64 size, u64 stored size, u32 flags (bit 0: zlib stream), u32 CRC-32 of the raw data.

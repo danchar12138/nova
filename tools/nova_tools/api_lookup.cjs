@@ -80,7 +80,7 @@ const seen = new Set(nativeNames), roots = new Set(rows.filter(r => !r.name.incl
 function group(row) {
     if (row.module === "nova-native") return row.module;
     const source = row.source.endsWith(".d.ts") ? byName.get(row.name.split(".")[0]).source : row.source;
-    const relative = source.replace(/^lib\/nova\//, "").replace(/\.ts$/, "");
+    const relative = source.replace(/^engine\//, "").replace(/\.ts$/, "");
     return relative.split("/")[0];
 }
 function catalog() {

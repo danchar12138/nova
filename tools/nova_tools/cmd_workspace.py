@@ -16,8 +16,8 @@ from .cmd_fetch import publish, restore
 from .provenance import inspect_build, runtime_dir
 
 
-OWNED = ('runtime', 'project', 'workspace.json', 'nova.cmd', 'AGENTS.md', '.git', '.gitignore', '.gitattributes')
-LAUNCHER = '@"%~dp0runtime\\nova.cmd" %*\n'
+OWNED = ('nova', 'project', 'workspace.json', 'nova.cmd', 'AGENTS.md', '.git', '.gitignore', '.gitattributes')
+LAUNCHER = '@"%~dp0nova\\nova.cmd" %*\n'
 
 
 def git_env():
@@ -103,10 +103,10 @@ def baseline(stage):
                 directory = Path(folder)
                 rel = directory.relative_to(stage).as_posix()
                 skip = {'.git', '__pycache__', '.nova'}
-                if rel == 'runtime':
-                    skip.update(('build', 'base', 'dist'))
-                if rel == 'runtime/third_party':
-                    skip.update(('_downloads', 'vendor'))
+                if rel == 'nova':
+                    skip.update(('build', 'runtime', 'dist'))
+                if rel == 'nova/third_party':
+                    skip.update(('build/dependencies', 'vendor'))
                 dirs[:] = sorted(set(dirs) - skip)
                 for filename in sorted(files):
                     file = directory / filename
@@ -158,8 +158,8 @@ def port(source, base, stage):
     ids = {name:desc.split()[-1] for row in tree.split('\0') if row for desc,name in [row.split('\t',1)]}
     names = set(git(source, 'ls-files', '-z', '-co', '--exclude-standard').split('\0')) | ids.keys()
     for name in sorted(names):
-        if not name or name == 'workspace.json' or name.startswith(('runtime/base/', 'runtime/build/',
-                'runtime/third_party/vendor/', 'runtime/third_party/_downloads/')):
+        if not name or name == 'workspace.json' or name.startswith(('nova/runtime/', 'nova/build/',
+                'nova/third_party/vendor/', 'nova/build/dependencies/')):
             continue
         if name.split('/')[0] not in OWNED or '.git' in Path(name).parts:
             continue
@@ -171,7 +171,7 @@ def port(source, base, stage):
         incoming = digest(dest)
         if current == incoming:
             continue
-        if name == 'runtime/SDK.json' or (not name.startswith('project/') and incoming != original):
+        if name == 'nova/SDK.json' or (not name.startswith('project/') and incoming != original):
             conflicts.append(name)
             continue
         changes.append(name)
@@ -194,7 +194,7 @@ def prepare(target, name, *, previous=None, preview=False):
     with tempfile.TemporaryDirectory(dir=target.parent, prefix='.nova-work-') as tmp:
         stage = Path(tmp) / 'workspace'
         stage.mkdir()
-        tools = stage / 'runtime'
+        tools = stage / 'nova'
         log('Copy verified SDK files and prepare offline runtime.')
         manifest = copy_snapshot(REPO, tools)
         restore(tools)
@@ -214,10 +214,10 @@ def prepare(target, name, *, previous=None, preview=False):
                     native_rebuild_requires=['engine Git checkout or matching third_party/vendor'], offline_export=['new', '--export', 'WORKSPACE.zip'])
         (tools / 'local-tools.json').write_text('{}\n', encoding='utf8', newline='\n')
         (stage / 'workspace.json').write_text(json.dumps(info, indent=2)+'\n', encoding='utf8', newline='\n')
-        instantiate('blank', stage / 'project', name, engine=Path('../runtime'))
+        instantiate('blank', stage / 'project', name, engine=Path('../nova'))
         (stage / 'nova.cmd').write_text(LAUNCHER, encoding='utf8', newline='\r\n')
         (stage / 'AGENTS.md').write_text(guide_entry(stage), encoding='utf8', newline='\n')
-        (stage / '.gitignore').write_text('.nova/\n/runtime/third_party/vendor/\n/runtime/third_party/nrd/Shaders/NRDConfig.hlsli\n', encoding='utf8', newline='\n')
+        (stage / '.gitignore').write_text('.nova/\n/nova/third_party/vendor/\n/nova/third_party/src/nrd/Shaders/NRDConfig.hlsli\n', encoding='utf8', newline='\n')
         (stage / '.gitattributes').write_text('* -text\n', encoding='utf8', newline='\n')
         verified = time.monotonic()
         log('Prepare independent working tree.')

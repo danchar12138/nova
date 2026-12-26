@@ -3,7 +3,7 @@ import re
 
 from .common import EXIT_ERROR, EXIT_OK, REPO, summary
 
-ERROR_DEF = "engine/core/include/nova/core/error_codes.def"
+ERROR_DEF = "native/core/include/nova/core/error_codes.def"
 ENTRY_RE = re.compile(r'^NOVA_ERROR\((\w+),\s*(\d+),\s*"((?:[^"\\]|\\.)*)",\s*"((?:[^"\\]|\\.)*)"\)\s*$', re.MULTILINE)
 
 

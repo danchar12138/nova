@@ -31,7 +31,7 @@ class CheckDiagnostics(unittest.TestCase):
             (project / 'src').mkdir()
             (project / 'nova.json').write_text('{"name":"diagnostics","entry":"src/main.ts"}', encoding='utf-8')
             (project / 'tsconfig.json').write_text(json.dumps({
-                'extends': (REPO / 'lib/tsconfig.base.json').as_posix(), 'include': ['src']}), encoding='utf-8')
+                'extends': (REPO / 'engine/tsconfig.base.json').as_posix(), 'include': ['src']}), encoding='utf-8')
             (project / 'src/main.ts').write_text(
                 'import { Renderer as View } from "nova";\n'
                 'declare const x: View;\n'
@@ -74,7 +74,7 @@ class CheckDiagnostics(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             config = root / 'tsconfig.json'
-            config.write_text(json.dumps({'extends': (REPO / 'lib/tsconfig.base.json').as_posix(),
+            config.write_text(json.dumps({'extends': (REPO / 'engine/tsconfig.base.json').as_posix(),
                                           'files': ['main.ts']}), encoding='utf-8')
             (root / 'main.ts').write_text(
                 'import { Renderer as R, PerspectiveCamera as Lens, onFrame as tick } from "nova";\n'
@@ -107,7 +107,7 @@ class CheckProjectContext(unittest.TestCase):
             custom.write_text('export {};', encoding='utf-8')
             config = project / 'nova.json'
             tsconfig = project / 'tsconfig.json'
-            tsconfig.write_text(json.dumps({'extends': (REPO / 'lib/tsconfig.base.json').as_posix(),
+            tsconfig.write_text(json.dumps({'extends': (REPO / 'engine/tsconfig.base.json').as_posix(),
                                             'include': ['src']}), encoding='utf-8')
 
             def invoke(expected):

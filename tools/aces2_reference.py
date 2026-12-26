@@ -1,4 +1,4 @@
-"""numpy reference of the ACES 2.0 style output transform in lib/shaders/nova/tonemap.slang (mode 4, `ACES2ToneMapping`).
+"""numpy reference of the ACES 2.0 style output transform in shaders/nova/tonemap.slang (mode 4, `ACES2ToneMapping`).
 
 The Slang `aces2()` is a line-by-line port of `aces2()` below; the constants of the shader (matrices, N_bb, A_w, the 72 entry reach table)
 come from `python tools/aces2_reference.py --tables`. Check a change to either side with `python tools/aces2_reference.py` (prints a ramp,

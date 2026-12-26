@@ -20,7 +20,7 @@ def instantiate(template, target, name=None, *, engine=REPO):
         guide = target / guide
     pending = {
         "nova.json": json.dumps({"name": name, "entry": "src/main.ts"}, ensure_ascii=False, indent=2) + "\n",
-        "tsconfig.json": json.dumps({"extends": (engine / "lib/tsconfig.base.json").as_posix(),
+        "tsconfig.json": json.dumps({"extends": (engine / "engine/tsconfig.base.json").as_posix(),
                                      "include": ["src", "tests"]}, indent=2) + "\n",
         "src/main.ts": ENTRY,
         "ENGINE-GUIDE.md": guide.read_text(encoding="utf-8"),
@@ -80,4 +80,4 @@ def main(args):
     log(f"created {target} as a blank project with the Nova guide ({len(created)} files)")
     log(f'next: nova check "{target}"; nova run "{target}"')
     return summary("new", "ok", 0, template=template, path=str(target), files=created, guide="ENGINE-GUIDE.md",
-                   api="nova api", discover=["--help", "--json"], source=str(REPO / "lib/nova/index.ts"))
+                   api="nova api", discover=["--help", "--json"], source=str(REPO / "engine/index.ts"))

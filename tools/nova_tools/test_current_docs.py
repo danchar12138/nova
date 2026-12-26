@@ -23,10 +23,10 @@ class CurrentDocumentationTests(unittest.TestCase):
 
     def test_exact_three_documents_and_source_links(self):
         docs = {"AGENTS.md": "[route](DEVELOPMENT-ROADMAP.md) [guide](ENGINE-GUIDE.md)",
-                "DEVELOPMENT-ROADMAP.md": "[guide](ENGINE-GUIDE.md)", "ENGINE-GUIDE.md": "[api](lib/nova/index.ts)",
-                "lib/nova/index.ts": "", "LICENSE.md": "license"}
+                "DEVELOPMENT-ROADMAP.md": "[guide](ENGINE-GUIDE.md)", "ENGINE-GUIDE.md": "[api](engine/index.ts)",
+                "engine/index.ts": "", "LICENSE.md": "license"}
         self.assertFalse(self.scan(docs))
-        for other in ("docs/history.txt", "engine/ctl/README.md", "tools/notes.MD", "PLAN.rst", "fourth.md"):
+        for other in ("docs/history.txt", "native/ctl/README.md", "tools/notes.MD", "PLAN.rst", "fourth.md"):
             extra = dict(docs)
             extra[other] = "other"
             self.assertTrue(self.scan(extra), other)

@@ -10,7 +10,9 @@ using namespace nova;
 namespace fs = std::filesystem;
 
 namespace {
-fs::path dataDir() { return fs::path(NOVA_TEST_DATA_DIR); }
+fs::path dataDir() {
+    return fs::path(NOVA_TEST_DATA_DIR);
+}
 }  // namespace
 
 TEST_CASE("Slang compiles a compute shader to DXIL and reflects its parameter block") {
@@ -72,7 +74,7 @@ TEST_CASE("Native output probes distinguish GPU changes from returns without ste
     auto device = created.takeValue();
     gpu::GpuDesc gd;
     gd.device = device.get();
-    gd.engineShaderDir = dataDir().parent_path().parent_path() / "lib/shaders";
+    gd.engineShaderDir = dataDir().parent_path().parent_path() / "shaders";
     gd.nativeProbeLimit = 3;
     gd.nativeProbeBytes = 3 * 2 * 256 * 5;
     auto layer = gpu::Gpu::create(gd);

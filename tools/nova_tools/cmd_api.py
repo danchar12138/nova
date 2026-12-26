@@ -152,7 +152,7 @@ def typescript_lookup(query, **options):
     node, tsc = node_exe(), tsc_js()
     if not node or not tsc:
         raise ValueError("local Node and TypeScript are required for API lookup")
-    library = REPO / "lib" / "nova"
+    library = REPO / "engine"
     queries = query if isinstance(query, list) else [query]
     if not options.get('module') and not options.get('members') and any(
             q.lower().startswith('search ') or not q.isascii() for q in queries):
@@ -161,7 +161,7 @@ def typescript_lookup(query, **options):
         options['plans'] = [search_plan(q.removeprefix('search ').strip()) for q in queries]
     payload = json.dumps({**options, "query": query, "batchLimit": BATCH_LIMIT,
                           "entry": str((library / "index.ts").resolve()),
-                          "tsconfig": str((REPO / "lib" / "tsconfig.base.json").resolve()),
+                          "tsconfig": str((REPO / "engine" / "tsconfig.base.json").resolve()),
                           "repoRoot": str(REPO.resolve())})
     script = Path(__file__).with_name("api_lookup.cjs")
     result = subprocess.run([str(node), str(script), str(tsc)],

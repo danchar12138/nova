@@ -91,7 +91,7 @@ def run(cmd, cwd=None, env=None, timeout=None, input_text=None):
 def msvc_env():
     """Build only with the checkout's x64 compiler, headers, libraries and SDK utilities."""
     third = REPO / 'third_party'
-    deps = third / '_downloads'
+    deps = third.parent / 'build/dependencies'
     versions = json.loads((third / 'bootstrap.json').read_bytes())['msvc']['tools']
     vc = deps / 'msvc/VC/Tools/MSVC' / versions['MSVC']
     sdk = deps / 'msvc/Windows Kits/10'

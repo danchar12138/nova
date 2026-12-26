@@ -139,7 +139,7 @@ def failed_run(review, code, result):
     review.metrics["engine_failure"] = {"exit": code, "error": result.get("error"), "message": result.get("message")}
     if (result.get("script") or {}).get("faulted"):
         review.add("NR-V011", "error", "a script callback threw (script.faulted)", "the run is not valid performance evidence",
-                   "read the first script exception in the project log", "engine/core/include/nova/core/error_codes.def")
+                   "read the first script exception in the project log", "native/core/include/nova/core/error_codes.def")
         return False
     review.add("NR-E006", "error", f"engine failed (exit {code}): {result.get('error', '')} {result.get('message', '')}",
                "failed runs are not performance measurements", "check the requested profile and environment; do not substitute a different backend", DOC_TOP)
@@ -235,16 +235,16 @@ def analyse(project, review, config, result, state, samples, extra, frames):
     validation = result.get("validation") or {}
     if validation.get("errors"):
         review.add("NR-V010", "error", f"{validation['errors']} GPU validation error(s) in the run", "the debug layer found API misuse: it can become a device removal or black output on other drivers",
-                   "run with `validation=1` and read the first message in `.nova/logs/latest.jsonl`", "engine/core/include/nova/core/error_codes.def")
+                   "run with `validation=1` and read the first message in `.nova/logs/latest.jsonl`", "native/core/include/nova/core/error_codes.def")
     script = result.get("script") or {}
     if script.get("faulted"):
         review.add("NR-V011", "error", "a script callback threw and the script was paused (script.faulted)", "the game stopped updating after the first exception",
-                   "`nova ctl log.tail level=error` shows `NV-SCRIPT-0003` with file:line; fix it", "engine/core/include/nova/core/error_codes.def")
+                   "`nova ctl log.tail level=error` shows `NV-SCRIPT-0003` with file:line; fix it", "native/core/include/nova/core/error_codes.def")
     logs = parse_log(result.get("log", ""))
     if logs:
         review.add("NR-V012", "warn" if all(l[0] == "warn" for l in logs) else "error", f"{len(logs)} distinct warning/error message(s) in the log",
                    "inspect the original engine diagnostics and their codes",
-                   "run `nova api NV-...` with the logged code", "engine/core/include/nova/core/error_codes.def", where=[f"{c or lvl}: {m} (x{n})" for lvl, c, m, n in logs[:8]])
+                   "run `nova api NV-...` with the logged code", "native/core/include/nova/core/error_codes.def", where=[f"{c or lvl}: {m} (x{n})" for lvl, c, m, n in logs[:8]])
 
     # Frame time and the dominant pass.
     if budget is not None and (gpu50 > budget or gpu95 > budget):

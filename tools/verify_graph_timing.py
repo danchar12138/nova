@@ -57,13 +57,13 @@ def main():
             raise AssertionError(label)
         receipt["checks"].append(label)
         save()
-    exe = REPO / "build/dev/bin/nova.exe"
+    exe = REPO / "build/native/dev/bin/nova.exe"
     receipt["binary_sha256"] = hashlib.sha256(exe.read_bytes()).hexdigest()
     version = subprocess.run([str(exe), "version"], capture_output=True, encoding="utf-8", check=True)
     receipt["binary_version"] = version.stdout.strip()
-    inputs = ["VERSION", "lib/nova/graph.ts", "engine/app/src/graph_timing.h", "engine/app/src/run.cpp",
-              "engine/gpu/include/nova/gpu/gpu.h", "engine/gpu/src/gpu.cpp", "engine/script/src/api_gpu.cpp",
-              "engine/script/generated/bindings.cpp", "engine/script/src/host.cpp", "tools/verify_graph_timing.py"]
+    inputs = ["VERSION", "engine/graph.ts", "native/app/src/graph_timing.h", "native/app/src/run.cpp",
+              "native/gpu/include/nova/gpu/gpu.h", "native/gpu/src/gpu.cpp", "native/script/src/api_gpu.cpp",
+              "native/script/generated/bindings.cpp", "native/script/src/host.cpp", "tools/verify_graph_timing.py"]
     receipt["source_sha256"] = {f: hashlib.sha256((REPO / f).read_bytes()).hexdigest() for f in inputs}
     with tempfile.TemporaryDirectory(prefix="nova-graph-timing-") as temporary:
         project = Path(temporary)

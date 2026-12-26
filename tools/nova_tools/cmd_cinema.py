@@ -134,7 +134,7 @@ def main(args):
         binary = json.loads(subprocess.check_output([str(exe_path()), "version"], timeout=15))
         if binary.get("version") != version:
             return summary("cinema", "rebuild-required", EXIT_ENV, source=version, binary=binary.get("version"))
-        inputs = {"project": inventory(project, exclude=(out,)), "library": inventory(REPO / "lib"),
+        inputs = {"project": inventory(project, exclude=(out,)), "library": inventory(REPO / "engine"),
                   "binary_sha256": file_digest(exe_path()), "version": version}
         identity = fingerprint({"settings": settings, "inputs": inputs, "project": str(project)})
         if opts.resume:
@@ -179,7 +179,7 @@ def main(args):
                 save_manifest(out, manifest)
                 return summary("cinema", "capture-failed", EXIT_ERROR, engine_exit=rc, frame=index + 1,
                                completed_frames=len(manifest["frames"]), manifest=str(out / "cinema.json"))
-            current = {"project": inventory(project, exclude=(out,)), "library": inventory(REPO / "lib"),
+            current = {"project": inventory(project, exclude=(out,)), "library": inventory(REPO / "engine"),
                        "binary_sha256": file_digest(exe_path()), "version": source_version()}
             if current != inputs:
                 raise UsageError("cinema inputs changed during rendering; keep this evidence and start a new job")

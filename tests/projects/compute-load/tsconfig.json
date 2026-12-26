@@ -1,4 +1,4 @@
 {
-  "extends": "../../../lib/tsconfig.base.json",
+  "extends": "../../../engine/tsconfig.base.json",
   "include": ["src"]
 }

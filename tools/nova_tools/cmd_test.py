@@ -264,7 +264,7 @@ def main(args):
         failed = report["failed"] > 0
         out["ts"] = report
     else:
-        tests_exe = REPO / "build" / config / "bin" / "nova_tests.exe"
+        tests_exe = REPO / "build/native" / config / "bin" / "nova_tests.exe"
         if not tests_exe.is_file():
             return summary("test", "not-built", EXIT_ENV, config=config, message=f"missing native tests; nova build --config {config} --target nova_tests")
         proc = subprocess.run([str(tests_exe)], capture_output=True, encoding="utf-8", errors="replace", timeout=600)

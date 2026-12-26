@@ -42,7 +42,7 @@ TEST_CASE("script host evaluates JavaScript with the standard globals") {
     script::HostConfig cfg;
     cfg.projectDir = fs::temp_directory_path() / "nova-test-script";
     cfg.exeDir = platform::exeDir();
-    cfg.libDir = fs::path(NOVA_TEST_DATA_DIR).parent_path().parent_path() / "lib";
+    cfg.libDir = fs::path(NOVA_TEST_DATA_DIR).parent_path().parent_path() / "engine";
     cfg.watch = false;
     cfg.exposeGc = true;
     fs::create_directories(cfg.projectDir);
@@ -58,7 +58,8 @@ TEST_CASE("script host evaluates JavaScript with the standard globals") {
     REQUIRE(enc.ok());
     CHECK(enc.value() == "héllo 中文");
 
-    auto cloned = host->eval("const o = {a:[1,{b:2}]}; const c = structuredClone(o); c.a[1].b = 3; o.a[1].b + ',' + c.a[1].b");
+    auto cloned =
+        host->eval("const o = {a:[1,{b:2}]}; const c = structuredClone(o); c.a[1].b = 3; o.a[1].b + ',' + c.a[1].b");
     REQUIRE(cloned.ok());
     CHECK(cloned.value() == "2,3");
 

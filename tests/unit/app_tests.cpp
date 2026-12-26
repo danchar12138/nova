@@ -1,12 +1,12 @@
-#include "../../engine/app/src/graph_timing.h"
 #include <doctest/doctest.h>
 
 #include <filesystem>
 #include <fstream>
 
+#include "../../native/app/src/graph_timing.h"
 #include "nova/app/options.h"
-#include "nova/render/streamline.h"
 #include "nova/platform/adapter.h"
+#include "nova/render/streamline.h"
 
 using namespace nova;
 namespace fs = std::filesystem;
@@ -24,8 +24,7 @@ fs::path makeProject(const char* name, const char* json = nullptr) {
 
 TEST_CASE("run options: key=value overrides and nova.json defaults") {
     fs::path dir = makeProject(
-        "nova-test-opts",
-        R"({"name":"demo","window":{"width":800,"height":600},"debug":{"clearColor":[1,0,0,1]}})");
+        "nova-test-opts", R"({"name":"demo","window":{"width":800,"height":600},"debug":{"clearColor":[1,0,0,1]}})");
     auto r = app::parseRunOptions({dir.string(), "autoshot=3", "headless=1", "res=640x360", "validation=0"});
     REQUIRE(r.ok());
     const app::RunOptions& o = r.value();
@@ -102,7 +101,8 @@ TEST_CASE("adapter selection skips duplicates and refuses unsupported GPUs") {
         a.d3d12 = true;
         a.integrated = integrated;
         a.duplicate = duplicate;
-        if (!meets) a.missingRequired.push_back("Mesh Shader Tier 1");
+        if (!meets)
+            a.missingRequired.push_back("Mesh Shader Tier 1");
         return a;
     };
     std::vector<AdapterInfo> list = {make(0, "dGPU", true, false, false), make(1, "dGPU", true, false, true),
@@ -126,8 +126,10 @@ TEST_CASE("adapter selection skips duplicates and refuses unsupported GPUs") {
 
 TEST_CASE("graph timing joins opaque identities and sums repeated invocations") {
     using nlohmann::json;
-    json graphs = json::parse(R"([{"passes":[{"name":"same","timing_key":"a/0"},{"name":"same","timing_key":"a/1"}]},{"passes":[{"name":"same","timing_key":"b/0"}]}])");
-    const auto perf = json::parse(R"({"passes_available":true,"passes_frame":17,"gpu_ms":20,"passes":[{"name":"same","timing_key":"a/0","gpu_ms":1.25},{"name":"same","timing_key":"a/1","gpu_ms":2},{"name":"same","timing_key":"b/0","gpu_ms":4},{"name":"same","timing_key":"a/0","gpu_ms":0.75}]})");
+    json graphs = json::parse(
+        R"([{"passes":[{"name":"same","timing_key":"a/0"},{"name":"same","timing_key":"a/1"}]},{"passes":[{"name":"same","timing_key":"b/0"}]}])");
+    const auto perf = json::parse(
+        R"({"passes_available":true,"passes_frame":17,"gpu_ms":20,"passes":[{"name":"same","timing_key":"a/0","gpu_ms":1.25},{"name":"same","timing_key":"a/1","gpu_ms":2},{"name":"same","timing_key":"b/0","gpu_ms":4},{"name":"same","timing_key":"a/0","gpu_ms":0.75}]})");
     nova::app::attachGraphTimings(graphs, perf);
     CHECK(graphs[0]["passes"][0]["gpu_ms"] == 2.0);
     CHECK(graphs[0]["passes"][0]["timing_invocations"] == 2);
@@ -140,8 +142,10 @@ TEST_CASE("graph timing joins opaque identities and sums repeated invocations") 
 
 TEST_CASE("graph timing leaves absent and legacy identities unmeasured") {
     using nlohmann::json;
-    json graphs = json::parse(R"([{"passes":[{"name":"same","timing_key":"unexecuted/0"}]},{"passes":[{"name":"same"}]}])");
-    const auto perf = json::parse(R"({"passes_available":true,"passes_frame":18,"gpu_ms":5,"passes":[{"name":"same","gpu_ms":3},{"name":"same","timing_key":"executed/0","gpu_ms":2}]})");
+    json graphs =
+        json::parse(R"([{"passes":[{"name":"same","timing_key":"unexecuted/0"}]},{"passes":[{"name":"same"}]}])");
+    const auto perf = json::parse(
+        R"({"passes_available":true,"passes_frame":18,"gpu_ms":5,"passes":[{"name":"same","gpu_ms":3},{"name":"same","timing_key":"executed/0","gpu_ms":2}]})");
     nova::app::attachGraphTimings(graphs, perf);
     CHECK(graphs[0]["passes"][0]["gpu_ms"].is_null());
     CHECK(graphs[0]["passes"][0]["timing_status"] == "not_observed");
@@ -165,7 +169,8 @@ TEST_CASE("graph timing rejects ambiguous identity ownership") {
 TEST_CASE("graph timing exposes partial coverage without inventing a total") {
     using nlohmann::json;
     json graphs = json::parse(R"([{"passes":[{"timing_key":"a/0"},{"timing_key":"a/1"}]}])");
-    const auto perf = json::parse(R"({"passes_available":true,"passes_frame":19,"gpu_ms":8,"passes":[{"timing_key":"a/0","gpu_ms":3}]})");
+    const auto perf = json::parse(
+        R"({"passes_available":true,"passes_frame":19,"gpu_ms":8,"passes":[{"timing_key":"a/0","gpu_ms":3}]})");
     nova::app::attachGraphTimings(graphs, perf);
     CHECK(graphs[0]["timing_status"] == "partial");
     CHECK_FALSE(graphs[0]["timing_available"].get<bool>());
@@ -177,7 +182,8 @@ TEST_CASE("graph timing exposes partial coverage without inventing a total") {
 TEST_CASE("graph timing discards unavailable samples and recovers") {
     using nlohmann::json;
     json graphs = json::parse(R"([{"passes":[{"timing_key":"a/0"}]}])");
-    json perf = json::parse(R"({"passes_available":false,"passes_frame":null,"gpu_ms":8,"passes":[{"timing_key":"a/0","gpu_ms":3}]})");
+    json perf = json::parse(
+        R"({"passes_available":false,"passes_frame":null,"gpu_ms":8,"passes":[{"timing_key":"a/0","gpu_ms":3}]})");
     nova::app::attachGraphTimings(graphs, perf);
     CHECK(graphs[0]["passes"][0]["gpu_ms"].is_null());
     CHECK(graphs[0]["timing_frame"].is_null());
@@ -208,7 +214,8 @@ TEST_CASE("graphics requests: explicit project and CLI settings are validated to
     CHECK(override.value().denoiser == "nrd");
     CHECK(override.value().frameGeneration == 3);
     CHECK(override.value().reflex);
-    for (auto invalid : {R"({"render":{"reflex":1}})", R"({"render":{"reflex":"auto"}})", R"({"render":{"denoiser":"bad"}})", R"({"render":{"mode":"bad"}})"}) {
+    for (auto invalid : {R"({"render":{"reflex":1}})", R"({"render":{"reflex":"auto"}})",
+                         R"({"render":{"denoiser":"bad"}})", R"({"render":{"mode":"bad"}})"}) {
         auto r = app::parseRunOptions({makeProject("nova-test-exact-options", invalid).string()});
         REQUIRE_FALSE(r.ok());
         CHECK(r.error().code == &err::APP_2);

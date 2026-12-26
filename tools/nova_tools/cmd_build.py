@@ -10,16 +10,16 @@ from .provenance import BuildOrigin, TARGETS, prepare_directory
 WARNING_RE = re.compile(r"\bwarning (?:C|LNK|D|MSB)\d+", re.IGNORECASE)
 
 
-def build(config="dev", target=None, root=None, quiet=False):
+def build(config="dev", target=None, root=None, quiet=False, refresh_stale=False):
     """Configure + build. Returns (exit_code, details). Used by the CLI, doctor and accept."""
     root = Path(root or REPO).resolve()
     try:
-        return _build(root, config, target, quiet)
+        return _build(root, config, target, quiet, refresh_stale)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return EXIT_ERROR, {'config': config, 'error': 'native build origin: ' + str(exc)}
 
 
-def _build(root, config, target, quiet):
+def _build(root, config, target, quiet, refresh_stale=False):
     from .cmd_fetch import restore_tools
     if root == REPO:
         if (root / 'SDK.json').is_file():
@@ -30,13 +30,13 @@ def _build(root, config, target, quiet):
         restore_tools(root, ('msvc',))
     env = msvc_env()
     if env is None:
-        return EXIT_ENV, {"error": "incomplete bundled MSVC, Windows SDK or CMake kit under third_party/_downloads"}
+        return EXIT_ENV, {"error": "incomplete bundled MSVC, Windows SDK or CMake kit under build/dependencies"}
     started = time.time()
-    build_dir = root / "build" / config
+    build_dir = root / "build/native" / config
     # Shipping's LTCG test binary costs more than the runtime. Build it on demand for the full test command.
     targets = [target] if target else (list(TARGETS) if config == "shipping" else ["all"])
     # On Windows CreateProcess can resolve the executable before applying the child PATH.
-    kit = root / 'third_party/_downloads/kit/bin'
+    kit = root / 'build/dependencies/kit/bin'
     cmake = str(kit / 'cmake.exe')
     configure = [cmake, '--preset', config,
                  '-DCMAKE_MAKE_PROGRAM:FILEPATH=' + (kit / 'ninja.exe').as_posix()]
@@ -47,7 +47,7 @@ def _build(root, config, target, quiet):
     if backup:
         retry['previous_cmake_state'] = backup
     # Library/test-only builds must never certify an existing runtime.
-    origin = BuildOrigin(root, config, target) if target in (None, 'all', *TARGETS) else None
+    origin = BuildOrigin(root, config, target, refresh_stale) if target in (None, 'all', *TARGETS) else None
     check = build_dir / 'CMakeFiles/cmake.check_cache'
     previous = check.stat().st_mtime_ns if check.exists() else None
     for step in steps:
@@ -96,7 +96,7 @@ def main(args):
             raise ValueError('--sdk builds both configurations and all runtime targets')
         clean_commit(REPO)
         for config in WORKSPACE_CONFIGS:
-            code, details = build(config)
+            code, details = build(config, refresh_stale=True)
             if code or details.get('warnings'):
                 return summary('build', 'failed', code or 2, **details)
         return summary('build', 'ok', EXIT_OK, **package_sdk(REPO))

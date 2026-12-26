@@ -15,9 +15,9 @@ from nova_tools.version import source_version
 
 PROJECT = REPO / "tests/projects/render"
 CASES = [(0, 0), (1, 1), (1, 0), (0, 1), (1, 2), (-1, -2), (2, 1), (3, 0.25)]
-SOURCES = ("VERSION", "lib/nova/render/reference.ts", "lib/nova/render/gpuscene.ts",
-           "lib/nova/render/material-support.ts", "lib/shaders/nova/common.slang", "lib/shaders/nova/rtscene.slang",
-           "lib/shaders/nova/surface.slang", "lib/shaders/nova/forward.slang", "tools/verify_normal_scale.py",
+SOURCES = ("VERSION", "engine/render/reference.ts", "engine/render/gpuscene.ts",
+           "engine/render/material-support.ts", "shaders/nova/common.slang", "shaders/nova/rtscene.slang",
+           "shaders/nova/surface.slang", "shaders/nova/forward.slang", "tools/verify_normal_scale.py",
            "tests/projects/render/tests/reference-normal-scale.test.ts")
 
 
@@ -57,7 +57,7 @@ def verify(output):
         binary = json.loads(subprocess.check_output([str(exe_path()), "version"], timeout=15))
         if binary.get("version") != source_version():
             raise ValueError("source and binary versions differ")
-        result.update(binary_sha256=file_digest(exe_path()), source_sha256=source_hashes(), library=inventory(REPO / "lib"))
+        result.update(binary_sha256=file_digest(exe_path()), source_sha256=source_hashes(), library=inventory(REPO / "engine"))
         raw = PROJECT / ".nova/normal-scale-captures.json"
         if raw.exists():
             if raw.is_symlink() or not raw.resolve().is_relative_to(PROJECT.resolve()):
@@ -73,7 +73,7 @@ def verify(output):
             shutil.copyfile(log, output / "engine.log")
         if (result["tests"].get("failed") or result["tests"].get("passed", 0) < 1 or "error" in result["tests"] or
                 result["source_sha256"] != source_hashes() or result["binary_sha256"] != file_digest(exe_path()) or
-                result["library"] != inventory(REPO / "lib")):
+                result["library"] != inventory(REPO / "engine")):
             raise ValueError("test coverage failed or implementation changed during capture")
     except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError) as exc:
         result.update(result="failed", error=str(exc))

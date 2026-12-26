@@ -116,7 +116,7 @@
     "version": "提交 d3ab02a4425eb167d8a4021b382a2bafc6e6c838",
     "license": "BSD-3-Clause",
     "pin": "单头文件 FLIP.h（约 127 KB）",
-    "source": "复制到 `third_party/flip/FLIP.h`，由 `tools/flip` 编成 `nova_flip.exe`"
+    "source": "复制到 `third_party/src/flip/FLIP.h`，由 `tools/native/flip` 编成 `nova_flip.exe`"
   },
   {
     "name": "Jolt Physics",
@@ -130,49 +130,49 @@
     "version": "v1.6.0 (6dc1667f580357e8a2154c28b7867bea7e8ad3a7)",
     "license": "zlib",
     "pin": "6dc1667f580357e8a2154c28b7867bea7e8ad3a7",
-    "source": "静态库；Recast（烘焙）、Detour（查询）、DetourCrowd（群体）（`engine/nav`）"
+    "source": "静态库；Recast（烘焙）、Detour（查询）、DetourCrowd（群体）（`native/nav`）"
   },
   {
     "name": "FreeType",
     "version": "VER-2-14-3 (0a0221a1347e2f1e07c395263540026e9a0aa7c7)",
     "license": "FTL（可选 GPL）",
     "pin": "0a0221a1347e2f1e07c395263540026e9a0aa7c7",
-    "source": "静态库，只用它栅格化字形（`engine/ui`）"
+    "source": "静态库，只用它栅格化字形（`native/ui`）"
   },
   {
     "name": "RmlUi",
     "version": "6.3 (ba95ffe8bfb6370efb2cdcca927eaad4710c5413)",
     "license": "MIT",
     "pin": "ba95ffe8bfb6370efb2cdcca927eaad4710c5413",
-    "source": "静态库，只做版面和命令合并，没有 GPU 代码（`engine/ui`）"
+    "source": "静态库，只做版面和命令合并，没有 GPU 代码（`native/ui`）"
   },
   {
     "name": "miniaudio",
     "version": "0.11.26 (877ea4a7c2601c7b0f2a44e83dfac42e6470fea6)",
     "license": "公有领域 / MIT-0",
     "pin": "877ea4a7c2601c7b0f2a44e83dfac42e6470fea6",
-    "source": "单头文件，解码和设备输出（`engine/audio`）"
+    "source": "单头文件，解码和设备输出（`native/audio`）"
   },
   {
     "name": "meshoptimizer",
     "version": "v1.3 (a225a577)",
     "license": "MIT",
     "pin": "a225a5772c29aef9fc8c182791dcaba048817cf9",
-    "source": "静态库；簇划分（`meshopt_buildMeshletsSpatial`）、簇分组、简化（`engine/asset` 的 `vgeo_*`）"
+    "source": "静态库；簇划分（`meshopt_buildMeshletsSpatial`）、簇分组、简化（`native/asset` 的 `vgeo_*`）"
   },
   {
     "name": "DirectStorage",
     "version": "1.4.0",
     "license": "微软可再分发许可",
     "pin": "`third_party/downloads.json`（nupkg，sha256 校验）",
-    "source": "运行时加载 `dstorage.dll`（exe 旁），GDeflate 烘焙与流送（`engine/script` 的 `vg_directstorage`，`engine/asset` 的 `vgeo_codec`）"
+    "source": "运行时加载 `dstorage.dll`（exe 旁），GDeflate 烘焙与流送（`native/script` 的 `vg_directstorage`，`native/asset` 的 `vgeo_codec`）"
   },
   {
     "name": "NRD",
     "version": "v4.18.0",
     "license": "NVIDIA RTX SDK 许可（源码可见）",
     "pin": "8f12a22fc90e6a3c7f5da4c9c3103633c842963a",
-    "source": "静态库，DXIL 着色器内嵌；集成层自己写（`engine/render/src/nrd.cpp`），不用 NRI"
+    "source": "静态库，DXIL 着色器内嵌；集成层自己写（`native/render/src/nrd.cpp`），不用 NRI"
   },
   {
     "name": "ShaderMake",
@@ -214,7 +214,7 @@
     "version": "v3.5.5 (32271a1a999ce721ffaf5ab10e9746ceeb696547)",
     "license": "MIT",
     "pin": "32271a1a999ce721ffaf5ab10e9746ceeb696547",
-    "source": "稳健封闭三角网格布尔运算（`engine/script`）"
+    "source": "稳健封闭三角网格布尔运算（`native/script`）"
   },
   {
     "name": "minishlab/potion-multilingual-128M",
@@ -222,7 +222,7 @@
     "license": "MIT",
     "pin": "c7a6f8c9109e8fca13654d2db4096bdb1f648105c397ccaa0e9f11fbe8fb9196",
     "source": "https://huggingface.co/minishlab/potion-multilingual-128M",
-    "file": "third_party/potion/zh-en.nvec",
+    "file": "third_party/models/potion/zh-en.nvec",
     "inputs": {
       "model.safetensors": "14b5eb39cb4ce5666da8ad1f3dc6be4346e9b2d601c073302fa0a31bf7943397",
       "tokenizer.json": "19f1909063da3cfe3bd83a782381f040dccea475f4816de11116444a73e1b6a1"

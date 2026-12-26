@@ -26,5 +26,5 @@ if __name__ == "__main__":
         except (OSError, ValueError, KeyError, zipfile.BadZipFile) as exc:
             sys.exit(summary('bootstrap', 'error', EXIT_ENV, message=str(exc)))
     if sys.version_info[:2] == (3, 13):
-        sys.path.insert(1, str(REPO / 'third_party/_downloads/analysis'))
+        sys.path.insert(1, str(REPO / 'build/dependencies/analysis'))
     sys.exit(cli.main(sys.argv[1:]))

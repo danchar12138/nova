@@ -13,7 +13,7 @@ from nova_tools.project_inputs import file_digest, inventory
 from nova_tools.version import source_version
 
 PROJECT = REPO / "tests/projects/render"
-SOURCES = ("VERSION", "lib/nova/image.ts", "lib/nova/index.ts", "lib/nova/render/reference.ts",
+SOURCES = ("VERSION", "engine/image.ts", "engine/index.ts", "engine/render/reference.ts",
            "tests/projects/render/tests/exr-float.test.ts", "tools/verify_reference_exr.py")
 VALUE_BITS = [0x80000000, 0, 0x3f800000, 0xc0000000, 0x477fe000, 0x47800000,
               0x48000000, 1, 0x7f7fffff, 0x00800000, 0x80000001, 0xff7fffff,
@@ -67,7 +67,7 @@ def verify(output, decoder_python):
     result = {"version": source_version(), "scope": "local float32 EXR interoperability and numeric regression",
               "independent_evaluation": False}
     try:
-        result.update(binary_sha256=file_digest(exe_path()), source_sha256=source_hashes(), library=inventory(REPO / "lib"))
+        result.update(binary_sha256=file_digest(exe_path()), source_sha256=source_hashes(), library=inventory(REPO / "engine"))
         binary = json.loads(subprocess.check_output([str(exe_path()), "version"], timeout=15))
         if binary.get("version") != source_version():
             raise ValueError("source and binary versions differ")
@@ -104,7 +104,7 @@ def verify(output, decoder_python):
                                       "python": str(decoder_python.resolve())}
         if (result["tests"].get("failed") or result["tests"].get("passed", 0) < 6 or "error" in result["tests"] or
                 result["binary_sha256"] != file_digest(exe_path()) or result["source_sha256"] != source_hashes() or
-                result["library"] != inventory(REPO / "lib")):
+                result["library"] != inventory(REPO / "engine")):
             raise ValueError("tests failed, coverage missing, or implementation changed during capture")
         result["result"] = "passed"
     except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError) as exc:

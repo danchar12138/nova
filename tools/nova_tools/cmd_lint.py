@@ -19,22 +19,22 @@ CPP_SUFFIXES = {".h", ".hpp", ".cpp", ".cc", ".cxx", ".inl"}
 
 
 def load_modules(root):
-    data = json.loads((root / "engine" / "modules.json").read_text(encoding="utf-8"))
+    data = json.loads((root / "native" / "modules.json").read_text(encoding="utf-8"))
     return {m["name"]: m["layer"] for m in data["modules"]}
 
 
 def check_modules(root, layers, findings):
-    engine = root / "engine"
+    engine = root / "native"
     on_disk = {p.name for p in engine.iterdir() if p.is_dir()}
     for name in sorted(on_disk - set(layers)):
-        findings.append(("module-table", f"engine/{name} is not listed in engine/modules.json"))
+        findings.append(("module-table", f"native/{name} is not listed in native/modules.json"))
     for name in sorted(set(layers) - on_disk):
-        findings.append(("module-table", f"engine/modules.json lists '{name}' but engine/{name}/ does not exist"))
+        findings.append(("module-table", f"native/modules.json lists '{name}' but native/{name}/ does not exist"))
 
 
 def check_dependencies(root, layers, findings):
     """A module may only use modules with a strictly lower layer."""
-    engine = root / "engine"
+    engine = root / "native"
     for module in sorted(layers):
         mod_dir = engine / module
         if not mod_dir.is_dir():
@@ -63,7 +63,7 @@ def check_dependencies(root, layers, findings):
                                                  f"nova/{dep}/ (layer {layers[dep]})"))
 
 
-UPSTREAM = tuple(f'third_party/{key}/' for key in source_components().values())
+UPSTREAM = tuple(f'third_party/src/{key}/' for key in source_components().values())
 
 
 def check_current_docs(root, findings):
@@ -111,7 +111,7 @@ def check_api_text(root, findings):
     # contracts: punctuation and placeholder text in creative projects remain unrestricted.
     for path in repo_files(root):
         rel = path.relative_to(root).as_posix()
-        if not (rel.startswith(('lib/nova/', 'types/')) and rel.endswith('.ts') and path.is_file()):
+        if not (rel.startswith(('engine/',)) and rel.endswith('.ts') and path.is_file()):
             continue
         data = path.read_bytes()
         for block in re.finditer(rb'/\*\*.*?\*/', data, re.DOTALL):
@@ -128,7 +128,7 @@ def check_hygiene(root, findings):
                                                        ".ttf", ".otf", ".ico", ".dll", ".exe", ".mp4", ".bmp", ".bin"}:
             continue
         rel = path.relative_to(root).as_posix()
-        if rel.startswith(UPSTREAM + ("third_party/vendor/",)) or rel == "third_party/potion/zh-en.nvec":
+        if rel.startswith(UPSTREAM + ("third_party/vendor/",)) or rel == "third_party/models/potion/zh-en.nvec":
             continue  # pinned binary payloads
         data = path.read_bytes()
         if data.startswith(b"\xef\xbb\xbf"):
@@ -148,7 +148,7 @@ def check_hygiene(root, findings):
 
 def check_source_layout(root, reject):
     # Check the index even if the worktree no longer contains the staged paths.
-    directories = tuple(sorted(f"third_party/{name}/" for name in source_components().values()))
+    directories = tuple(sorted(f"third_party/src/{name}/" for name in source_components().values()))
     if (root / ".gitmodules").exists() or (root / ".gitmodules").is_symlink():
         reject(".gitmodules: nested repositories are forbidden")
     for directory in directories:
@@ -163,7 +163,7 @@ def check_source_layout(root, reject):
     tracked = set()
     for record in output.split("\0"):
         header, _, rel = record.partition("\t")
-        if header.startswith(("160000 ", "120000 ")) or rel.startswith("base/") or rel == "SDK.json":
+        if header.startswith(("160000 ", "120000 ")) or rel.startswith("runtime/") or rel == "SDK.json":
             reject(f"{rel}: nested repository, link or delivery artifact")
         tracked.add(rel)
     vendor = root / 'third_party/vendor'
@@ -177,7 +177,7 @@ def check_source_layout(root, reject):
         for base, _, names in os.walk(root / directory):
             for name in names:
                 rel = (Path(base) / name).relative_to(root).as_posix()
-                if rel not in tracked and rel != 'third_party/nrd/Shaders/NRDConfig.hlsli':
+                if rel not in tracked and rel != 'third_party/src/nrd/Shaders/NRDConfig.hlsli':
                     reject(f"{rel}: untracked dependency source")
 
 
@@ -252,7 +252,7 @@ def check_content_boundary(root, findings):
         findings.append(("base-content", item))
 
     for rel in ("examples", "demos", "bench", "templates", "docs/look", "tests/fixtures", "tests/data/manifest.json",
-                "tools/nova_tools/test_data.py", "tools/nova_tools/openpbr_ref.py", "tools/nova_tools/cmd_lookbench.py", "tools/gen_test_character.py", "tools/asset_gen", "tests/projects/three-compat", "lib/nova/quality.ts"):
+                "tools/nova_tools/test_data.py", "tools/nova_tools/openpbr_ref.py", "tools/nova_tools/cmd_lookbench.py", "tools/gen_test_character.py", "tools/asset_gen", "tests/projects/three-compat", "engine/quality.ts"):
         if (root / rel).exists() or (root / rel).is_symlink():
             reject(f"{rel}: retired content or restoration path")
     # Test vectors are individually reviewed; a new source asset requires an explicit decision.
@@ -275,7 +275,7 @@ def check_content_boundary(root, findings):
     allowed_suffixes = CPP_SUFFIXES | {".ts", ".js", ".slang", ".hlsl", ".txt", ".md", ".json", ".manifest", ".def"}
     retired = re.compile(r"\b(loadDefaultFonts|withDefaultStyle|starField|starBrightness|suggestedExposure|MoonLightOptions|CustomToneMapping|detectQuality|applyQuality|qualityPresets|causticsScale|shoreFoamDepth|applyWeather|surfaceWeather|weatherfx|applyAutomaticDetail|surfaceDetail|applyInstanceTint|instanceVariationSeed|densityLayer|procBricks|procWear|createHumanoid|createCape|createSkyTexture|createIrisTexture|createEyeballGeometry|createTearMeniscus|wearMask|synthPresets|vgBakeProcedural|vgRaySource|vgProxyMesh|vtProceduralImage|residentMaterial|makeProceduralMesh|generateProceduralMaterial)\b")
     external = re.compile(r'''(?:from\s*|import\s*\(?\s*|require\s*\(\s*|#include\s*)["'<](?:\.\.?/)*(?:examples|demos|bench|templates|tests|tools)/''')
-    for folder in ("engine", "lib", "types"):
+    for folder in ("native", "engine", "shaders"):
         for path in (root / folder).rglob("*"):
             rel = path.relative_to(root).as_posix()
             if path.is_symlink() or path.resolve() != path.absolute():
@@ -292,11 +292,11 @@ def check_content_boundary(root, findings):
 def check_typescript(root, skipped):
     """Type check the library and its in-tree consumers together with the portable tsc."""
     from .cmd_check import run_tsc
-    if not (root / "lib" / "tsconfig.json").exists():
-        skipped.append("tsc: lib/tsconfig.json does not exist")
+    if not (root / "engine" / "tsconfig.json").exists():
+        skipped.append("tsc: engine/tsconfig.json does not exist")
         return []
     try:
-        diagnostics = run_tsc(root / "lib" / "tsconfig.json", root / "lib")
+        diagnostics = run_tsc(root / "engine" / "tsconfig.json", root / "engine")
     except RuntimeError as exc:
         skipped.append(f"tsc: {exc}")
         return []
@@ -314,12 +314,12 @@ def check_bindings(root):
 
 
 # Files that may use the private host interface: the public API modules wrap it, the render library never does.
-PIPELINE_DIRS = ("lib/nova/render/", "lib/shaders/nova/")
-SHADER_HOMES = ("lib/shaders/", "tests/", "third_party/", "build/")
+PIPELINE_DIRS = ("engine/render/", "shaders/nova/")
+SHADER_HOMES = ("shaders/", "tests/", "third_party/", "build/")
 
 
 def check_open_pipeline(root, findings):
-    """The built-in render pipeline is open: it lives in lib/nova/render and lib/shaders/nova, uses only the public API
+    """The built-in render pipeline is open: it lives in engine/render and shaders/nova, uses only the public API
     (no `nova-native` import) and no shader exists in engine C++ code."""
     for path in repo_files(root):
         rel = path.relative_to(root).as_posix()
@@ -327,14 +327,14 @@ def check_open_pipeline(root, findings):
             continue   # vendored binary archives (zip and .partNNN pieces)
         if not path.is_file():
             continue  # An unstaged deletion is still listed in the index.
-        if rel.startswith("lib/nova/render/") and path.suffix == ".ts":
+        if rel.startswith("engine/render/") and path.suffix == ".ts":
             if re.search(r"from\s+[\"']nova-native[\"']", path.read_text(encoding="utf-8", errors="replace")):
                 findings.append(("open-pipeline", f"{rel} imports nova-native; render code must use the public API only"))
         if path.suffix in (".slang", ".hlsl") and not rel.startswith(SHADER_HOMES):
-            findings.append(("open-pipeline", f"{rel}: shaders belong in lib/shaders (engine), or technical tests"))
-        if rel.startswith("engine/") and path.suffix in CPP_SUFFIXES and not rel.startswith(("engine/gpu/", "engine/script/")):
+            findings.append(("open-pipeline", f"{rel}: shaders belong in shaders (engine), or technical tests"))
+        if rel.startswith("native/") and path.suffix in CPP_SUFFIXES and not rel.startswith(("native/gpu/", "native/script/")):
             if re.search(r'"[\w/]+\.slang"', path.read_text(encoding="utf-8", errors="replace")):
-                findings.append(("open-pipeline", f"{rel} names a shader file; render passes are written in lib/nova/render, not in C++"))
+                findings.append(("open-pipeline", f"{rel} names a shader file; render passes are written in engine/render, not in C++"))
 
 
 # Each binary dependency must agree with its download pins.
@@ -378,8 +378,8 @@ def check_components(root, findings):
         for entry in entries:
             if entry not in manifest or token not in json.dumps(manifest[entry]):
                 findings.append(("components", f"{name} {pinned} disagrees with downloads.json: {entry}"))
-    model = third / "potion/zh-en.nvec"
-    if not model.is_file() or not any(isinstance(row, dict) and row.get("file") == "third_party/potion/zh-en.nvec"
+    model = third / "models/potion/zh-en.nvec"
+    if not model.is_file() or not any(isinstance(row, dict) and row.get("file") == "third_party/models/potion/zh-en.nvec"
                                       and row.get("pin") == file_digest(model) for row in rows):
         findings.append(("components", "bundled API embedding model missing or differs from its pin"))
     for missing in sorted((BINARY_ROWS.keys() | components.keys()) - seen):

@@ -85,7 +85,7 @@ def verified_parts(third, name, digest):
 
 def _unpack(third, name, digest, dest):
     parts = verified_parts(third, name, digest)
-    deps = third / '_downloads'
+    deps = third.parent / 'build/dependencies'
     if deps.resolve() != deps or dest.parent != deps:
         raise ValueError('invalid download destination: ' + str(dest))
     if len(parts) == 1:
@@ -103,7 +103,7 @@ def restore_tools(root, names):
     locks = json.loads((third / 'bootstrap.json').read_bytes())
     installed = []
     for name in names:
-        dest = third / '_downloads' / name
+        dest = third.parent / 'build/dependencies' / name
         if dest.resolve() != dest:
             raise ValueError('linked tool directory: ' + str(dest))
         if not dest.is_dir():
@@ -111,7 +111,7 @@ def restore_tools(root, names):
             installed.append(name)
     if 'clang' in names:
         # The system DLL directory precedes PATH. Use app-local runtimes even on a development machine.
-        folder = third / '_downloads/clang/bin'
+        folder = third.parent / 'build/dependencies/clang/bin'
         if folder.resolve() != folder:
             raise ValueError('linked Clang directory')
         with zipfile.ZipFile(_archive(third, locks, 'crt')) as crt:
@@ -130,7 +130,7 @@ def restore_tools(root, names):
 
 def activate(root, command):
     # Prepend before CreateProcess resolves bare executable names, including in child test runners.
-    deps = root / 'third_party/_downloads'
+    deps = root / 'build/dependencies'
     names = ['git', 'crt']
     if command in ('accept', 'lint'):
         names.extend(('msvc', 'clang'))
@@ -146,7 +146,7 @@ def activate(root, command):
 
 def restore(root, only=None, *, native=False):
     third = root / 'third_party'
-    deps = third / '_downloads'
+    deps = third.parent / 'build/dependencies'
     installs = []
     sdk = (root / 'SDK.json').is_file()
     if only is None and sdk and not native:

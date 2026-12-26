@@ -69,9 +69,9 @@ class AssessmentTests(unittest.TestCase):
                     self.assertIn("working model", " ".join(out.getvalue().split()))
 
     def test_runtime_contract_matches_native_parser_and_cli(self):
-        source = (cli.REPO / "engine/app/src/options.cpp").read_text(encoding="utf-8")
+        source = (cli.REPO / "native/app/src/options.cpp").read_text(encoding="utf-8")
         native = re.findall(r'case Option::(\w+):', source)
-        bindings = (cli.REPO / 'engine/app/src/run_options.def').read_text(encoding='utf-8')
+        bindings = (cli.REPO / 'native/app/src/run_options.def').read_text(encoding='utf-8')
         self.assertCountEqual(native, re.findall(r'NOVA_RUN_OPTION\((\w+),', bindings))
         self.assertEqual(len(native), len(cli.runtime_options('run')))
         self.assertEqual(cli.normalize("run", ["--frames", "4", "--autoshot=2", "res=64x64"]),

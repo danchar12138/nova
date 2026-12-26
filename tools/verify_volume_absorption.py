@@ -24,8 +24,8 @@ IMAGES = [("near black and zero", [1e-6, 1e-5, 0], 1, 1, 1),
           ("wide optical depth", [1e-30, 1e-20, 1e-10], 1, 0.5, 1)]
 MATERIALS = [([0, 1e-6, 1], 1), ([0.25, 0.5, 0.75], 2), ([1e-30, 1e-20, 1e-10], 1), ([0, 0, 0], 0)]
 PROBES = [(color, depth, distance) for color, depth in MATERIALS for distance in (0, 0.5, 1, 2, None)]
-SOURCES = ("VERSION", "lib/shaders/nova/pbr.slang", "lib/shaders/nova/ptcore.slang", "lib/shaders/nova/forward.slang",
-           "lib/shaders/nova/rtreflect.slang", "lib/shaders/nova/caustic_photons.slang", "lib/nova/scene/material.ts",
+SOURCES = ("VERSION", "shaders/nova/pbr.slang", "shaders/nova/ptcore.slang", "shaders/nova/forward.slang",
+           "shaders/nova/rtreflect.slang", "shaders/nova/caustic_photons.slang", "engine/scene/material.ts",
            "tests/projects/render/tests/reference-absorption.test.ts", "tests/projects/render/tests/absorption-shared.test.ts",
            "tests/projects/render/tests/absorption-modes.test.ts", "tests/projects/render/shaders/absorption-probe.slang",
            "tools/verify_volume_absorption.py")
@@ -137,7 +137,7 @@ def verify(output):
         binary = json.loads(subprocess.check_output([str(exe_path()), "version"], timeout=15))
         if binary.get("version") != source_version():
             raise ValueError("source and binary versions differ")
-        result.update(binary_sha256=file_digest(exe_path()), source_sha256=source_hashes(), library=inventory(REPO / "lib"))
+        result.update(binary_sha256=file_digest(exe_path()), source_sha256=source_hashes(), library=inventory(REPO / "engine"))
         names = ("absorption-captures.json", "absorption-probe.json", "absorption-modes.json")
         for name in names:
             path = PROJECT / ".nova" / name
@@ -159,7 +159,7 @@ def verify(output):
             shutil.copyfile(log, output / "engine.log")
         if (result["tests"].get("failed") or result["tests"].get("passed", 0) < 3 or "error" in result["tests"] or
                 result["source_sha256"] != source_hashes() or result["binary_sha256"] != file_digest(exe_path()) or
-                result["library"] != inventory(REPO / "lib")):
+                result["library"] != inventory(REPO / "engine")):
             raise ValueError("test coverage failed or implementation changed during capture")
     except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError) as exc:
         result.update(result="failed", error=str(exc))

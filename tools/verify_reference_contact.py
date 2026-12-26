@@ -123,7 +123,7 @@ def main():
         receipt["verifier_inputs_sha256"] = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
                                                for p in (Path(__file__), REPO / "tools/verify_reference_combined.py")}
         receipt["source_version"] = (REPO / "VERSION").read_text(encoding="utf-8").strip()
-        receipt["binary_sha256"] = hashlib.sha256((REPO / "build/dev/bin/nova.exe").read_bytes()).hexdigest()
+        receipt["binary_sha256"] = hashlib.sha256((REPO / "build/native/dev/bin/nova.exe").read_bytes()).hexdigest()
         with tempfile.TemporaryDirectory(prefix="nova-reference-contact-") as directory:
             project = Path(directory)
             (project / "src").mkdir()

@@ -26,7 +26,7 @@ function enclosing(node, pos, matches) {
 }
 function novaPath(file) {
     const rel = path.relative(root, file.fileName).split(path.sep).join("/");
-    return rel.startsWith("lib/nova/") || rel === "types/nova-native.d.ts" ? rel : undefined;
+    return rel.startsWith("engine/") || rel === "engine/bindings/generated/nova-native.d.ts" ? rel : undefined;
 }
 function apiHint(d) {
     if (!d.file || d.start === undefined || novaPath(d.file)) return;

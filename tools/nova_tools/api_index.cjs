@@ -131,7 +131,7 @@ module.exports = function compile(ts, input, rootPath, references) {
             doc: declarationDocs(symbol, declaration, role !== "constructor"),
             import: importFor(name, parent, declaration, symbol)
         };
-        if (source.isDeclarationFile && record.source === "types/nova-native.d.ts" && !roots.has(qualified.split(".")[0])) {
+        if (source.isDeclarationFile && record.source === "engine/bindings/generated/nova-native.d.ts" && !roots.has(qualified.split(".")[0])) {
             record.module = "nova-native";
             record.import = `import type { ${qualified.split(".")[0]} } from "nova-native"`;
         }
@@ -197,7 +197,7 @@ module.exports = function compile(ts, input, rootPath, references) {
     }
 
     // Native parameter/result types are part of the reachable contract, not root value exports.
-    const nativeFile = program.getSourceFile(path.join(rootPath, "types/nova-native.d.ts"));
+    const nativeFile = program.getSourceFile(path.join(rootPath, "engine/bindings/generated/nova-native.d.ts"));
     const native = nativeFile && checker.getSymbolAtLocation(nativeFile);
     const dependencies = new Map();
     if (native) for (const symbol of checker.getExportsOfModule(native)) {
@@ -238,7 +238,7 @@ module.exports = function compile(ts, input, rootPath, references) {
                     !roots.has(name) && !seen.has(name)) {
                     const source = decl.getSourceFile();
                     const file = path.relative(rootPath, source.fileName).replace(/\\/g, "/");
-                    if (file.startsWith("lib/nova/")) {
+                    if (file.startsWith("engine/")) {
                         if (result.length === 8) { truncated = true; return; }
                         visited.add(decl);
                         const line = source.getLineAndCharacterOfPosition(decl.getStart(source)).line + 1;
@@ -280,7 +280,7 @@ module.exports = function compile(ts, input, rootPath, references) {
             signature:row?.signature ?? signatureFor(symbol, decl, symbol.name, "member"),
             doc:row?.doc ?? declarationDocs(symbol, decl)});
     }
-    const render = path.join(rootPath, "lib/nova/render");
+    const render = path.join(rootPath, "engine/render");
     const rulesFile = program.getSourceFile(path.join(render, "setting-rules.ts"));
     const ruleObjects = new Map();
     if (rulesFile) for (const statement of rulesFile.statements) {

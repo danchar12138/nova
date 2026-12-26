@@ -11,13 +11,13 @@ from .cmd_new import instantiate
 class WorkspaceTests(unittest.TestCase):
     def test_blank_project_uses_relative_runtime_path(self):
         with tempfile.TemporaryDirectory() as root:
-            runtime = Path(root) / "runtime"
+            runtime = Path(root) / "nova"
             runtime.mkdir()
             (runtime / "ENGINE-GUIDE.md").write_text("canonical guide", encoding="utf-8")
             project = Path(root) / "project"
-            instantiate("blank", project, engine=Path("../runtime"))
+            instantiate("blank", project, engine=Path("../nova"))
             config = (project / "tsconfig.json").read_text(encoding="utf-8")
-            self.assertIn("../runtime/lib/tsconfig.base.json", config)
+            self.assertIn("../nova/engine/tsconfig.base.json", config)
             self.assertEqual({p.name for p in project.iterdir()}, {"nova.json", "tsconfig.json", "src", "ENGINE-GUIDE.md"})
             self.assertEqual((project / "ENGINE-GUIDE.md").read_text(encoding="utf-8"), "canonical guide")
 
@@ -44,7 +44,7 @@ class WorkspaceTests(unittest.TestCase):
             stage.mkdir()
             request = target / '需求.md'
             request.write_bytes(b'original')
-            (stage / 'runtime').mkdir()
+            (stage / 'nova').mkdir()
             with self.assertRaises(FileNotFoundError):
                 cmd_workspace.publish_into(stage, target)
             self.assertEqual(list(target.iterdir()), [request])
@@ -53,7 +53,7 @@ class WorkspaceTests(unittest.TestCase):
                 (stage / name).touch()
             cmd_workspace.publish_into(stage, target)
             self.assertEqual(request.read_bytes(), b'original')
-            with self.assertRaisesRegex(ValueError, 'runtime, project, workspace.json'):
+            with self.assertRaisesRegex(ValueError, 'nova, project, workspace.json'):
                 cmd_workspace.destination(target)
 
     def test_paired_guide_and_conditional_advice(self):
@@ -61,8 +61,8 @@ class WorkspaceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             (root/'project').mkdir()
-            (root/'runtime').mkdir()
-            (root/'runtime/VERSION').write_text('test')
+            (root/'nova').mkdir()
+            (root/'nova/VERSION').write_text('test')
             (root/'需求.md').write_text('第三人称相机靠墙会穿墙', encoding='utf8')
             (root/'task.md').write_text('extra')
             with patch.dict(os.environ, NOVA_HINTS=''):
@@ -107,8 +107,8 @@ class WorkspaceTests(unittest.TestCase):
     def test_independent_pack_keeps_ignored_source_and_excludes_rebuild_outputs(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
-            for name in ('runtime/third_party/jolt/Build/中文 file.cpp', 'runtime/build/dev/bin/nova.exe',
-                         'runtime/third_party/nrd/a', 'runtime/third_party/_downloads/x', 'runtime/base/dev/bin/nova.exe', 'runtime/third_party/vendor/sdk.zip', 'project/main.ts'):
+            for name in ('nova/third_party/src/jolt/Build/中文 file.cpp', 'nova/build/native/dev/bin/nova.exe',
+                         'nova/third_party/src/nrd/a', 'nova/build/dependencies/x', 'nova/runtime/dev/bin/nova.exe', 'nova/third_party/vendor/sdk.zip', 'project/main.ts'):
                 file = root / name
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_bytes(b'text\r\n' if name.endswith('.cpp') else b'raw\0bytes\r\n')
@@ -116,7 +116,7 @@ class WorkspaceTests(unittest.TestCase):
             (root/'.gitattributes').write_bytes(b'* -text\n')
             self.assertEqual(len(cmd_workspace.baseline(root)),40)
             names = cmd_workspace.git(root,'ls-files','-z').strip('\0').split('\0')
-            self.assertEqual(names, ['.gitattributes','.gitignore','project/main.ts','runtime/third_party/jolt/Build/中文 file.cpp','runtime/third_party/nrd/a'])
+            self.assertEqual(names, sorted(['.gitattributes','.gitignore','project/main.ts','nova/third_party/src/jolt/Build/中文 file.cpp','nova/third_party/src/nrd/a']))
             self.assertEqual(cmd_workspace.git(root,'diff','--name-only','HEAD'), '')
             self.assertFalse((root/'.git/objects/info/alternates').exists())
             self.assertIn('i/crlf', cmd_workspace.git(root,'ls-files','--eol','*.cpp'))
@@ -125,18 +125,18 @@ class WorkspaceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             old, new = (Path(tmp).resolve() / n for n in ('old', 'new'))
             for path in (old, new):
-                (path / 'runtime/third_party/x').mkdir(parents=True)
-                (path / 'runtime/third_party/x/a.c').write_bytes(b'base')
-                (path / 'runtime/other').touch()
+                (path / 'nova/third_party/x').mkdir(parents=True)
+                (path / 'nova/third_party/x/a.c').write_bytes(b'base')
+                (path / 'nova/other').touch()
             base = cmd_workspace.baseline(old)
-            src = old / 'runtime/third_party/x/a.c'
+            src = old / 'nova/third_party/x/a.c'
             src.write_bytes(b'author')
-            (old / 'runtime/other').unlink()
+            (old / 'nova/other').unlink()
             self.assertEqual(cmd_workspace.port(old,base,new)['conflicts'], [])
-            self.assertFalse((new / 'runtime/other').exists())
-            dest = new / 'runtime/third_party/x/a.c'
+            self.assertFalse((new / 'nova/other').exists())
+            dest = new / 'nova/third_party/x/a.c'
             self.assertEqual(dest.read_bytes(), b'author')
             dest.write_bytes(b'engine')
-            self.assertEqual(cmd_workspace.port(old,base,new)['conflicts'], ['runtime/third_party/x/a.c'])
+            self.assertEqual(cmd_workspace.port(old,base,new)['conflicts'], ['nova/third_party/x/a.c'])
             self.assertEqual(src.read_bytes(), b'author')
             self.assertEqual(dest.read_bytes(), b'engine')

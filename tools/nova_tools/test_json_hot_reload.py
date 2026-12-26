@@ -8,8 +8,8 @@ from .common import REPO
 from .engine_run import RunningEngine, run_engine, wait_for
 
 
-@unittest.skipUnless((REPO / 'build/dev/bin/nova.exe').is_file()
-                     and (REPO / 'third_party/_downloads/esbuild/package/esbuild.exe').is_file(),
+@unittest.skipUnless((REPO / 'build/native/dev/bin/nova.exe').is_file()
+                     and (REPO / 'build/dependencies/esbuild/package/esbuild.exe').is_file(),
                      'build Nova and fetch esbuild first')
 class JsonHotReloadTests(unittest.TestCase):
     def test_control_reload_distinguishes_queued_previous_active_and_repaired(self):
@@ -117,10 +117,10 @@ onFrame(()=>{
                             return engine.ctl.call('eval', {'code': 'globalThis.red'})
                         self.assertTrue(wait_for(lambda: read() == value, timeout=5), read())
                         installed = engine.ctl.call('eval', {'code': 'active()'})
-                        self.assertEqual(installed['sources'][0], 'lib/shaders/nova/hybrid_composite.slang')
-                        prefix = 'lib/' if value == 3 else ''
+                        prefix = 'engine:' if value == 3 else ''
+                        self.assertEqual(installed['sources'][0], 'engine:shaders/nova/hybrid_composite.slang')
                         self.assertIn(prefix + 'shaders/nova/hybrid.slang', installed['sources'])
-                        self.assertNotIn(('' if prefix else 'lib/') + 'shaders/nova/hybrid.slang', installed['sources'])
+                        self.assertNotIn(('' if prefix else 'engine:') + 'shaders/nova/hybrid.slang', installed['sources'])
                         def trace(expand):
                             response = engine.ctl.call('perf.get', {'sources': expand})
                             return response['display']['present']['sdr']
@@ -355,7 +355,7 @@ onFrame(()=>{
             (project / 'settings.json').write_text('{"value":1}', encoding='utf-8')
             (project / 'nova.json').write_text('{"name":"hotwatch","entry":"src/main.ts"}', encoding='utf-8')
             (project / 'tsconfig.json').write_text(
-                '{"extends":' + json.dumps((REPO / 'lib/tsconfig.base.json').as_posix())
+                '{"extends":' + json.dumps((REPO / 'engine/tsconfig.base.json').as_posix())
                 + ',"include":["src"]}', encoding='utf-8')
             (project / 'src/main.ts').write_text(
                 'import config from "../settings.json"; import {onFrame,SaveGames} from "nova"; '

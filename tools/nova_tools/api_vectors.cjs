@@ -86,7 +86,7 @@ function matrix(file, key, texts, model) {
 function loadModel(root, override) {
     if (override === 'off') return {status:'disabled'};
     const component = JSON.parse(fs.readFileSync(path.join(root, 'third_party/components.json'), 'utf8'))
-        .find(row => row.file === 'third_party/potion/zh-en.nvec');
+        .find(row => row.file === 'third_party/models/potion/zh-en.nvec');
     const file = override || path.join(root, component.file);
     const bytes = fs.readFileSync(file), pin = digest(bytes);
     if (!override && pin !== component.pin) throw Error('model checksum mismatch');

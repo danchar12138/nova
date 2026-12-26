@@ -73,10 +73,10 @@ def parameters(parser):
     return result
 
 
-RUN = 'engine/app/src/run_options.def'
-CONTROL = 'engine/app/src/ctl.def'
-REPLAY = 'engine/input/src/replay.def'
-PROJECT_FIELDS = 'engine/app/src/project_options.def'
+RUN = 'native/app/src/run_options.def'
+CONTROL = 'native/app/src/ctl.def'
+REPLAY = 'native/input/src/replay.def'
+PROJECT_FIELDS = 'native/app/src/project_options.def'
 NATIVE_FILES = (RUN, CONTROL, REPLAY, PROJECT_FIELDS)
 
 

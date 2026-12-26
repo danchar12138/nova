@@ -1,7 +1,7 @@
 """nova sim <project> [--runs=N] [--speed=max] [--frames=N] [--seed=S] [--jobs=J] [--out=file.json] [key=value ...]
 
 Runs the game N times headless and deterministic with seeds S, S+1, ... (default 1..N), in J parallel processes, and prints
-statistics of what the game reports with `sim.report({...})` (lib/nova/sim.ts). The game ends a run with `sim.finish()` or runs to
+statistics of what the game reports with `sim.report({...})` (engine/sim.ts). The game ends a run with `sim.finish()` or runs to
 `--frames` (default: nova.json "sim": {"frames": N}, else 3600). Numbers get mean, standard deviation, min, max and percentiles;
 booleans a rate; strings a count per value. Extra key=value arguments go to `nova run`. The last line of stdout is the JSON
 statistics; a run that fails to start or whose script faulted counts as failed and is listed.

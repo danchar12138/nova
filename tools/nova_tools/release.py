@@ -14,7 +14,7 @@ from .provenance import ORIGIN, _digest, _git, _read, inspect_build, runtime_dir
 from .version import source_version
 
 OMIT = {'AGENTS.md', 'DEVELOPMENT-ROADMAP.md', '.gitattributes', '.githooks/pre-commit'}
-PAYLOAD = ('base/', 'third_party/vendor/')
+PAYLOAD = ('runtime/', 'third_party/vendor/')
 
 
 def checked(root, name):
@@ -64,12 +64,12 @@ def snapshot(root):
             raise ValueError(f'{config}: need clean, verified links: {result["errors"]}')
         builds[config] = {k: result[k] for k in ('origin_sha256', 'links', 'input_sha256', 'exe_sha256', 'version')}
         directory = runtime_dir(root, config)
-        files[f'base/{config}/{ORIGIN}'] = directory / ORIGIN
+        files[f'runtime/{config}/{ORIGIN}'] = directory / ORIGIN
         # Store identical runtime DLLs once. Compiler archives, import libraries and headers stay in Git.
         for name, digest in result['artifacts'].items():
             if config == 'shipping' and shared.get(name) == digest:
                 continue
-            files[f'base/{config}/bin/{name}'] = directory / 'bin' / name
+            files[f'runtime/{config}/bin/{name}'] = directory / 'bin' / name
             if config == 'dev':
                 shared[name] = digest
     contracts = check_runtime(root, version)
@@ -79,7 +79,7 @@ def snapshot(root):
         if not row:
             continue
         spec, rel = row.split('\t', 1)
-        if not spec.startswith(('100644 blob ', '100755 blob ')) or rel.startswith('base/') or rel == 'SDK.json':
+        if not spec.startswith(('100644 blob ', '100755 blob ')) or rel.startswith('runtime/') or rel == 'SDK.json':
             raise ValueError('unexpected source entry: ' + rel)
         if rel not in OMIT and not rel.startswith('third_party/vendor/'):
             files[rel] = checked(root, rel)
@@ -96,23 +96,23 @@ def hydrate(root):
     # Reconstitute the second binary directory from the verified first copy.
     sdk = read_sdk(root)
     for config in WORKSPACE_CONFIGS:
-        directory = root / 'base' / config
+        directory = root / 'runtime' / config
         if not (directory / ORIGIN).is_file():
             continue  # inspect_build reports this config; the other one may still work.
         record = _read(directory, config)
         if record['origin_sha256'] != sdk['builds'][config]['origin_sha256']:
-            raise ValueError(f'{config}: wrong SDK origin, restore base/{config} from the matching SDK')
+            raise ValueError(f'{config}: wrong SDK origin, restore runtime/{config} from the matching SDK')
         if (directory / '.ready').is_file():
             continue
         pairs = {}
         for name, digest in record['artifacts'].items():
-            if f'base/{config}/bin/{name}' in sdk['files']:
+            if f'runtime/{config}/bin/{name}' in sdk['files']:
                 continue
-            source = f'base/dev/bin/{name}'
+            source = f'runtime/dev/bin/{name}'
             if config != 'shipping' or sdk['files'].get(source) != digest:
                 raise ValueError('missing runtime input: ' + name)
             pairs[name] = source
-        pairs['NRD.license.txt'] = 'third_party/nrd/LICENSE.txt'
+        pairs['NRD.license.txt'] = 'third_party/src/nrd/LICENSE.txt'
         for name, source in pairs.items():
             dest = directory / 'bin' / name
             if dest.exists():
@@ -181,14 +181,14 @@ def copy_snapshot(root, output, repair=False):
 
 def repair(root, workspace):
     from .cmd_fetch import restore
-    runtime = workspace / 'runtime'
+    runtime = workspace / 'nova'
     manifest = read_sdk(root)
     if (runtime.resolve() != runtime or read_sdk(runtime)['snapshot'] != manifest['snapshot'] or
             json.loads((workspace / 'workspace.json').read_bytes())['snapshot'] != manifest['snapshot']):
         raise ValueError('restore requires the original matching SDK and workspace')
     copy_snapshot(root, runtime, repair=True)
     for config in WORKSPACE_CONFIGS:
-        (runtime / 'base' / config / '.ready').unlink(missing_ok=True)
+        (runtime / 'runtime' / config / '.ready').unlink(missing_ok=True)
     restore(runtime)
     return manifest['snapshot']
 
@@ -223,17 +223,17 @@ def export_workspace(root, target):
     if target.is_relative_to(root) or target.suffix.lower() != '.zip' or target.exists():
         raise ValueError('choose a new ZIP outside this workspace')
     files = {}
-    sdk = read_sdk(root / 'runtime')
+    sdk = read_sdk(root / 'nova')
     for name, digest in sdk['files'].items():
-        if name.startswith(PAYLOAD) and file_digest(checked(root / 'runtime', name)) != digest:
+        if name.startswith(PAYLOAD) and file_digest(checked(root / 'nova', name)) != digest:
             raise ValueError('repair the original SDK payload before exporting: ' + name)
     for folder, dirs, names in os.walk(root):
         parent = Path(folder)
         rel = parent.relative_to(root).as_posix()
-        if rel == 'runtime':
+        if rel == 'nova':
             dirs[:] = [d for d in dirs if d not in ('dist', 'build')]
-        if rel == 'runtime/third_party' and '_downloads' in dirs:
-            dirs.remove('_downloads')
+        if rel == 'nova/third_party' and 'build/dependencies' in dirs:
+            dirs.remove('build/dependencies')
         for name in [*dirs, *names]:
             path = parent / name
             if path.is_symlink() or getattr(path.lstat(), 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
@@ -241,21 +241,21 @@ def export_workspace(root, target):
         for name in names:
             path = parent / name
             key = path.relative_to(root).as_posix()
-            relpath = key.removeprefix('runtime/')
-            if key.startswith('runtime/') and relpath.startswith(PAYLOAD) and relpath not in sdk['files']:
+            relpath = key.removeprefix('nova/')
+            if key.startswith('nova/') and relpath.startswith(PAYLOAD) and relpath not in sdk['files']:
                 continue
             files[key] = path
     for config in WORKSPACE_CONFIGS:
-        runtime = root / 'runtime'
+        runtime = root / 'nova'
         result = inspect_build(runtime, config)
         if not result['ok']:
             raise ValueError(f'{config}: {result["errors"]}')
         if result['runtime'] == 'local':
             directory = runtime_dir(runtime, config)
             for name in result['artifacts']:
-                files[f'runtime/build/{config}/bin/{name}'] = directory / 'bin' / name
-            files[f'runtime/build/{config}/{ORIGIN}'] = directory / ORIGIN
-            files[f'runtime/build/{config}/bin/NRD.license.txt'] = runtime / 'third_party/nrd/LICENSE.txt'
+                files[f'nova/build/native/{config}/bin/{name}'] = directory / 'bin' / name
+            files[f'nova/build/native/{config}/{ORIGIN}'] = directory / ORIGIN
+            files[f'nova/build/native/{config}/bin/NRD.license.txt'] = runtime / 'third_party/src/nrd/LICENSE.txt'
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
         staged = Path(tmp) / target.name

@@ -16,20 +16,20 @@ from .version import source_version
 ORIGIN = 'nova-origin.json'
 TARGETS = ('nova', 'nova_flip', 'nova_mp4', 'nova_gpu_probe')
 TOOLS = dict(zip(('flip', 'mp4', 'probe'), TARGETS[1:]))
-ROOT_FILES = ('VERSION', 'CMakeLists.txt', 'CMakePresets.json', 'engine/modules.json',
-              'tests/CMakeLists.txt', 'tools/bindgen/bindgen.py', 'third_party/CMakeLists.txt',
+ROOT_FILES = ('VERSION', 'CMakeLists.txt', 'CMakePresets.json', 'native/modules.json',
+              'tools/bindgen/bindgen.py', 'third_party/CMakeLists.txt',
               'third_party/components.json', 'third_party/downloads.json')
 # Include new translation units, include files, generator templates and NRD's embedded shaders.
 # Project TS/Slang, test cases, archives, CMake scratch files and generated NRDConfig are outside the runtime.
 NATIVE = ('.c', '.cc', '.cpp', '.cxx', '.h', '.hh', '.hpp', '.hxx', '.inl', '.ipp', '.inc', '.tpp',
           '.def', '.rc', '.manifest', '.cmake', '.in', '.hlsl', '.hlsli', '.cfg', '.asm', '.ixx', '.natvis', '.gliffy')
-SDK = 'third_party/_downloads/'
+SDK = 'build/dependencies/'
 HEADERS = ('agility/build/native/include', 'directstorage/native/include', 'dxc/inc', 'v8/include',
            'slang/include', 'streamline/include')
 LIBS = ('v8/lib/Release/v8.dll.lib', 'v8/lib/Release/v8_libbase.dll.lib',
         'v8/lib/Release/v8_libplatform.dll.lib', 'slang/lib/slang.lib', 'dxc/bin/x64/dxc.exe')
 SLANG = 'slang-standard-module-2026.23.1'
-# Match the post-build copies in third_party and engine/app. Never export arbitrary bin/ contents.
+# Match the post-build copies in third_party and native/app. Never export arbitrary bin/ contents.
 COPIES = {
     'crt': 'msvcp140.dll msvcp140_atomic_wait.dll vcruntime140.dll vcruntime140_1.dll',
     'v8-redist/lib/Release': 'v8.dll v8_libbase.dll v8_libplatform.dll icuuc.dll third_party_icu_icui18n.dll '
@@ -50,7 +50,7 @@ def _walk(root, prefix, roots=None):
         roots = sources.get('roots', {}) if isinstance(sources, dict) else None
         if not isinstance(roots, dict) or any(not isinstance(dirs, list) for dirs in roots.values()):
             raise ValueError('invalid third_party/bootstrap.json sources.roots')
-    selected = roots.get(prefix.split('/')[1]) if roots and prefix.count('/') == 1 else None
+    selected = roots.get(prefix.split('/')[2]) if roots and prefix.startswith('third_party/src/') and prefix.count('/') == 2 else None
     with os.scandir(root / prefix) as entries:
         for entry in entries:
             if entry.name in ('.git', '__pycache__', '.nova', 'CMakeFiles', 'node_modules'):
@@ -58,8 +58,8 @@ def _walk(root, prefix, roots=None):
             if selected is not None and entry.is_dir() and entry.name not in selected:
                 continue
             name = prefix + '/' + entry.name
-            if name in ('third_party/vendor', 'third_party/_downloads', 'third_party/potion',
-                        'third_party/nrd/Shaders/NRDConfig.hlsli'):
+            if name in ('third_party/vendor', 'third_party/models/potion',
+                        'third_party/src/nrd/Shaders/NRDConfig.hlsli'):
                 continue
             attributes = getattr(entry.stat(follow_symlinks=False), 'st_file_attributes', 0)
             if entry.is_symlink() or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
@@ -95,7 +95,7 @@ def _text_digest(path):
 
 def _inputs(root, copies, *, source_only=False):
     files = set(ROOT_FILES)
-    for prefix in ('engine', 'tools/flip', 'tools/mp4', 'tools/probe', 'third_party'):
+    for prefix in ('native', 'tools/native/flip', 'tools/native/mp4', 'tools/native/probe', 'third_party'):
         for path in _walk(root, prefix):
             if path.lower().endswith(NATIVE) or path.endswith(('/CMakeLists.txt', '/configure.raw', '/REVISION.txt')):
                 files.add(path)
@@ -152,9 +152,9 @@ def _affected(changes):
     modules, targets = set(), set()
     for name in changes:
         parts = name.split('/')
-        module = parts[1] if len(parts) > 2 else name
+        module = parts[2] if parts[:2] == ['tools', 'native'] and len(parts) > 3 else parts[1] if len(parts) > 2 else name
         modules.add(module)
-        if parts[0] == 'engine' and len(parts) > 2:
+        if parts[0] == 'native' and len(parts) > 2:
             targets.update(TARGETS[:3] if module == 'core' else ['nova'])
         elif parts[0] == 'tools' and module in TOOLS:
             targets.add(TOOLS[module])
@@ -187,10 +187,10 @@ _INVALID = (OSError, ValueError, TypeError, KeyError, RecursionError)
 def runtime_dir(root, config):
     # Only a successful explicit local link overrides the distributed runtime.
     root = Path(root)
-    local = root / 'build' / config
+    local = root / 'build/native' / config
     if (local / ORIGIN).is_file() or not (root / 'SDK.json').is_file():
         return local
-    return root / 'base' / config
+    return root / 'runtime' / config
 
 
 def inspect_build(root, config):
@@ -205,7 +205,7 @@ def inspect_build(root, config):
         if config not in ALL_CONFIGS:
             raise ValueError('unknown build configuration')
         directory = runtime_dir(root, config)
-        distributed = directory.parent.name == 'base'
+        distributed = directory.parent.name == 'runtime'
         result['executable'] = (directory / 'bin/nova.exe').relative_to(root).as_posix()
         result['runtime'] = 'sdk' if distributed else 'local'
         if distributed:
@@ -293,11 +293,11 @@ def prepare_directory(root, config):
     """Never let a moved Ninja tree address the original checkout, including during clean."""
     if config not in ALL_CONFIGS:
         raise ValueError('unknown build configuration')
-    directory = root / 'build' / config
+    directory = root / 'build/native' / config
     if directory.resolve() != directory or (directory / 'bin').resolve() != directory / 'bin':
         raise ValueError('linked build directory: ' + str(directory))
-    if not (root / 'third_party/nrd/CMakeLists.txt').is_file():
-        raise ValueError('missing NRD source, restore third_party/nrd from Git')
+    if not (root / 'third_party/src/nrd/CMakeLists.txt').is_file():
+        raise ValueError('missing NRD source, restore third_party/src/nrd from Git')
     cache = _cache(directory)
     # Reapplying the preset can leave "cl" in the cache. The compiler file records the resolved path.
     compiler = cache.get('CMAKE_CXX_COMPILER')
@@ -343,9 +343,9 @@ def _toolchain(directory, config, env):
         raise ValueError('unexpected native configuration, generator or target platform')
     tools = {key: cache['CMAKE_' + key] for key in ('COMMAND', 'MAKE_PROGRAM', 'LINKER', 'AR', 'RC_COMPILER', 'MT')}
     tools['CXX_COMPILER'] = compiler['COMPILER']
-    kit = directory.parents[1] / SDK / 'kit/bin'
+    kit = directory.parents[2] / SDK / 'kit/bin'
     bundled = [key for key, exe in KIT.items() if Path(tools[key]).resolve() == kit / exe]
-    if len(bundled) != len(KIT) or any(not Path(exe).resolve().is_relative_to(directory.parents[1] / SDK / 'msvc')
+    if len(bundled) != len(KIT) or any(not Path(exe).resolve().is_relative_to(directory.parents[2] / SDK / 'msvc')
                                       for key, exe in tools.items() if key not in KIT):
         raise ValueError('native build selected tools outside the bundled kit')
     flags = {key: val for key, val in cache.items() if re.fullmatch(r'CMAKE_\w+_FLAGS(?:_' + config.upper() + ')?', key)}
@@ -383,9 +383,10 @@ def _save(directory, record):
 class BuildOrigin:
     """Only update an executable's origin if Ninja actually linked it in this invocation."""
 
-    def __init__(self, root, config, target):
+    def __init__(self, root, config, target, refresh_stale=False):
         self.root, self.config = root, config
-        self.directory = root / 'build' / config
+        self.refresh_stale = refresh_stale
+        self.directory = root / 'build/native' / config
         self.full = target in (None, 'all')
         self.before = _links(self.directory)
         self.git = _git(root)
@@ -401,6 +402,11 @@ class BuildOrigin:
     def configure(self, env):
         self.toolchain = _toolchain(self.directory, self.config, env)
         if self.old and self.old['toolchain'] != self.toolchain:
+            self.required = set(TARGETS)
+        if self.refresh_stale and self.old and any(tag != self.git for tag in self.old['links'].values()):
+            # A source move or commit can leave only one target freshly linked.
+            # A release must never combine that target with stale binaries from
+            # an older checkout, so refresh the complete native target set.
             self.required = set(TARGETS)
         if self.full and self.before:
             # A missing receipt, changed SDK or corrupt bin cannot be repaired by a no-op build.

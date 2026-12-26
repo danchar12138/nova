@@ -324,7 +324,7 @@
           "sha256": "4097d001b6e4cc653d7ad95d82a62700b0ccd82e9ff7c0f4e55ee299a8fc2283"
         }
       ],
-      "license": "NVIDIA Streamline SDK 2.14.16 (MIT for the SDK, NVIDIA license for the DLLs: _downloads/streamline/license.txt)",
+      "license": "NVIDIA Streamline SDK 2.14.16 (MIT for the SDK, NVIDIA license for the DLLs: build/dependencies/streamline/license.txt)",
       "note": "Includes development and production SDK files and DLSS Ray Reconstruction from the 2.14.16 release.",
       "vendor_sha256": "c958e98a27d03e7177c87b99077fbb8af737f469fe2d69583a5cd451c89d9bd7"
     },
