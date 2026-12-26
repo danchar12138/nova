@@ -622,21 +622,95 @@ onFrame(()=>{
             't.write(new Uint8Array(128*128*4).fill(31));graph.execute();});', 2)
         self.assertEqual(pixel, (173, 173, 173))
         root = display['present']['sdr']['trace'][0]
-        self.assertEqual((root['estimated_blit_mip'], root['op']), (1, 'unresolved'))
+        self.assertEqual((root['estimated_blit_mip'], root['op'], root['write_frame']), (1, 'upload', 1))
 
-    def test_last_blit_excludes_unrelated_work_and_does_not_reuse_previous_packet_writes(self):
+    def test_last_blit_excludes_unrelated_work_and_dates_the_retained_clear(self):
         source = ('const t=createTexture({width:64,height:64,format:"rgba8unorm",name:"project final",'
                   'usage:TextureUsage.Storage|TextureUsage.Sampled}); const graph=new RenderGraph().present(t);'
                   'const r=new Renderer({width:64,height:64,upscaler:"taa"});const s=new Scene(),c=new PerspectiveCamera();'
                   'let n=0;onFrame(()=>{r.render(s,c);if(++n===1)t.clear([1,0,0,1]);graph.execute();});')
-        for frame, op in ((1, 'clear'), (2, 'unresolved')):
+        for frame in (1, 2):
             display, pixel = self.capture(source, frame)
             self.assertEqual(pixel, (255, 0, 0))
             self.assertGreater(display['output']['last']['dispatches'], 0)
             final = display['present']['sdr']
             self.assertEqual(final['source_name'], 'project final')
             self.assertEqual(final['blits'], 2 * frame)
-            self.assertEqual(final['trace'], [dict(texture=final['source_id'], op=op)])
+            step, = final['trace']
+            self.assertEqual((step['texture'], step['op'], step['write_frame']), (final['source_id'], 'clear', 1))
+            self.assertGreaterEqual(step['command_index'], 0)
+
+    def test_retained_copy_freezes_input_before_overwrite_disposal_and_slot_reuse(self):
+        display, pixel = self.capture(
+            'import {copyTexture} from "nova";const desc={width:64,height:64,usage:TextureUsage.Storage|'
+            'TextureUsage.Sampled|TextureUsage.CopySrc|TextureUsage.CopyDst};'
+            'const a=createTexture(desc),b=createTexture(desc),c=createTexture(desc);'
+            'const graph=new RenderGraph().present(c);let n=0;onFrame(()=>{++n;'
+            'if(n===1){a.clear([1,0,0,1]);copyTexture(a,b);a.clear([0,1,0,1]);a.dispose()}'
+            'if(n===3){copyTexture(b,c);b.dispose();createTexture(desc).clear([0,0,1,1])}'
+            'if(n>3)graph.execute()});', 18)
+        self.assertEqual(pixel, (255, 0, 0))
+        blit = display['present']['sdr']
+        self.assertEqual(blit['last_frame'], 18)
+        trace = blit['trace']
+        self.assertEqual([(s['write_frame'], s['op']) for s in trace], [(3, 'copy'), (1, 'copy'), (1, 'clear')])
+        self.assertEqual(trace[2]['command_index'], 0)
+        self.assertLess(trace[2]['command_index'], trace[1]['command_index'])
+        self.assertEqual(len({s['texture'] for s in trace}), 3)
+        self.assertFalse(blit['trace_truncated'])
+
+    def test_overwritten_inputs_expire_without_retargeting_long_lived_outputs(self):
+        display, pixel = self.capture(
+            'import {copyTexture} from "nova";const desc={width:1,height:1,usage:TextureUsage.Storage|'
+            'TextureUsage.Sampled|TextureUsage.CopySrc|TextureUsage.CopyDst};'
+            'const a=createTexture(desc),b=createTexture(desc),g=new RenderGraph().present(b);'
+            'let n=0;onFrame(()=>{if(++n===1){a.clear([1,0,0,1]);copyTexture(a,b)}'
+            'for(let i=0;i<128;i++)a.clear([0,1,0,1]);g.execute()});', 36)
+        self.assertEqual(pixel, (255, 0, 0))
+        blit = display['present']['sdr']
+        self.assertEqual([s['op'] for s in blit['trace']], ['copy', 'expired'])
+        self.assertEqual(blit['trace'][0]['write_frame'], 1)
+        self.assertTrue(blit['trace_truncated'])
+
+    def test_depth_test_and_blend_retain_the_prior_frame_without_writing_depth(self):
+        from PIL import Image
+        with TemporaryDirectory(prefix='nova-depth-') as directory:
+            project = Path(directory)
+            (project / 'nova.json').write_text('{"name":"depth","entry":"main.ts"}')
+            (project / 'shaders').mkdir()
+            (project / 'shaders/draw.slang').write_text('''
+[shader("vertex")]
+float4 vsMain(uint id : SV_VertexID) : SV_Position {
+    return float4(id == 2 ? 3 : -1, id == 1 ? 3 : -1, 0.5, 1);
+}
+[shader("pixel")]
+float4 psMain() : SV_Target { return float4(1,0,0,0.5); }
+''')
+            (project / 'main.ts').write_text('''import {createGraphicsPipeline,createTexture,TextureUsage,onFrame,present} from "nova";
+const pass=createGraphicsPipeline({file:"draw.slang",vertexEntry:"vsMain",pixelEntry:"psMain",cull:"none",
+    depthTest:true,depthWrite:false,depthFormat:"depth32float",blend:"alpha"});
+const color=createTexture({width:64,height:64,usage:TextureUsage.RenderTarget|TextureUsage.Sampled});
+const depth=createTexture({width:64,height:64,format:"depth32float",usage:TextureUsage.DepthStencil});
+let n=0;onFrame(()=>{
+    if(++n===1){color.clear([0,0,1,1]);depth.clear([0,0,0,1],1);}
+    else pass.draw(undefined,{targets:[color],depth,vertexCount:3});
+    present(color);
+});''')
+            rc, result, err = run_engine(project, ['headless=1','hot=0','ctl=0','frames=3','res=64x64','shots=3:3:1'])
+            self.assertEqual(rc, 0, err[-1000:])
+            with Image.open(project / '.nova/shots/contact-0001.png') as shot:
+                red, green, blue = shot.convert('RGB').getpixel((32, 32))
+            self.assertTrue(abs(red - 191) <= 2 and green == 0 and abs(blue - 64) <= 2, (red, green, blue))
+            trace = result['display']['present']['sdr']['trace']
+            self.assertEqual(len(trace), 4, trace)
+            self.assertEqual([(s['write_frame'], s['op']) for s in trace], [(3,'draw'),(1,'clear'),(2,'draw'),(1,'clear')])
+            self.assertEqual(trace[0]['inputs'], [1,2])
+            self.assertEqual(trace[2]['inputs'], [1,3])
+            for step in (trace[0], trace[2]):
+                self.assertEqual(step['depth_test_input'], 1)
+                self.assertEqual(step['blend_inputs'], step['inputs'][1:])
+            self.assertEqual(trace[3]['texture'], trace[0]['texture'])
+            self.assertNotEqual(trace[1]['texture'], trace[0]['texture'])
 
     def test_clear_and_offscreen_do_not_claim_output(self):
         display, _ = self.capture('onFrame(() => {});')

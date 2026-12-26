@@ -1047,6 +1047,10 @@ int runProject(const std::vector<std::string>& args) {
                 auto steps = nlohmann::json::array();
                 for (const auto& step : b.producers) {
                     nlohmann::json item = {{"texture", std::to_string(step.texture)}, {"op", step.operation}};
+                    if (step.commandIndex != SIZE_MAX) {
+                        item["write_frame"] = step.writeFrame;
+                        item["command_index"] = step.commandIndex;
+                    }
                     if (step.estimatedBlitMip)
                         item["estimated_blit_mip"] = step.mip;
                     if (step.mip)
@@ -1065,14 +1069,18 @@ int runProject(const std::vector<std::string>& args) {
                         item["entry"] = step.entry;
                     if (!step.inputs.empty())
                         item["inputs"] = step.inputs;
+                    if (step.depthInput != SIZE_MAX)
+                        item["depth_test_input"] = step.depthInput;
+                    if (!step.blendInputs.empty())
+                        item["blend_inputs"] = step.blendInputs;
                     steps.push_back(std::move(item));
                 }
                 nlohmann::json report = {
                     {"source_id", std::to_string(b.source)},
                     {"source_name", b.sourceName},
                     {"trace_scope",
-                     "Same packet, layer 0. Blit mips estimated from scale. Shader inputs trace mip 0 "
-                     "only. No pixel coverage."},
+                     "Last recorded writes across packets, layer 0, zero-based command_index. Estimated blit mips. "
+                     "Shader reads mip 0 only. No pixel coverage."},
                     {"trace_truncated", b.truncated},
                     {"trace", std::move(steps)},
                     {"blits", b.count},
@@ -1082,6 +1090,8 @@ int runProject(const std::vector<std::string>& args) {
                     {"scaled", b.width != b.targetWidth || b.height != b.targetHeight},
                     {"aspect_changed", uint64_t(b.width) * b.targetHeight != uint64_t(b.height) * b.targetWidth}};
                 if (sources) {
+                    report["trace_limits"] = {{"steps", gpu::Gpu::Presentation::maxTraceSteps},
+                                              {"recent_writes", gpu::Gpu::Presentation::retainedWrites}};
                     auto programs = nlohmann::json::array();
                     for (const auto& use : b.programs) {
                         const auto& p = *use.program;
@@ -1094,7 +1104,8 @@ int runProject(const std::vector<std::string>& args) {
                              {"commands", use.commands},
                              {"sources", p.sources.empty() ? nlohmann::json(nullptr) : nlohmann::json(p.sources)}});
                     }
-                    report["program_scope"] = "same-packet-draw-dispatch-before-blit";
+                    report["program_scope"] =
+                        "commands count this packet before blit. Retained writers may have zero commands.";
                     report["programs"] = std::move(programs);
                 }
                 if (b.width > b.targetWidth || b.height > b.targetHeight) {

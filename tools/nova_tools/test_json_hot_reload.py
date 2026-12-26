@@ -167,6 +167,54 @@ onFrame(()=>{
             check(shared, 9)
             check(make_project('clean'), 3)
 
+    def test_retained_program_survives_hot_reload_until_new_pixels_are_written(self):
+        from .api_sources import presentation
+        with TemporaryDirectory(prefix='nova-retained-') as directory:
+            project = Path(directory)
+            (project / 'shaders').mkdir()
+            (project / 'nova.json').write_text('{"name":"retained","entry":"main.ts"}')
+            (project / 'main.ts').write_text('''import {createComputePipeline,createTexture,TextureUsage,onFrame,shaderSources,present} from "nova";
+const pass=createComputePipeline({file:"held.slang"});
+const tex=createTexture({width:1,height:1,usage:TextureUsage.Storage|TextureUsage.CopySrc|TextureUsage.Sampled});
+globalThis.active=()=>shaderSources("held.slang")[0].version;
+globalThis.issue=true;globalThis.red=-1;
+onFrame(()=>{
+    if(globalThis.issue){globalThis.issue=false;pass.dispatchThreads({target:tex.uav},[1,1]);}
+    present(tex);
+    tex.read().then(r=>globalThis.red=new Uint8Array(r.data)[0]);
+});''')
+            def change(level):
+                (project / 'shaders/held.slang').write_text('''struct Params { DescriptorHandle<RWTexture2D<float4>> target; };
+ConstantBuffer<Params> p : register(b0);
+[numthreads(1,1,1)] void main() { p.target[uint2(0,0)] = float4(LEVEL,0,0,1); }
+'''.replace('LEVEL', str(level)))
+            change(1)
+            engine = RunningEngine(project, ['headless=1', 'hot=1', 'res=64x64', 'fps=60'])
+            try:
+                def read(code):
+                    return engine.ctl.call('eval', {'code': code})
+                def evidence():
+                    perf = engine.ctl.call('perf.get', {'sources': True})
+                    return presentation(perf, {}, 'held.slang')['targets']['sdr']
+                self.assertTrue(wait_for(lambda: read('red') == 255, timeout=6))
+                first = read('active()')
+                change(0)
+                self.assertTrue(wait_for(lambda: read('active()') > first, timeout=6))
+                old = evidence()
+                self.assertEqual(read('red'), 255)
+                match, = old['matches']
+                self.assertEqual((match['version'], match['commands']), (first, 0))
+                writer, = match['writers']
+                self.assertLess(writer['write_frame'], old['frame'])
+                self.assertGreaterEqual(writer['command_index'], 0)
+                read('globalThis.issue=true')
+                self.assertTrue(wait_for(lambda: read('red') == 0, timeout=6))
+                new, = evidence()['matches']
+                self.assertEqual(new['version'], read('active()'))
+                self.assertGreater(new['writers'][0]['write_frame'], writer['write_frame'])
+            finally:
+                engine.finish()
+
     def test_engine_cache_respects_project_overrides_and_macro_boundaries(self):
         with TemporaryDirectory(prefix='nova-shader-cache-') as directory:
             def make_project(name):

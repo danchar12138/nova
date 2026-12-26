@@ -169,7 +169,7 @@ def snippets(rows, words, project, groups):
 
 def presentation(perf, paths, query):
     """Join only on the recorded path, never the requested shader or a matching basename in a different root."""
-    data = dict(method='perf.get', scope='Draw/dispatch commands before each last blit in the same packet. '
+    data = dict(method='perf.get', scope='Command counts cover this packet before blit. Writer frames may be earlier. '
                 'Blit mips estimated from scale. Direct shader reads trace mip 0, layer 0. Disk contents may differ. No proof of shader branches, '
                 'pixel coverage or sync with graphics.get.', expand=['ctl', 'perf.get', 'sources=true'], targets={})
     present = perf.get('display', {}).get('present', {})
@@ -184,7 +184,11 @@ def presentation(perf, paths, query):
         writers = {}
         for index, step in enumerate(blit['trace']):
             if 'program' in step:
-                writers.setdefault(step['program'], []).append(dict(step=index, op=step['op'], texture=step['texture']))
+                writer = dict(step=index, op=step['op'], texture=step['texture'])
+                for key in ('write_frame', 'command_index', 'mip', 'depth_test_input', 'blend_inputs'):
+                    if key in step:
+                        writer[key] = step[key]
+                writers.setdefault(step['program'], []).append(writer)
         matches, missing = [], 0
         for number, program in enumerate(blit['programs']):
             files = program['sources']

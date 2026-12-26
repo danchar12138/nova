@@ -57,6 +57,29 @@ struct BufferRes {
     std::string name;
 };
 
+// A texture owns the last recorded write of each mip, even when the game keeps it
+// unchanged for hours. Weak edges freeze the input version without keeping a chain
+// of old frames (or GPU resources) alive. Missing versions are never rebound.
+struct TextureWrite;
+struct TextureInput {
+    Id id;
+    uint32_t mip;
+    std::weak_ptr<const TextureWrite> version;
+    bool known;
+    enum class Role { Direct, Depth, Blend } role = Role::Direct;
+};
+struct TextureWrite {
+    uint64_t frame;
+    size_t command;
+    const char* operation;
+    Id pipeline = 0;
+    std::shared_ptr<const Gpu::Presentation::Program> program;
+    std::string entry;
+    std::vector<TextureInput> inputs;
+    std::array<uint32_t, 4> region{};
+    bool truncated = false;
+};
+
 struct TextureRes {
     nvrhi::TextureHandle texture;
     TextureDesc desc;
@@ -66,6 +89,7 @@ struct TextureRes {
     uint32_t srgb = kInvalidIndex;
     using NativeState = std::unordered_map<std::string, std::shared_ptr<void>>;
     std::unique_ptr<NativeState> nativeState;
+    std::vector<std::shared_ptr<const TextureWrite>> lastWrite;
 };
 
 struct AccelRes {
@@ -370,6 +394,9 @@ struct Gpu::Impl {
     uint64_t currentFrame = 0;
     std::atomic<uint64_t> commandErrors{0};
     Presentation presentation;
+    // Retain recently superseded versions for cross-frame dependencies, bounded even for TAA feedback.
+    std::array<std::shared_ptr<const TextureWrite>, Presentation::retainedWrites> recentWrites{};
+    size_t nextWrite = 0;
     uint64_t nextTicket = 1;
     std::vector<PendingReadback> pendingReadbacks;
     ReadbackCache readbackCache;
@@ -471,7 +498,9 @@ struct Gpu::Impl {
     /// Match the full generation-tagged id, not a potentially reused slot. Hot-reload keepalives have no id.
     template <class T>
     T* recorded(Id id) {
-        if (T* value = findAs<T>(id)) return value;
+        // A live buffer can never be a retired texture of the same generation.
+        if (Slot* slot = find(id))
+            return std::get_if<T>(&slot->value);
         if (!id) return nullptr;
         for (Retired& r : retired) {
             if (r.id != id) continue;
@@ -744,6 +773,11 @@ struct Gpu::Impl {
         provenance->entry = out.isGraphics ? out.graphics.pixelEntry : out.compute.entry;
         provenance->version = out.version;
         provenance->defines = defines;
+        if (out.isGraphics) {
+            provenance->depthTest = out.graphics.depthTest;
+            provenance->depthWrite = out.graphics.depthTest && out.graphics.depthWrite;
+            provenance->blend = out.graphics.blend == "alpha" || out.graphics.blend == "additive";
+        }
         if (!desc.packagedShaders) {
             for (const auto& dep : out.deps) {
                 auto path = source(dep);
@@ -1052,6 +1086,7 @@ void Gpu::shutdown() {
     d.completedReadbacks.clear();
     d.readbackCache = {};
     d.probes.clear();
+    d.recentWrites.fill(nullptr);
     for (auto& timers : d.passTimers) timers.clear();
     d.recording.clear();
     d.slots.clear();
@@ -1161,6 +1196,7 @@ Result<ResourceInfo> Gpu::createTexture(const TextureDesc& desc) {
 
     TextureRes res;
     res.texture = texture;
+    res.lastWrite.resize(desc.mipLevels);
     res.desc = desc;
     res.format = format;
     ResourceInfo info;
@@ -1787,137 +1823,78 @@ static void setParams(nvrhi::ICommandList* cmd, const void* data, size_t size) {
     cmd->setPushConstants(words, kMaxParamBytes);
 }
 
-// Retain the version taken under the same lock as the bound GPU handle. A hot
-// reload can replace the live slot before the blit or a later inspection.
-struct RecordedWriter {
-    const Command* command;
-    size_t program = SIZE_MAX;
-};
+static constexpr size_t kTraceSteps = Gpu::Presentation::maxTraceSteps;
 
-// Find the last declared writer before each consumer. No inference about pixel coverage,
-// shader branches, previous packets, indirect descriptor tables or native output roles.
-template <typename TextureLookup>
-static void traceBlit(Gpu::Presentation::Blit& blit, Id source, const std::vector<RecordedWriter>& writers,
-                      const std::unordered_map<const CmdNative*, NativeResult>& nativeResults, TextureLookup texture) {
+static TextureInput textureInput(const TextureRes& resource, Id id, uint32_t mip) {
+    const auto& version = resource.lastWrite[mip];
+    return {id, mip, version, bool(version)};
+}
+
+// Follow the versions visible when each command was recorded. Direct bindings
+// still cannot establish shader branches, coverage or indirect table reads.
+static void traceBlit(Gpu::Presentation::Blit& blit, Id source, const TextureRes& texture) {
     blit.source = source;
-    struct Pending {
-        Id id;
-        size_t before;
-        uint32_t mip;
-    };
-    constexpr size_t maxSteps = 12;
-    std::array<Pending, maxSteps> pending{};
+    blit.sourceName = texture.desc.name;
+    std::array<TextureInput, kTraceSteps> pending{};
     size_t roots = 1;
-    pending[0] = {source, writers.size(), 0};
-    bool estimated = false;
-    if (const auto* t = texture(source)) {
-        blit.sourceName = t->desc.name;
-        // blit.slang samples the full UV range with a trilinear sampler. Hardware
-        // derivatives and LOD precision are not observed. Report both candidate levels.
-        if (t->desc.mipLevels > 1) {
-            estimated = true;
-            const double scale =
-                std::max(double(blit.width) / blit.targetWidth, double(blit.height) / blit.targetHeight);
-            const double lod = std::clamp(std::log2(scale), 0.0, double(t->desc.mipLevels - 1));
-            pending[0].mip = static_cast<uint32_t>(lod);
-            if (lod > pending[0].mip)
-                pending[roots++] = {source, writers.size(), pending[0].mip + 1};
-        }
-    }
-    size_t count = roots, budget = 2048;
-    blit.producers.reserve(maxSteps);
+    // blit.slang samples the full UV range with a trilinear sampler. Hardware
+    // derivatives and LOD precision are not observed. Report both candidate levels.
+    const double scale = std::max(double(blit.width) / blit.targetWidth, double(blit.height) / blit.targetHeight);
+    const double lod = std::clamp(std::log2(scale), 0.0, double(texture.desc.mipLevels - 1));
+    const auto mip = static_cast<uint32_t>(lod);
+    pending[0] = textureInput(texture, source, mip);
+    if (lod > mip)
+        pending[roots++] = textureInput(texture, source, mip + 1);
+    size_t count = roots;
+    blit.producers.reserve(kTraceSteps);
     for (size_t current = 0; current < count; ++current) {
-        const auto [id, before, mip] = pending[current];
+        const auto& ref = pending[current];
         auto& step = blit.producers.emplace_back();
-        step.mip = mip;
-        step.estimatedBlitMip = estimated && current < roots;
-        step.texture = id;
-        step.operation = "unresolved";
-        for (size_t pos = before; pos > 0;) {
-            if (!budget) {
-                blit.truncated = true;
-                break;
+        step.mip = ref.mip;
+        step.estimatedBlitMip = texture.desc.mipLevels > 1 && current < roots;
+        step.texture = ref.id;
+        const auto write = ref.version.lock();
+        if (!write) {
+            step.operation = ref.known ? "expired" : "unresolved";
+            blit.truncated |= ref.known;
+            continue;
+        }
+        step.operation = write->operation;
+        step.writeFrame = write->frame;
+        step.commandIndex = write->command;
+        step.region = write->region;
+        step.entry = write->entry;
+        blit.truncated |= write->truncated;
+        if (write->program) {
+            auto& uses = blit.programs;
+            const auto found = std::find_if(uses.begin(), uses.end(), [&](const auto& use) {
+                return use.pipeline == write->pipeline && use.program == write->program;
+            });
+            step.program = static_cast<size_t>(found - uses.begin());
+            if (found == uses.end())
+                uses.push_back({write->pipeline, write->program, 0});
+        }
+        for (const auto& input : write->inputs) {
+            // A shared dependency is one node. The same texture written again is a different one.
+            size_t existing = 0;
+            for (; existing < count; ++existing) {
+                const auto& other = pending[existing];
+                if (other.id == input.id && other.mip == input.mip && !other.version.owner_before(input.version) &&
+                    !input.version.owner_before(other.version))
+                    break;
             }
-            --budget;
-            const auto& writer = writers[--pos];
-            const Command& command = *writer.command;
-            auto contains = [id](const std::vector<Id>& values) {
-                return std::find(values.begin(), values.end(), id) != values.end();
-            };
-            auto input = [&](Id other, uint32_t level = 0, bool shaderRead = true) {
-                const auto* resource = texture(other);
-                if (!resource)
-                    return;
-                // A direct SRV binding does not identify the mip or array layer sampled by the shader.
-                if (shaderRead && (resource->desc.mipLevels > 1 || resource->desc.arrayLayers > 1))
+            if (existing == count) {
+                if (count == kTraceSteps) {
                     blit.truncated = true;
-                if (count == maxSteps) {
-                    blit.truncated = true;
-                    return;
+                    continue;
                 }
-                step.inputs.push_back(count);
-                pending[count++] = {other, pos, level};
-            };
-            if (const auto* upload = std::get_if<CmdWriteTexture>(&command)) {
-                if (upload->texture != id || upload->mip != mip)
-                    continue;
-                step.operation = "upload";
-            } else if (const auto* clear = std::get_if<CmdClearTexture>(&command)) {
-                if (clear->texture != id)
-                    continue;
-                step.operation = "clear";
-            } else if (const auto* copy = std::get_if<CmdCopyTexture>(&command)) {
-                if (copy->dst != id || (copy->region && copy->dstMip != mip))
-                    continue;
-                step.operation = copy->region ? "region-copy" : "copy";
-                input(copy->src, copy->region ? copy->srcMip : mip, false);
-                if (copy->region) {
-                    step.region = {copy->dstX, copy->dstY, copy->width, copy->height};
-                    const auto& dst = texture(id)->desc;
-                    if (copy->dstX || copy->dstY || copy->width != std::max(1u, dst.width >> mip) ||
-                        copy->height != std::max(1u, dst.height >> mip))
-                        input(id, mip, false);  // untouched texels retain the previous destination
-                }
-            } else if (const auto* compute = std::get_if<CmdDispatch>(&command)) {
-                if (mip || !contains(compute->writes))
-                    continue;
-                step.operation = compute->indirectBuffer ? "dispatch-indirect" : "dispatch";
-                step.program = writer.program;
-                for (Id resource : compute->reads) input(resource);
-            } else if (const auto* draw = std::get_if<CmdDraw>(&command)) {
-                if (mip || (!contains(draw->colorTargets) && !contains(draw->writes) && draw->depthTarget != id))
-                    continue;
-                step.operation = draw->indirectBuffer ? "draw-indirect" : "draw";
-                step.program = writer.program;
-                for (Id resource : draw->reads) input(resource);
-            } else if (const auto* native = std::get_if<CmdNative>(&command)) {
-                if (!contains(native->textures))
-                    continue;
-                const auto& result = nativeResults.at(native);
-                step.operation = "native-access-unknown-role";
-                if (result.status == NativeResult::Status::Failed) {
-                    step.operation = "native-failed-unknown-write";
-                } else if (result.status == NativeResult::Status::ReturnedOk) {
-                    auto matches = [&](size_t slot) {
-                        return slot < native->textures.size() && native->textures[slot] == id;
-                    };
-                    if (std::any_of(result.outputs.begin(), result.outputs.end(), matches)) {
-                        step.operation = "native-output";
-                        for (const size_t slot : result.inputs) {
-                            if (slot < native->textures.size())
-                                input(native->textures[slot]);
-                            else
-                                blit.truncated = true;
-                        }
-                    } else if (std::any_of(result.inputs.begin(), result.inputs.end(), matches)) {
-                        continue;
-                    }
-                }
-                step.entry = native->name;
-            } else {
-                continue;
+                pending[count++] = input;
             }
-            break;
+            step.inputs.push_back(existing);
+            if (input.role == TextureInput::Role::Depth)
+                step.depthInput = existing;
+            if (input.role == TextureInput::Role::Blend)
+                step.blendInputs.push_back(existing);
         }
     }
 }
@@ -1928,17 +1905,78 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
     FrameActivity local{};
     auto& recorded = activity ? *activity : local;
     // Immutable packet entries, appended only after reaching command-list recording.
-    std::vector<RecordedWriter> writers;
     std::vector<Presentation::ProgramUse> programs;
     std::unordered_map<const Presentation::Program*, size_t> indices;
-    auto recordProgram = [&](const Command& command, Id id, std::shared_ptr<const Presentation::Program> program) {
+    // Called only after the command reached the GPU command list, under d.mutex.
+    auto version = [&](const Command& command, const char* operation) {
+        auto write = std::make_shared<TextureWrite>();
+        write->frame = frame.frame;
+        write->command = static_cast<size_t>(&command - frame.list.data());
+        write->operation = operation;
+        d.recentWrites[d.nextWrite++ % d.recentWrites.size()] = write;
+        return write;
+    };
+    auto input = [&](TextureWrite& write, Id id, uint32_t mip = 0, bool shader = true,
+                     TextureInput::Role role = TextureInput::Role::Direct) {
+        const auto* t = d.recorded<TextureRes>(id);
+        if (!t)
+            return;  // direct bindings also contain buffers
+        if (std::any_of(write.inputs.begin(), write.inputs.end(),
+                        [&](const auto& ref) { return ref.id == id && ref.mip == mip; }))
+            return;
+        if (mip >= t->lastWrite.size() || write.inputs.size() >= kTraceSteps) {
+            write.truncated = true;
+            return;
+        }
+        if (shader && (t->desc.mipLevels > 1 || t->desc.arrayLayers > 1))
+            write.truncated = true;
+        write.inputs.push_back(textureInput(*t, id, mip));
+        write.inputs.back().role = role;
+    };
+    auto recordProgram = [&](const Command& command, const auto& c, const char* op,
+                             std::shared_ptr<const Presentation::Program> program) {
         const auto [it, added] = indices.try_emplace(program.get(), programs.size());
         if (added)
-            programs.push_back({id, std::move(program)});
+            programs.push_back({c.pipeline, program});
         ++programs[it->second].commands;
-        writers.push_back({&command, it->second});
+        std::lock_guard lock(d.mutex);
+        std::shared_ptr<TextureWrite> write;
+        auto output = [&](Id id) {
+            auto* t = d.recorded<TextureRes>(id);
+            if (!t)
+                return;
+            if (!write) {
+                write = version(command, op);
+                write->pipeline = c.pipeline;
+                write->program = program;
+                write->inputs.reserve(
+                    std::min(kTraceSteps, c.reads.size() + size_t(program->depthTest) + size_t(program->blend)));
+                if constexpr (std::is_same_v<std::decay_t<decltype(c)>, CmdDraw>) {
+                    if (c.depthTarget && program->depthTest)
+                        input(*write, c.depthTarget, 0, false, TextureInput::Role::Depth);
+                    if (program->blend)
+                        for (Id color : c.colorTargets) input(*write, color, 0, false, TextureInput::Role::Blend);
+                }
+                for (Id read : c.reads) input(*write, read);
+            }
+            t->lastWrite[0] = write;
+        };
+        if constexpr (std::is_same_v<std::decay_t<decltype(c)>, CmdDraw>) {
+            // Attachment clears precede testing and blending, and apply to every mip.
+            auto clear = [&](Id id) {
+                auto& mips = d.recorded<TextureRes>(id)->lastWrite;
+                std::fill(mips.begin(), mips.end(), version(command, "clear"));
+            };
+            if (c.clearColor)
+                for (Id id : c.colorTargets) clear(id);
+            if (c.clearDepth && c.depthTarget)
+                clear(c.depthTarget);
+            for (Id id : c.colorTargets) output(id);
+            if (c.depthTarget && program->depthWrite)
+                output(c.depthTarget);
+        }
+        for (Id id : c.writes) output(id);
     };
-    std::unordered_map<const CmdNative*, NativeResult> nativeResults;
     recorded = {};
     if (frame.list.empty()) return;
     nvrhi::IDevice* dev = d.device;
@@ -2017,8 +2055,10 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                               needed, c.data.size());
                 } else {
                     cmd->writeTexture(t, c.layer, c.mip, c.data.data(), rowPitch, rowPitch * rows);
-                    if (!c.layer)
-                        writers.push_back({&command});
+                    if (!c.layer) {
+                        std::lock_guard lock(d.mutex);
+                        d.recorded<TextureRes>(c.texture)->lastWrite[c.mip] = version(command, "upload");
+                    }
                 }
             }
             else missing("writeTexture", c.texture);
@@ -2026,7 +2066,11 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
             if (nvrhi::ITexture* t = textureOf(c.texture)) {
                 const nvrhi::FormatInfo& info = nvrhi::getFormatInfo(t->getDesc().format);
                 ++recorded.textureClears;
-                writers.push_back({&command});
+                {
+                    std::lock_guard lock(d.mutex);
+                    auto& mips = d.recorded<TextureRes>(c.texture)->lastWrite;
+                    std::fill(mips.begin(), mips.end(), version(command, "clear"));
+                }
                 if (info.hasDepth) {
                     cmd->clearDepthStencilTexture(t, nvrhi::AllSubresources, true, c.depth, false, 0);
                 } else if (info.kind == nvrhi::FormatKind::Integer) {
@@ -2066,7 +2110,7 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                 cmd->dispatch(c.x, c.y, c.z);
             }
             ++recorded.dispatches;
-            recordProgram(command, c.pipeline, std::move(program));
+            recordProgram(command, c, c.indirectBuffer ? "dispatch-indirect" : "dispatch", std::move(program));
         } else if constexpr (std::is_same_v<T, CmdDraw>) {
             nvrhi::GraphicsPipelineHandle gp;
             nvrhi::MeshletPipelineHandle mp;
@@ -2149,7 +2193,7 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                 }
             }
             ++recorded.draws;
-            recordProgram(command, c.pipeline, std::move(program));
+            recordProgram(command, c, c.indirectBuffer ? "draw-indirect" : "draw", std::move(program));
         } else if constexpr (std::is_same_v<T, CmdBuildAccel>) {
             auto a = accelOf(c.as);
             if (!a) {
@@ -2199,7 +2243,15 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                 from.x = c.srcX; from.y = c.srcY; from.z = 0; from.width = c.width; from.height = c.height; from.depth = 1; from.mipLevel = c.srcMip; from.arraySlice = 0;
                 to.x = c.dstX; to.y = c.dstY; to.z = 0; to.width = c.width; to.height = c.height; to.depth = 1; to.mipLevel = c.dstMip; to.arraySlice = 0;
                 cmd->copyTexture(dst, to, src, from);
-                writers.push_back({&command});
+                std::lock_guard lock(d.mutex);
+                auto write = version(command, "region-copy");
+                write->region = {c.dstX, c.dstY, c.width, c.height};
+                input(*write, c.src, c.srcMip, false);
+                auto* target = d.recorded<TextureRes>(c.dst);
+                if (c.dstX || c.dstY || c.width != std::max(1u, target->desc.width >> c.dstMip) ||
+                    c.height != std::max(1u, target->desc.height >> c.dstMip))
+                    input(*write, c.dst, c.dstMip, false);
+                target->lastWrite[c.dstMip] = std::move(write);
             } else if (src && dst) {
                 // One slice resolves the entire depth of one mip of one array layer.
                 const auto& desc = src->getDesc();
@@ -2211,7 +2263,13 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                         cmd->copyTexture(dst, slice, src, slice);
                     }
                 }
-                writers.push_back({&command});
+                std::lock_guard lock(d.mutex);
+                auto& target = d.recorded<TextureRes>(c.dst)->lastWrite;
+                for (uint32_t mip = 0; mip < desc.mipLevels; ++mip) {
+                    auto write = version(command, "copy");
+                    input(*write, c.src, mip, false);
+                    target[mip] = std::move(write);
+                }
             } else
                 missing("copyTexture", src ? c.dst : c.src);
         } else if constexpr (std::is_same_v<T, CmdReadBuffer>) {
@@ -2376,8 +2434,37 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                 std::lock_guard lock(d.mutex);
                 for (auto& p : probes) d.probes.push_back(std::move(p));
             }
-            nativeResults.emplace(&c, std::move(call.result));
-            writers.push_back({&command});
+            std::lock_guard lock(d.mutex);
+            const auto& result = call.result;
+            const bool ok = result.status == NativeResult::Status::ReturnedOk;
+            std::shared_ptr<TextureWrite> output;
+            if (ok && !result.outputs.empty()) {
+                output = version(command, "native-output");
+                output->entry = c.name;
+                for (size_t slot : result.inputs) {
+                    if (slot < c.textures.size())
+                        input(*output, c.textures[slot]);
+                    else
+                        output->truncated = true;
+                }
+            }
+            for (Id id : c.textures) {
+                auto* t = d.recorded<TextureRes>(id);
+                if (!t)
+                    continue;
+                auto matches = [&](size_t slot) { return slot < c.textures.size() && c.textures[slot] == id; };
+                if (output && std::any_of(result.outputs.begin(), result.outputs.end(), matches)) {
+                    // Native callbacks name output textures, not individual mip levels.
+                    std::fill(t->lastWrite.begin(), t->lastWrite.end(), output);
+                    output->truncated |= t->lastWrite.size() > 1;
+                } else if (!ok || !std::any_of(result.inputs.begin(), result.inputs.end(), matches)) {
+                    auto unknown =
+                        version(command, result.status == NativeResult::Status::Failed ? "native-failed-unknown-write"
+                                                                                       : "native-access-unknown-role");
+                    unknown->entry = c.name;
+                    std::fill(t->lastWrite.begin(), t->lastWrite.end(), unknown);
+                }
+            }
         } else if constexpr (std::is_same_v<T, CmdPresent>) {
             nvrhi::ITexture* src = textureOf(c.texture);
             if (!src) {
@@ -2443,7 +2530,7 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
             blit.programs = programs;
             blit.producers.clear();
             blit.truncated = false;
-            traceBlit(blit, c.texture, writers, nativeResults, [&](Id id) { return d.recorded<TextureRes>(id); });
+            traceBlit(blit, c.texture, *d.recorded<TextureRes>(c.texture));
         }
       }, command);
     }

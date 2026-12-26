@@ -439,10 +439,12 @@ public:
     uint64_t commandErrorCount() const;
     /// Render-thread blits recorded by present(), not proof of image content or OS display.
     struct Presentation {
+        static constexpr size_t maxTraceSteps = 12, retainedWrites = 4096;
         struct Program {
             std::string shader, entry;
             uint32_t version = 0;
             std::vector<std::string> sources, defines;
+            bool depthTest = false, depthWrite = false, blend = false;
         };
         struct ProgramUse {
             Id pipeline;
@@ -454,8 +456,12 @@ public:
             std::string operation, entry;
             uint32_t mip = 0;
             bool estimatedBlitMip = false;
+            uint64_t writeFrame = 0;
+            size_t commandIndex = SIZE_MAX;
             std::array<uint32_t, 4> region{};  // x, y, width, height on the destination
             size_t program = SIZE_MAX;
+            size_t depthInput = SIZE_MAX;
+            std::vector<size_t> blendInputs;
             std::vector<size_t> inputs;  // indices in this trace, not resource ids (the same texture can be reused)
         };
         struct Blit {
@@ -463,7 +469,7 @@ public:
             uint32_t width = 0, height = 0, targetWidth = 0, targetHeight = 0;
             Id source = 0;
             std::string sourceName;
-            std::vector<ProgramUse> programs;  // draw/dispatch commands before this blit in this packet
+            std::vector<ProgramUse> programs;  // current counts plus retained writers with no new commands
             std::vector<TextureStep> producers;
             bool truncated = false;
         } sdr, hdr;

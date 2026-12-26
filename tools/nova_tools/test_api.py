@@ -97,7 +97,7 @@ class SourceEvidenceTests(unittest.TestCase):
         program = dict(pipeline='12', version=3, commands=2, entry='main', sources=['lib/shaders/b.slang', project])
         blit = dict(last_frame=7, source_id='32', trace_truncated=True,
                     programs=[program, dict(program, pipeline='13', sources=None)], trace=[])
-        hdr = dict(blit, last_frame=8, trace=[dict(program=0, texture='33', op='dispatch')])
+        hdr = dict(blit, last_frame=8, trace=[dict(program=0, texture='33', op='draw', write_frame=5, command_index=3, depth_test_input=1, blend_inputs=[2])])
         perf = dict(display=dict(present=dict(sdr=blit, hdr=hdr)))
         for query in (engine, 'symbol'):
             self.assertEqual(presentation(perf, {engine: 'literal'}, query)['status'], 'no-path-match')
@@ -112,7 +112,8 @@ class SourceEvidenceTests(unittest.TestCase):
             self.assertEqual(match['commands'], 2)
             self.assertEqual(match['files'][0]['role'], 'import')
             self.assertEqual(match['files'][0]['path'], project)
-            self.assertEqual(hdr['matches'][0]['writers'][0]['texture'], '33')
+            self.assertEqual(hdr['matches'][0]['writers'], [dict(step=0, texture='33', op='draw', write_frame=5,
+                                                               command_index=3, depth_test_input=1, blend_inputs=[2])])
         del blit['programs']
         self.assertEqual(presentation(perf, {}, 'a.slang')['status'], 'unavailable')
 
