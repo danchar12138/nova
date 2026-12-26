@@ -158,7 +158,7 @@ export class VolumetricFog extends PostEffect {
     coverSky = true;
     /** Weight of the new sample in the temporal filter (0.05 to 1; smaller is smoother and reacts slower). */
     temporalWeight = 0.1;
-    /** Froxel grid size (x, y over the screen, z over the depth, integers 1..2048); changing it recreates the volume. */
+    /** Froxel grid size (x, y over the screen, z over the depth, x/y 1..2048, z 2..2048); changing it recreates the volume. */
     resolution: [number, number, number] = [160, 90, 64];
     /**
      * Ray traced visibility of the sun in every froxel, over the whole fog distance (not only the cascaded shadow distance); requires DXR.
@@ -295,8 +295,8 @@ export class VolumetricFog extends PostEffect {
 
     private ensure(): boolean {
         const [x, y, z] = this.resolution;
-        if (this.resolution.length !== 3 || !this.resolution.every(n => Number.isInteger(n) && n >= 1 && n <= 2048)) {
-            throw new NovaError("NV-RENDER-0001", "fog.resolution requires three integer dimensions in 1..2048");
+        if (this.resolution.length !== 3 || z < 2 || !this.resolution.every(n => Number.isInteger(n) && n >= 1 && n <= 2048)) {
+            throw new NovaError("NV-RENDER-0001", "fog.resolution requires integer x/y in 1..2048 and z in 2..2048 for a 3D volume");
         }
         const key = `${x}x${y}x${z}`;
         if (key === this.sizeKey) return false;
@@ -344,7 +344,7 @@ export class VolumetricFog extends PostEffect {
             volumes, this.lightExtinction, this.lightSteps].join(",");
     }
 
-    apply(ctx: PostContext, input: GpuTexture): GpuTexture {
+    private checkInputs(ctx: PostContext): void {
         if (!this.inputs || (!ctx.perspective && !this.inputs.projection)) {
             throw new NovaError("NV-RENDER-0001", "fog requires bound scene inputs and orthographic projection data for a parallel view");
         }
@@ -355,10 +355,24 @@ export class VolumetricFog extends PostEffect {
         if (this.wantsRays && !this.inputs.tlas) {
             throw new NovaError("NV-RENDER-0001", "requested fog ray queries require a TLAS, even for an empty scene");
         }
+    }
+
+    apply(ctx: PostContext, input: GpuTexture): GpuTexture {
         if (this.reference) {
+            this.checkInputs(ctx);
             this.lastFrame = -10;
             return this.applyReference(ctx, input);
         }
+        this.buildVolume(ctx);
+        return this.composite(ctx, input);
+    }
+
+    /** Inject lighting and integrate once for the current view, without a full-screen composite.
+     * Call {@link VolumetricFog.bind} first. Read {@link VolumetricFog.hazeSource} in custom shading
+     * or reuse through {@link VolumetricFog.applyAdditionalSample}. Reference mode has no grid. */
+    buildVolume(ctx: PostContext): void {
+        if (this.reference) throw new NovaError("NV-RENDER-0001", "reference fog has no integrated volume");
+        this.checkInputs(ctx);
         this.referenceCount = 0;
         const grid = this.resolution;
         const recreated = this.ensure();
@@ -367,11 +381,10 @@ export class VolumetricFog extends PostEffect {
         const range = `${this.historyKey(ctx, near, far, volumes.key)},${this.localShadowRays},${this.localShadows},${this.rayTracedSun}`;
         // The history only helps when it is of the previous frame and of the same grid and range (focal changes with the field of view).
         const useHistory = !recreated && this.lastFrame === ctx.frame - 1 && range === this.lastRange;
-        const inputs = this.inputs;
+        const inputs = this.inputs!;
         this.packParams(ctx, volumes.count, grid, near, far, useHistory ? Math.min(1, Math.max(0.02, this.temporalWeight)) : 1, 0, 0);
 
         const integrate = this.pipeline("fog_integrate", ctx.perspective);
-        this.applyPipeline ??= createComputePipeline({ file: "nova/fog_apply.slang", entry: "main", name: "nova fog apply" });
         const cur = this.volumes[this.current]!, history = this.volumes[1 - this.current]!;
         const rt = inputs.tlas !== null;
         const inject = this.pipeline("fog_inject", ctx.perspective, rt, volumes.gridded, volumes.local);
@@ -384,7 +397,6 @@ export class VolumetricFog extends PostEffect {
         this.current = 1 - this.current;
         this.lastRange = range;
         this.lastFrame = ctx.frame;
-        return this.composite(ctx, input);
     }
 
     /** Composite another projection of this frame using its own depth and the already integrated volume.
@@ -394,9 +406,10 @@ export class VolumetricFog extends PostEffect {
     }
 
     private composite(ctx: PostContext, input: GpuTexture): GpuTexture {
-        if (this.lastFrame !== ctx.frame || !this.integrated || !this.applyPipeline || this.reference)
+        if (this.lastFrame !== ctx.frame || !this.integrated || this.reference)
             throw new NovaError("NV-RENDER-0001", "fog requires an integrated volume from this frame before additional samples");
         const output = ctx.acquire(input.width, input.height);
+        this.applyPipeline ??= createComputePipeline({ file: "nova/fog_apply.slang", entry: "main", name: "nova fog apply" });
         this.applyPipeline.dispatchThreads({
             frame: ctx.frameBuffer, fog: this.params, linearDepth: ctx.linearDepth(), input, output: output.uav, integrated: this.integrated,
             exposureState: ctx.exposure, samp: this.sampler, size: [input.width, input.height],

@@ -54,6 +54,8 @@ export type SkyInputs = {
     exposure: GpuBuffer;
     /** Subsequent projections of the same sky and camera altitude can reuse the preceding drawSky lookup. */
     reuseSkyView?: boolean;
+    /** Optional integrated volume from {@link VolumetricFog.hazeSource}. Samples the far slice on sky only. */
+    skyFog?: GpuTexture;
     /** Size of the target, pixels. */
     size: readonly [number, number];
 } & ({
@@ -143,6 +145,8 @@ export class Atmosphere {
     private envKey = "";
     private readonly envSun = new Vector3(0, -1, 0);
     private aerialEffect: AerialPerspective | null = null;
+    /** @internal Resolve the attached pass by identity, even when a project replaces it under the same name. */
+    get aerialPass(): AerialPerspective | null { return this.aerialEffect; }
     private aerialFrame = -1;
     private disposed = false;
 
@@ -340,7 +344,6 @@ export class Atmosphere {
             this.staticKey = key;
             rebuilt = true;
         }
-        if (this.aerialEffect) this.aerialEffect.enabled = this.enabled && this.aerialPerspective;
         if (!this.lightScene) return null;
         const bucket = Math.round(Math.max(observerHeight, 0) / 100);
         const envKey = `${key}|${this.sunIntensity}|${this.nightSky.join(",")}|${bucket}|${this.groundHeight}`;
@@ -362,7 +365,9 @@ export class Atmosphere {
     /** Draws the sky into `inputs.target` where nothing was drawn (after the resolve pass, before transparent objects). */
     drawSky(inputs: SkyInputs): void {
         if (!this.enabled || !this.transmittance) return;
-        const { coverage, depth } = inputs;
+        const { coverage, depth, skyFog } = inputs;
+        if (skyFog !== undefined && (!(skyFog instanceof GpuTexture) || skyFog.depth < 2 || skyFog.arrayLayers !== 1 || skyFog.disposed || skyFog.format !== "rgba16float" || !(skyFog.usage & TextureUsage.Sampled)))
+            throw new NovaError("NV-RENDER-0001", "skyFog needs a sampled rgba16float fog volume");
         if (!!coverage === !!depth) throw new NovaError("NV-RENDER-0001", "drawSky needs exactly one of reversed depth or coverage");
         if (coverage && (!coverage.table || coverage.table.stride !== 16 || coverage.table.size > 32*16 ||
             !coverage.inverseViewProjections || coverage.inverseViewProjections.stride !== 64 || coverage.inverseViewProjections.size < coverage.table.size*4))
@@ -372,7 +377,7 @@ export class Atmosphere {
         }, SKYVIEW_SIZE);
         this.skyReady = true;
         this.pipeline("nova/atmo_sky.slang", coverage ? "integrate" : "main").dispatchThreads({
-            ...(coverage ?? { depth }),
+            ...(coverage ?? { depth }), ...(skyFog ? { skyFog } : {}), fogSlices: skyFog?.depth ?? 0,
             atm: this.data, frame: inputs.frame, output: inputs.target.uav, lutT: this.transmittance, skyView: this.skyView,
             exposureState: inputs.exposure, samp: this.sampler, size: [inputs.size[0], inputs.size[1]],
         }, [inputs.size[0], inputs.size[1]]);
@@ -380,19 +385,25 @@ export class Atmosphere {
 
     /** Builds the aerial perspective volume for the camera of the frame and applies it to `input`, returning the new image. */
     applyAerialPerspective(ctx: PostContext, input: GpuTexture): GpuTexture {
-        if (!this.enabled || !this.transmittance || !ctx.perspective) return input;
+        this.buildAerialPerspective(ctx);
+        return this.compositeAerialPerspective(ctx, input);
+    }
+
+    /** Build without applying. Use {@link Atmosphere.hazeSource} for independent surface shading
+     * or {@link Atmosphere.compositeAerialPerspective} on additional projections of this view. */
+    buildAerialPerspective(ctx: PostContext): void {
+        if (!this.enabled || !this.aerialPerspective || !this.transmittance || !ctx.perspective) return;
         this.pipeline("nova/atmo_aerial.slang", "main").dispatchThreads({
             atm: this.data, frame: ctx.frameBuffer, scatterOut: this.aerialScatter!.uav, transOut: this.aerialTransmittance!.uav,
             lutT: this.transmittance, lutMs: this.multiScatter, samp: this.sampler, focal: [ctx.focal[0], ctx.focal[1]],
         }, [AERIAL_SIZE, AERIAL_SIZE]);
         this.aerialFrame = ctx.frame;
-        return this.compositeAerialPerspective(ctx, input);
     }
 
     /** Apply an already built aerial volume to another depth projection of the same view.
      * Call {@link Atmosphere.applyAerialPerspective} first for each new view. */
     compositeAerialPerspective(ctx: PostContext, input: GpuTexture): GpuTexture {
-        if (!this.enabled || !this.transmittance || !ctx.perspective) return input;
+        if (!this.enabled || !this.aerialPerspective || !this.transmittance || !ctx.perspective) return input;
         if (this.aerialFrame !== ctx.frame)
             throw new NovaError("NV-RENDER-0001", "call Atmosphere.applyAerialPerspective for this view before reusing the aerial volume");
         const output = ctx.acquire(input.width, input.height);
@@ -409,7 +420,7 @@ export class Atmosphere {
      * depth). Null while the effect is off or has not run yet.
      */
     hazeSource(): { scatter: GpuTexture; transmittance: GpuTexture; kmPerMeter: number; maxKm: number } | null {
-        if (!this.enabled || !this.aerialPerspective || !this.aerialEffect?.enabled || !this.aerialScatter || !this.aerialTransmittance) return null;
+        if (!this.enabled || !this.aerialPerspective || this.aerialFrame < 0 || this.aerialEffect?.enabled === false || !this.aerialScatter || !this.aerialTransmittance) return null;
         return { scatter: this.aerialScatter, transmittance: this.aerialTransmittance, kmPerMeter: 0.001 * this.aerialScale, maxKm: Math.max(this.aerialDistance, 0.01) };
     }
 

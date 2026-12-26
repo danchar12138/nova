@@ -1,6 +1,6 @@
 // Applies the aerial perspective volume to the opaque scene: color = color * transmittance + inscattered light (exposed like the scene).
 import nova.common;
-import nova.atmosphere;
+import nova.haze;
 
 struct Params
 {
@@ -34,16 +34,7 @@ void main(uint3 id : SV_DispatchThreadID)
         FrameData f = p.frame[0];
         float exposure = sceneExposure(f, p.exposureState);
         float2 uv = (float2(id.xy) + 0.5) / float2(p.size);
-        float tKm = d * length(viewRayForUv(uv, p.focal)) * p.kmPerMeter;
-        float w = sqrt(saturate(tKm / p.maxKm));
-        float w0 = 0.5 / float(kAerialSize);
-        float fade = saturate(w / w0);
-        Texture3D<float4> scatterTex = p.scatter;
-        Texture3D<float4> transTex = p.trans;
-        float3 coord = float3(uv, max(w, w0));
-        float3 inscatter = scatterTex.SampleLevel(p.samp, coord, 0).rgb * fade;
-        float3 t = lerp(float3(1, 1, 1), transTex.SampleLevel(p.samp, coord, 0).rgb, fade);
-        color.rgb = color.rgb * t + inscatter * exposure;
+        color.rgb = aerialRadiance(p.scatter, p.trans, p.samp, color.rgb, d, uv, exposure, float4(p.kmPerMeter, p.maxKm, p.focal));
     }
     p.output[id.xy] = color;
 }

@@ -1,7 +1,4 @@
-// Haze for blended surfaces. The aerial perspective and the volumetric fog are post effects driven by the depth buffer, and blended (transparent,
-// refractive) objects write no depth, so they would be hazed at the distance of whatever lies behind them. When a frame has blended objects and
-// fog or aerial perspective is on, the renderer runs the fog part of `renderer.effects` on the opaque scene first, publishes the volumes through
-// the table of this class (EnvData.haze) and lets the forward shader (nova/forward) apply them at the depth of each blended surface.
+// Share one volume table between coverage resolve and blended surfaces. Both need the depth of the actual surface.
 import { BufferUsage, ComputePipeline, GpuBuffer, GpuTexture, createBuffer, createComputePipeline } from "../gpu";
 import type { Atmosphere } from "./atmosphere";
 import type { VolumetricFog } from "./fog";
@@ -9,7 +6,7 @@ import type { VolumetricFog } from "./fog";
 const NONE = 0xffffffff;
 
 /**
- * The table of shader resources the forward pass reads to apply fog and aerial perspective (layout: nova/forward.slang `applyHaze`).
+ * The table of shader resources coverage resolve and forward draws read to apply fog and aerial perspective (layout: nova/haze.slang `hazeRadiance`).
  *
  * @example
  * const haze = new ForwardHaze();
@@ -36,6 +33,7 @@ export class ForwardHaze {
         void this.tableIndex;
         const w = this.words, f = this.floats;
         w.fill(NONE);
+        w[3] = fog?.coverSky ? 1 : 0;
         f[7] = 0;
         const touched: GpuTexture[] = [];
         const fogSource = fog?.hazeSource();

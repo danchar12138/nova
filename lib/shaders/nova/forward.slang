@@ -17,6 +17,7 @@ __exported import nova.envlight;
 __exported import nova.shadowdata;
 __exported import nova.lighting;
 import nova.lightshadow;
+__exported import nova.haze;
 
 /// Engine-provided parameters of every forward draw (the first field of the pass's root constants).
 struct ForwardParams
@@ -40,47 +41,11 @@ uint forwardInstance(ForwardParams fp)
     return fp.instanceIndex & ~kHazeFlag;
 }
 
-Texture3D<float4> texture3D(uint index) { return DescriptorHandle<Texture3D<float4>>(uint2(NonUniformResourceIndex(index), 0)); }
-
-/// Fog and aerial perspective at a blended surface (opaque ones get them from the post effects, which read the depth buffer; blended surfaces
-/// write no depth). The same volumes and formulas as nova/atmo_apply and nova/fog_apply, evaluated at the surface's own depth. `color` is the
-/// exposed radiance of the surface, the result too. The table is written by lib/nova/render/haze.ts.
+/// Sample the view volumes at a blended surface's own depth, before blending.
 float3 applyHaze(EnvData env, FrameData f, SamplerState samp, float3 color, float3 world, float2 pixel, float exposure)
 {
-    if (env.haze == kInvalid)
-        return color;
-    ByteAddressBuffer table = rawBuffer(env.haze);
-    float d = -mul(f.view, float4(world, 1.0)).z;   // distance along the view axis, like the linear depth the post effects read
-    float2 uv = pixel * f.screen.zw;
-    uint scatterIndex = table.Load(4);
-    uint transIndex = table.Load(8);
-    if (scatterIndex != kInvalid && transIndex != kInvalid)
-    {
-        float4 aerial = asfloat(table.Load4(32));   // km per meter, last slice km, focal x, focal y
-        float3 ray = float3((uv.x * 2.0 - 1.0) / aerial.z, (1.0 - uv.y * 2.0) / aerial.w, -1.0);
-        float tKm = d * length(ray) * aerial.x;
-        float w = sqrt(saturate(tKm / aerial.y));
-        float w0 = 0.5 / 32.0;   // kAerialSize
-        float fade = saturate(w / w0);
-        float3 coord = float3(uv, max(w, w0));
-        float3 inscatter = texture3D(scatterIndex).SampleLevel(samp, coord, 0).rgb * fade;
-        float3 t = lerp(float3(1, 1, 1), texture3D(transIndex).SampleLevel(samp, coord, 0).rgb, fade);
-        color = color * t + inscatter * exposure;
-    }
-    uint fogIndex = table.Load(0);
-    if (fogIndex != kInvalid)
-    {
-        float3 range = asfloat(table.Load3(16));   // near, far, slices
-        float w = saturate(log(max(d, range.x) / range.x) / log(range.y / range.x));
-        Texture3D<float4> volume = texture3D(fogIndex);
-        float4 fogSample;
-        if (w * range.z < 1.0)
-            fogSample = lerp(float4(0, 0, 0, 1), volume.SampleLevel(samp, float3(uv, 0.5 / range.z), 0), w * range.z);
-        else
-            fogSample = volume.SampleLevel(samp, float3(uv, w - 0.5 / range.z), 0);
-        color = color * fogSample.a + fogSample.rgb * exposure;
-    }
-    return color;
+    float d = -mul(f.view, float4(world, 1.0)).z;
+    return hazeRadiance(env.haze, samp, color, d, pixel * f.screen.zw, exposure);
 }
 
 struct VsOut

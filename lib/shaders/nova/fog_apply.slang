@@ -1,6 +1,7 @@
 // Volumetric fog, step 3: applies the integrated volume to the scene: color = color * transmittance + scattered light (exposed like the scene).
 import nova.common;
 import nova.fogdata;
+import nova.haze;
 
 struct Params
 {
@@ -34,20 +35,7 @@ void main(uint3 id : SV_DispatchThreadID)
         float exposure = sceneExposure(f, p.exposureState);
         float2 uv = (float2(id.xy) + 0.5) / float2(p.size);
         float w = sky ? 1.0 : saturate(fogDepthToSlice(fp, d));
-        float slices = fp.size.z;
-        float4 fogSample;
-        Texture3D<float4> volume = p.integrated;
-        if (w * slices < 1.0)
-        {
-            // Between the camera and the middle of the first slice: fade from "no fog".
-            fogSample = lerp(float4(0, 0, 0, 1), volume.SampleLevel(p.samp, float3(uv, 0.5 / slices), 0), w * slices);
-        }
-        else
-        {
-            // Texel k holds the value at the far side of slice k, whose depth coordinate is (k + 1) / slices.
-            fogSample = volume.SampleLevel(p.samp, float3(uv, w - 0.5 / slices), 0);
-        }
-        color.rgb = color.rgb * fogSample.a + fogSample.rgb * exposure;
+        color.rgb = fogRadiance(p.integrated, p.samp, color.rgb, uv, exposure, w, fp.size.z);
     }
     p.output[id.xy] = color;
 }

@@ -3,6 +3,7 @@
 import nova.common;
 #ifdef NOVA_COVERAGE
 import nova.coverage;
+import nova.haze;
 #endif
 import nova.pbr;
 import nova.envlight;
@@ -325,8 +326,9 @@ void hybridWriteEmpty(uint table, uint2 id)
     hybridUav(table, kHybridGuideNormal)[id] = float4(0, 0, 1, 1);
 }
 
-void resolveSample(uint3 id, FrameData f, uint2 vis, float2 pixelNdc, out float4 radiance, out float2 velocity)
+void resolveSample(uint3 id, FrameData f, uint2 vis, float2 pixelNdc, out float4 radiance, out float2 velocity, out float axialDepth)
 {
+    axialDepth = 0;
     velocity = 0;
     uint hy = hybridTableOf();
 #ifdef NOVA_TRACE_ACCUM
@@ -384,6 +386,7 @@ void resolveSample(uint3 id, FrameData f, uint2 vis, float2 pixelNdc, out float4
 
     SurfaceSample ss = evalSurface(vis, id.xy, f, pixelNdc, p.instances, p.materials, p.env[0].virtualGeometry, p.env[0].decals);
     float3 position = ss.position;
+    axialDepth = -mul(f.view, float4(position, 1.0)).z;
     float3 viewDir = ss.viewDir;
     float3 n = ss.s.normal;
     float3 geometricNormal = ss.s.geometricNormal;
@@ -824,6 +827,7 @@ void main(uint3 id : SV_DispatchThreadID)
     float2 center = (float2(id.xy) + 0.5) * ndcPerPixel + float2(-1, 1);
     float4 color;
     float2 motion;
+    float axialDepth;
 #ifdef NOVA_COVERAGE
     StructuredBuffer<CoverageSample> samples = p.coverage;
     uint remaining = coverageMask(samples);
@@ -847,7 +851,11 @@ void main(uint3 id : SV_DispatchThreadID)
             if (split) g = takeCoverageSample(samples, group);
             // Frame matrices belong to the last projection. The first iteration always includes it.
             float2 ndc = center + (f.jitter.xy - g.shiftPx) * ndcPerPixel;
-            resolveSample(id, f, g.surface, ndc, color, motion);
+            resolveSample(id, f, g.surface, ndc, color, motion, axialDepth);
+            // Fog each visible surface before averaging. The sky pass handles atmospheric sky separately.
+            if ((p.flags & 0x40000000u) != 0 && (g.surface.x != 0 || (p.flags & 16384u) == 0))
+                color.rgb = hazeRadiance(p.env[0].haze, p.linearClamp, color.rgb, axialDepth,
+                                         (float2(id.xy) + 0.5) * f.screen.zw, sceneExposure(f, p.exposureState));
             if (first) p.motion[id.xy] = motion;
             first = false;
             if (!all(isfinite(color))) color = 0;
@@ -879,7 +887,7 @@ void main(uint3 id : SV_DispatchThreadID)
         hdr[id.xy] = sum / float(samples[0].count);
     }
 #else
-    resolveSample(id, f, p.visibility.Load(int3(id.xy, 0)), center, color, motion);
+    resolveSample(id, f, p.visibility.Load(int3(id.xy, 0)), center, color, motion, axialDepth);
     p.output[id.xy] = color;
 #ifndef NOVA_LOOK_DATA
     p.motion[id.xy] = motion;

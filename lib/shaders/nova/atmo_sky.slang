@@ -3,6 +3,7 @@
 import nova.common;
 import nova.atmosphere;
 import nova.coverage;
+import nova.haze;
 
 struct Params
 {
@@ -15,6 +16,8 @@ struct Params
     DescriptorHandle<StructuredBuffer<float4>> exposureState;
     DescriptorHandle<SamplerState> samp;
     uint2 size;
+    DescriptorHandle<Texture3D<float4>> skyFog;
+    uint fogSlices;
     DescriptorHandle<StructuredBuffer<CoverageSample>> table;
     DescriptorHandle<StructuredBuffer<float4x4>> inverseViewProjections;
 };
@@ -52,7 +55,10 @@ float4 skyRadiance(uint2 pixel, float4x4 invViewProj)
     }
     // The disc is limited after exposure so the half float image (and the temporal filter) never sees an infinite value.
     float3 discExposed = min(disc * exposure, float3(a.sunE.w, a.sunE.w, a.sunE.w));
-    return float4((sky + extra) * exposure + discExposed, 1.0);
+    float3 color = (sky + extra) * exposure + discExposed;
+    if (p.fogSlices != 0)
+        color = fogRadiance(p.skyFog, p.samp, color, (float2(pixel) + 0.5) * f.screen.zw, exposure, 1.0, float(p.fogSlices));
+    return float4(color, 1.0);
 }
 
 [shader("compute")]

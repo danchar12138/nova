@@ -227,13 +227,55 @@ it("exact graphics > spatial haze reuses volumes across independently occluded p
         expect(fast.graphicsSnapshot()!.spatialScratchBytes).toBe(32*32*3*20);
         fast.effects.remove("prefix");
         glass.visible = false; fast.render(scene,camera);
-        expect(fast.graphicsSnapshot()!.hazePasses).toBe(0);
+        expect(fast.graphicsSnapshot()!.hazePasses).toBe(4);
+        expect(fast.graphicsSnapshot()!.hazeInResolve).toBe(true);
+        expect(fast.graphicsSnapshot()!.spatialScratchBytes).toBe(32*32*3*4);
         glass.visible = true; fast.effects.add(new class extends PostEffect {
             readonly name = "once";
             apply(_: PostContext, input: GpuTexture) { return input; }
         },"fog");
         expect(() => fast.render(scene,camera)).toThrow("applyAdditionalSample");
     } finally { for (const r of all) r.dispose(); }
+});
+
+it("exact graphics > spatial haze keeps thin edges stable when a distant transparent draw enters and leaves", async () => {
+    const scene = new Scene(), cam = new PerspectiveCamera(90,1,.01,2000);
+    const back = new Mesh(new PlaneGeometry(1400,1400),new MeshBasicMaterial({color:new Color(1,.25,.05)}));
+    const line = new Mesh(new PlaneGeometry(.128,8),new MeshBasicMaterial({color:new Color(.05,1,.1)}));
+    const glass = new Mesh(new PlaneGeometry(.3,.3),new MeshBasicMaterial({color:0x0000ff,transparent:true,opacity:.8}));
+    back.position.z = -512; line.position.set(.0775,0,-4); glass.position.set(2.4,2.4,-3); scene.add(back,line,glass);
+    const r = view(), sky = new Atmosphere(); sky.lightScene = false; sky.aerialScale = 30;
+    r.ssr.enabled = false; r.atmosphere = sky;
+    const fog = r.fog; fog.rayTracedSun = false; fog.resolution = [16,16,48];
+    fog.density = .07; fog.albedo = [0,0,0]; fog.heightFalloff = 0;
+    try {
+        for (const mode of ["fog","air","both","sky","clearSky"]) {
+            sky.enabled = mode !== "fog"; fog.enabled = mode !== "air"; fog.coverSky = mode !== "clearSky";
+            back.visible = mode !== "sky" && mode !== "clearSky";
+            let reference: number[] | undefined;
+            for (const shared of [false,true]) for (let i = 0; i < 4; i++) {
+                const shifts = [...SpatialResolve.rotated4()]; if (i > 1) shifts.reverse();
+                r.antialiasing = shared ? {coverage:shifts} : shifts; glass.visible = i%2 === 1;
+                r.render(scene,cam);
+                const rgb = await linearSceneRgb(r), snap = r.graphicsSnapshot()!;
+                expect(snap.hazeInResolve).toBe(shared); expect(snap.hazePasses).toBe(4);
+                if (shared && !glass.visible) expect(snap.spatialScratchBytes).toBe(32*32*12);
+                reference ??= rgb;
+                let error = 0;
+                for (let y=6;y<26;y++) for (let k=(32*y+14)*3;k<(32*y+18)*3;k++)
+                    error = Math.max(error,Math.abs(rgb[k]!-reference[k]!)/Math.max(1,reference[k]!));
+                if (error > .002) throw Error(`${mode} shared=${shared} step=${i} error=${error}`);
+            }
+        }
+        fog.enabled = false;
+        const aerial = r.effects.get("aerial-perspective")!;
+        aerial.enabled = false; r.render(scene,cam);
+        expect(r.graphicsSnapshot()!.hazePasses).toBe(0);
+        aerial.enabled = true; r.render(scene,cam);
+        expect(r.graphicsSnapshot()!.hazePasses).toBe(4);
+        fog.enabled = true; fog.resolution = [8,8,1];
+        expect(() => r.render(scene,cam)).toThrow("3D volume");
+    } finally { r.dispose(); }
 });
 
 it("exact graphics > atmospheric coverage switches between direct sky and layered forward with moving HDR edges", async () => {
