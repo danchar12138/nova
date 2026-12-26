@@ -11,13 +11,13 @@
 ## 从空白项目开始
 
 - 开发仓库用 `nova new --workspace 目录` 从干净提交或发行快照创建工作区，或用 `nova new 目录` 只建空项目。项目内也可调用 `..\runtime\nova.cmd`。单项目用对应引擎的启动器。工作区没有权限隔离。
-- `workspace.json` 记录创建来源，`nova doctor --json` 核对当前程序。改动原生输入后按 `rebuild_args` 重新链接，原生重建需将对应 NativeTools 附件解压到 `runtime/`。Git 只跟踪明文和来源。`nova new --export 目标.zip` 导出整个离线工作区，单独克隆后从匹配 SDK 执行 `nova new --restore 工作区路径`。`lib/prelude.js`、TS 和 Slang 可直接编辑并重新运行。`run` 结果的 `script.loaded` 记录实际执行的启动脚本和应用脚本指纹。`api search 符号 --source` 可查依赖实现。`NOVA_HINTS=off` 可静默任务提示，`api discover` 随时可查。
+- `workspace.json` 记录创建来源，`nova doctor --json` 核对当前程序。SDK 提供预编译程序。要改 C++，克隆对应提交的引擎仓库执行 `nova build`，或将其 `third_party/vendor/` 补入 `runtime/third_party/vendor/` 后按 `rebuild_args` 重建。游戏 Git 跟踪项目、引擎源码与来源。`nova new --export 目标.zip` 导出整个离线工作区，单独克隆后从匹配 SDK 执行 `nova new --restore 工作区路径`。`lib/prelude.js`、TS 和 Slang 可直接编辑并重新运行。`run` 结果的 `script.loaded` 记录实际执行的启动脚本和应用脚本指纹。`NOVA_HINTS=off` 可静默任务提示，`api discover` 随时可查。
 - 先核对用户原话、`nova.json`、`tsconfig.json` 和实际入口。当前目录有 `nova.json` 时，`check`、`run`、`record` 等可省略项目路径。先实现一个需求可见的结果，检查真实输出，再决定下一步。
 - `nova --help --json` 列出当前环境可用工具。`nova 命令 -h` 查参数，加 `--json` 获取结构化帮助。可将 `help_args`、`next` 中的各项或 `lookup_args` 参数数组直接交给启动器。`nova run input -h` 给出回放结构与可运行输入。支持后台运行的命令可加 `--async`。`nova job list` 找回近期任务，复用 `status_args` 或 `wait_args` 取进度与结果。
 
 ## 就地发现和接管
 
-- `nova api` 列出模块，`nova api nova.json` 展开窗口和渲染配置。`nova api search 纹理` 跨声明、配置和工具查找，`nova api --members Renderer` 展开成员，`nova api Renderer.render` 查签名与源码位置，`nova api batch Character.move CharacterInput` 一次查多个符号。`nova api NV-IO-0001` 查错误。`nova ctl` 可离线查看运行时控制方法。
+- `nova api` 列出模块，`nova api nova.json` 展开窗口和渲染配置。`nova search 纹理` 同查能力、源码、Shader、依赖和当前项目，`--source` 展开代码证据，`--live` 核对运行中的图形状态，`nova api --members Renderer` 展开成员，`nova api Renderer.render` 查签名与源码位置，`nova api batch Character.move CharacterInput` 一次查多个符号。`nova api NV-IO-0001` 查错误。`nova ctl` 可离线查看运行时控制方法。
 - 从 `nova` 导入引擎能力。其他库由项目提供，不替换成引擎子集。可直接编写 Slang、GPU pass、材质和完整管线。检查其实际执行路径。项目对自动调度和资源层的显式接管优先。
 - `script.entry` 是本次选择的入口，`entry_source` 区分默认、配置、覆盖或归档。覆盖时 `configured_entry` 保留原入口。录制沿用同一入口选择。结合 `loads` 与 `faulted` 判断加载与故障，不能仅凭路径断言运行成功。
 - `display.requested` 对照 `display.window` 的实际客户区和 `display.output.last.target_px` 的帧尺寸。无窗口时没有 `window`。用 `onDisplayResize` 同步自绘目标与相机。

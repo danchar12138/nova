@@ -141,7 +141,7 @@ assert 'balanced' in json.loads(out.getvalue())['rule']['choices']
 print(json.dumps(list(root['commands'])))
 """
             names = json.loads(subprocess.check_output([sys.executable, '-IS', '-c', script], cwd=root))
-            self.assertEqual(set(names), {'doctor', 'build', *cli.TOOLS})
+            self.assertEqual(set(names), {'doctor', 'build', 'search', *cli.TOOLS})
             self.assertFalse((root / '.nova').exists())
 
     def test_job_list_recovers_local_requests_without_observing_or_launching(self):
@@ -327,7 +327,7 @@ print(json.dumps(list(root['commands'])))
         self.assertFalse(any(m['kind'] == 'command' for m in cmd_api.lookup('search record', module='scene')['matches']))
         partial = self.invoke('api', 'search', '如何让游戏全屏并录制视频')
         self.assertTrue(partial['partial'])
-        self.assertEqual({m['name']: m['matched'] for m in partial['matches']},
+        self.assertEqual({m['name']: m['matched'] for m in partial['matches'] if m['kind'] == 'api'},
                          {'record': ['录制视频'], 'nova.json.window.mode': ['全屏']})
         page = self.invoke('api', 'search', 'nova.json', '--limit', '2')
         self.assertEqual(self.invoke(*page['next']['page'])['offset'], 2)

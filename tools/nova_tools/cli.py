@@ -88,6 +88,7 @@ def build_parser():
     p = register("doctor", help="environment and hardware self-check (环境和硬件自检)")
     p.add_argument("--json", action="store_true", help="print the full report as JSON")
 
+    register("search", help="Find capabilities and code across engine, dependencies and project. Add --source for details.")
     for name, purpose in TOOLS.items():
         p = register(name, help=purpose)
         p.add_argument("rest", nargs=argparse.REMAINDER)

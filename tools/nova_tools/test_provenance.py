@@ -255,6 +255,13 @@ class BuildProvenance(unittest.TestCase):
         record = p._read(base / 'dev', 'dev')
         manifest = {'commit':'a' * 40, 'builds': {'dev': {'origin_sha256':record['origin_sha256']}}}
         self.put('SDK.json', json.dumps(manifest).encode())
+        (self.root / p.SDK).rename(self.root / 'build-only-inputs')
         self.assertEqual(self.inspect()['executable'], 'base/dev/bin/nova.exe')
+        self.put('engine/app/app.cpp', b'changed')
+        self.assertIn('engine/app/app.cpp', self.inspect(False)['changed_inputs'])
+        self.put('engine/app/app.cpp')
+        self.put('base/dev/bin/v8.dll', b'changed')
+        self.assertIn('v8.dll', str(self.inspect(False)['errors']))
+        self.put('base/dev/bin/v8.dll', b'v8.dll')
         self.put('SDK.json', json.dumps({'builds':{'dev':{'origin_sha256':'bad'}}}).encode())
         self.assertFalse(p.inspect_build(self.root, 'dev')['ok'])

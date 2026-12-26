@@ -83,14 +83,20 @@ function matrix(file, key, texts, model) {
     return data;
 }
 
-function create(root, rows, override = process.env.NOVA_API_MODEL) {
+function loadModel(root, override) {
     if (override === 'off') return {status:'disabled'};
     const component = JSON.parse(fs.readFileSync(path.join(root, 'third_party/components.json'), 'utf8'))
         .find(row => row.file === 'third_party/potion/zh-en.nvec');
     const file = override || path.join(root, component.file);
     const bytes = fs.readFileSync(file), pin = digest(bytes);
     if (!override && pin !== component.pin) throw Error('model checksum mismatch');
-    const model = encoder(bytes), dim = model.dim;
+    return {model:encoder(bytes), pin, name:override ? path.basename(file) : component.name};
+}
+
+function create(root, rows, override = process.env.NOVA_API_MODEL) {
+    const {model, pin, name} = loadModel(root, override);
+    if (!model) return {status:'disabled'};
+    const dim = model.dim;
     const entries = [], texts = [], unique = new Set();
     for (const row of rows) {
         const summary = (row.doc || row.summary || '').split(/\r?\n|(?<=[.!?])\s/)[0].slice(0, 180);
@@ -133,6 +139,26 @@ function create(root, rows, override = process.env.NOVA_API_MODEL) {
         for (let k=0;k<dim;k++) sum += x[k]*y[k];
         return sum;
     }
-    return {similarity, status:'ready', model:override ? path.basename(file) : component.name, pin, dim, nearest};
+    return {similarity, status:'ready', model:name, pin, dim, nearest};
 }
 module.exports = {create};
+
+// Source blocks are independent of public symbols. The caller supplies verified local
+// text, never executable code. Keep project vectors separate from shared engine data.
+if (require.main === module) {
+    const {root, query, sets} = JSON.parse(fs.readFileSync(0, 'utf8'));
+    const {model, pin} = loadModel(root, process.env.NOVA_API_MODEL);
+    const q = model.encode(query.slice(0, 1024)), hits = [];
+    const code = digest(fs.readFileSync(__filename));
+    for (const [scope, {cache, texts}] of Object.entries(sets)) {
+        const key = digest(JSON.stringify([code, pin, texts]));
+        const data = matrix(cache, key, texts, model);
+        for (let i = 0; i < texts.length; i++) {
+            let score = 0;
+            for (let k = 0; k < q.length; k++) score += data[i * q.length + k] * q[k];
+            if (score >= 0.46) hits.push({scope, i, score:Number(score.toFixed(3))});
+        }
+    }
+    hits.sort((a,b) => b.score - a.score);
+    process.stdout.write(JSON.stringify(hits.slice(0, 32)));
+}

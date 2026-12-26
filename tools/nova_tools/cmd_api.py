@@ -184,7 +184,7 @@ def discover_task(path, *, preview=False):
 MODES = {'map': 'Show goals and local entry points. Runtime prerequisites are not execution evidence.',
          'discover': 'Pair implementation and verification candidates for a local UTF-8 task file. No task commands are executed.',
          'batch': f'Resolve up to {BATCH_LIMIT} symbols in one compiler pass.',
-         'search': 'Search declarations, commands, errors, runtime options and settings. Use command.option for a specific binding. Expand local source and live evidence with --source or --live. Local semantic.suggestions are approximate. NOVA_API_MODEL accepts a replacement NVEC1Q8 file or off.'}
+         'search': 'Rank public capabilities, engine, shaders, dependencies and project sources. --source expands grouped evidence. --live adds graphics observations. Local semantic.suggestions are approximate. NOVA_API_MODEL accepts a replacement NVEC1Q8 file or off.'}
 
 
 def command_parser(mode=''):
@@ -236,8 +236,9 @@ def main(args):
         words = opts.pop('words')
         project = opts.pop('project', None)
         live = opts.pop('live', False)
-        source = opts.pop('source', False) or live or project is not None
-        if source and (opts.get('module') or not ' '.join(words).strip()):
+        expand = opts.pop('source', False) or live
+        source = mode == 'search' and not opts.get('module')
+        if (source and not ' '.join(words).strip()) or (not source and (expand or project is not None)):
             raise ValueError('source evidence requires a nonempty query without --module')
         if source and opts.get('limit') is None:
             opts['limit'] = 5
@@ -261,16 +262,20 @@ def main(args):
         if source:
             from .api_sources import evidence, source_project
             directory = source_project(project, live)
-            if directory:
+            if directory and expand:
                 options['project'] = str(directory)
         result = lookup(query, **options)
         if source:
             result['evidence'] = evidence(query[7:], result, directory, live)
             if page := result['next'].get('page'):
-                page.append('--live' if live else '--source')
+                if expand:
+                    page.append('--live' if live else '--source')
                 if project:
                     page.extend(['--project', project])
-            result['next'].pop('source', None)
+            if expand:
+                result['next'].pop('source', None)
+            elif project and 'source' in result['next']:
+                result['next']['source'].extend(['--project', project])
             if not live and 'project' in result['evidence']['indexes']:
                 result['next']['live'] = ['api', 'search', query[7:], '--live', '--project', result['evidence']['indexes']['project']['root']]
         if result['mode'] == 'catalog':
@@ -284,6 +289,22 @@ def main(args):
         if source and not result['total'] and (result['evidence']['groups'] or
                 result['evidence'].get('live', {}).get('presentation', {}).get('status') == 'matched'):
             result['status'] = 'source-matches'
+        if source and not expand:
+            report = result.pop('evidence')
+            status = report['semantic']
+            if result.get('status') != 'source-matches' and not result['total'] and status['suggestions']:
+                result['status'] = 'suggestions'
+            result['coverage'] = {k: {field:v[field] for field in ('files','skipped','fallback') if field in v}
+                                  for k,v in report['indexes'].items()}
+            result['coverage']['semantic'] = {k:v for k,v in status.items() if k != 'suggestions'}
+            result['public_total'] = result.pop('total')
+            result['total'] = len(result['ranked'])
+            result.pop('match_type', None)
+            if not result['ranked']:
+                result['status'] = 'no-match'
+            result['matches'] = result.pop('ranked')
+            for field in ('tokens','typescript_version','modules','semantic'):
+                result.pop(field, None)
         status = result.pop('status', 'no-match' if result.get('total') == 0 else 'partial' if result.get('partial') else 'ok')
         return summary('api', status, 0, **result)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:

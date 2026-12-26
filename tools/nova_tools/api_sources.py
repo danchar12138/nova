@@ -1,6 +1,8 @@
 """On-demand source evidence. Project and runtime have independent, disposable indexes."""
 from contextlib import closing
 import hashlib
+import json
+import subprocess
 import os
 import stat
 from pathlib import Path
@@ -12,7 +14,7 @@ from .ctl_client import CtlClient, CtlError
 
 
 SKIP = {'node_modules', 'third_party', 'build', 'saves', '__pycache__', 'dist'}
-SOURCE = {'.ts', '.tsx', '.js', '.cjs', '.mjs', '.py', '.slang', '.hlsl', '.cpp', '.c', '.cc', '.hlsli', '.h', '.hpp', '.def', '.inl'}
+SOURCE = {'.ts', '.tsx', '.js', '.cjs', '.mjs', '.py', '.slang', '.hlsl', '.cpp', '.c', '.cc', '.hlsli', '.h', '.hpp', '.def', '.inl', '.cxx', '.hh', '.hxx', '.ipp', '.inc', '.tpp', '.cmake', '.ixx', '.glsl', '.wgsl'}
 
 
 def linked(path):
@@ -59,15 +61,30 @@ def files(root, project, skipped):
                     on_error(exc)
 
 
+def blocks(path, text):
+    # Include identifiers and comments from each region, de-duplicating repeated boilerplate.
+    lines = text.splitlines()
+    stem = Path(path).stem
+    for start in range(0, len(lines), 32):
+        region = lines[start:start+32]
+        tokens = re.findall(r'[a-zA-Z]{3,}|[\u3400-\u9fff]+', '\n'.join(region))
+        if not tokens:
+            continue
+        yield start + 1, stem + ' ' + ' '.join(dict.fromkeys(tokens))
+
+
 def sync(db, root, project, stats):
     db.execute('CREATE TABLE IF NOT EXISTS inputs(path TEXT PRIMARY KEY, digest BLOB)')
     db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS code USING fts5(body, tokenize='trigram', detail=none)")
+    db.execute('CREATE TABLE IF NOT EXISTS blocks(file INTEGER, line INTEGER, text TEXT)')
+    db.execute('CREATE INDEX IF NOT EXISTS by_file ON blocks(file)')
     old = {path: (i, digest) for i, path, digest in db.execute('SELECT rowid,path,digest FROM inputs')}
     skipped = []
     for path, digest, data in files(root, project, skipped):
         i, previous = old.pop(path, (None, None))
         if previous != digest:
             if i is not None:
+                db.execute('DELETE FROM blocks WHERE file=?', (i,))
                 db.execute('DELETE FROM code WHERE rowid=?', (i,))
                 db.execute('DELETE FROM inputs WHERE rowid=?', (i,))
             try:
@@ -77,9 +94,11 @@ def sync(db, root, project, stats):
                 continue
             row = db.execute('INSERT INTO inputs VALUES (?,?)', (path, digest)).lastrowid
             db.execute('INSERT INTO code(rowid,body) VALUES (?,?)', (row, text))
+            db.executemany('INSERT INTO blocks VALUES (?,?,?)', ((row, line, body) for line, body in blocks(path, text)))
             stats['updated'] += 1
         stats['files'] += 1
     for i, _ in old.values():
+        db.execute('DELETE FROM blocks WHERE file=?', (i,))
         db.execute('DELETE FROM code WHERE rowid=?', (i,))
         db.execute('DELETE FROM inputs WHERE rowid=?', (i,))
     stats.update(removed=len(old), skipped=len(skipped))
@@ -87,13 +106,15 @@ def sync(db, root, project, stats):
         stats['examples'] = skipped[:3]
 
 
-def sources(root, project, words):
-    cache = root / ('.nova/cache' if project else 'build/cache') / 'source-grams-v1.db'
+def sources(root, project, words, regions=None):
+    cache = root / ('.nova/cache' if project else 'build/cache') / 'source-grams-v2.db'
     stats = dict(root=str(root), files=0, updated=0)
     try:
         cache.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(cache, timeout=1)) as db, db:
             sync(db, root, project, stats)
+            if regions is not None:
+                regions.extend(db.execute('SELECT path,line,text FROM inputs JOIN blocks ON inputs.rowid=blocks.file ORDER BY file,line'))
             # A single trigram per term gives a superset even inside identifiers and CJK compounds.
             # Verify each candidate against the complete original string below.
             where, params = '', ()
@@ -109,6 +130,8 @@ def sources(root, project, words):
                 rows.append((path, data.decode('utf-8-sig')))
             except UnicodeError:
                 skipped.append(path)
+        if regions is not None:
+            regions[:] = [(path, line, body) for path, text in rows for line, body in blocks(path, text)]
         stats.update(files=len(rows), updated=0, skipped=len(skipped), fallback='scan', reason=str(exc))
     return stats, rows
 
@@ -124,10 +147,16 @@ def terms(query, result):
             words.setdefault(name.lower(), 'related type ' + name)
     for row in rows:
         name = row['name']
-        for part in (name, name.split('.')[-1]):
+        owner = name.partition('.')[0]
+        for part in (name, name.split('.')[-1], owner if owner[:1].isupper() else ''):
             if len(part) >= 3 and part not in ('constructor', 'get', 'set'):
                 words.setdefault(part.lower(), ('declaration ' if result['matches'] else 'semantic ') + name)
     return words
+
+
+def category(path, project):
+    return ('project' if project else 'test' if path.startswith('tests/') or '/test_' in path
+            else 'dependency' if path.startswith('third_party/') else 'shader' if path.endswith(('.slang', '.hlsl', '.hlsli', '.wgsl', '.glsl')) else 'engine')
 
 
 def snippets(rows, words, project, groups):
@@ -136,8 +165,7 @@ def snippets(rows, words, project, groups):
         lower = text.lower()
         if not any(w in lower for w in words):
             continue
-        kind = ('project' if project else 'test' if path.startswith('tests/') or '/test_' in path
-                else 'dependency' if path.startswith('third_party/') else 'shader' if path.endswith(('.slang', '.hlsl')) else 'engine')
+        kind = category(path, project)
         for number, line in enumerate(text.splitlines(), 1):
             hit = pattern.search(line)
             if not hit:
@@ -147,6 +175,12 @@ def snippets(rows, words, project, groups):
                 continue
             left, right = line[:hit.start()], line[hit.end():]
             boundary = not re.search(r'[a-zA-Z0-9]', left[-1:]) and not re.match(r'[a-zA-Z0-9]', right)
+            if words[word] != 'literal':
+                owner = words[word].split()[-1].partition('.')[0].lower()
+                if word != owner and '.' not in word and owner not in lower and kind not in ('project','shader'):
+                    continue
+                if not boundary and kind != 'shader' and word not in Path(path).stem.lower():
+                    continue
             score = (100 if words[word] == 'literal' else 0) + 10 * boundary
             score += 6 * (left.endswith('.') or right.startswith(('(', '.', ':'))) + 3 * (word in path.lower())
             if path.endswith(('.slang', '.hlsl')):
@@ -158,11 +192,16 @@ def snippets(rows, words, project, groups):
                     score += 32
                 if Path(path).stem.lower().startswith(word):
                     score += 18
-            if kind == 'engine' and re.search(r'\b(class|function|get|set|interface)\s+$', left):
+            if boundary and re.match(r'\s*\(', right) and re.search(r'(?:[\w:<>*&]+\s+|::)$', left) and not re.search(r'\b(return|if|else|switch)\s+$', left):
+                score += 24 if '{' in right else 12
+            if kind in ('engine', 'project', 'dependency') and re.search(r'\b(class|function|get|set|interface|def|struct|const|let|enum)\s+$', left):
                 score += 20
+            if kind == 'shader' and word in Path(path).stem.lower():
+                score += 16
             if kind == 'test' and not boundary:
                 score -= 15
-            score -= 8 * line.lstrip().startswith(('*', '//', '# '))
+            score -= 20 * ('/generated/' in path)
+            score -= 12 * line.lstrip().startswith(('*', '//', '# '))
             start = max(0, hit.start() - 72)
             item = dict(path=path, line=number, column=hit.start()+1, via=words[word],
                         text=line[start:start+220].strip(), truncated=start > 0 or len(line) > start+220)
@@ -226,7 +265,7 @@ def live_graphics(project, words, groups, query):
     data = dict(method='graphics.get', status='unavailable')
     paths = {}
     for kind in ('shader', 'project'):
-        for _, path, _, item in sorted(groups.get(kind, [])):
+        for _, path, _, item in sorted(groups.get(kind, []), key=lambda h:h[:3]):
             if path.startswith('lib/shaders/' if kind == 'shader' else 'shaders/'):
                 paths.setdefault(path, item['via'])
     try:
@@ -260,21 +299,103 @@ def source_project(directory, live):
     return project
 
 
+def semantic_sources(query, regions, indexes):
+    from .cmd_check import node_exe
+    sets = {}
+    for scope, rows in regions.items():
+        cache = Path(indexes[scope]['root']) / ('.nova/cache' if scope == 'project' else 'build/cache')
+        sets[scope] = dict(cache=str(cache / 'source.vectors'), texts=[body for _, _, body in rows])
+    try:
+        run = subprocess.run([str(node_exe()), str(Path(__file__).with_name('api_vectors.cjs'))],
+                             input=json.dumps(dict(root=str(REPO), query=query, sets=sets), ensure_ascii=False),
+                             capture_output=True, encoding='utf8', timeout=45)
+        if run.returncode:
+            raise ValueError(run.stderr[-350:])
+        results = []
+        seen = set()
+        for hit in json.loads(run.stdout):
+            scope, similarity = hit['scope'], hit['score']
+            path, line, _ = regions[scope][hit['i']]
+            if (scope, path) in seen or (results and similarity < results[0]['similarity'] - 0.09):
+                continue
+            seen.add((scope, path))
+            results.append(dict(kind=category(path, scope == 'project'), path=path, line=line,
+                                via='semantic block', similarity=similarity))
+        return dict(status='ready', blocks=sum(map(len, regions.values())), suggestions=results[:6])
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        return dict(status='unavailable', reason=str(exc)[:240], suggestions=[])
+
+
+def ranked(query, result, groups, semantic, limit):
+    # Rank exact names, definitions, literal uses, related declarations and approximate
+    # source regions together. A lexical use never counts as proof of execution.
+    scored = []
+    suggestions = result.get('semantic', {}).get('suggestions', [])
+    if any(hit[-1]['via'] in ('literal','filename') for hits in groups.values() for hit in hits):
+        suggestions = []
+    for i, row in enumerate(result['matches'] or suggestions):
+        exact = row['name'].lower() == query.lower()
+        score = 180 if exact else (112 if result['matches'] else 52) - 7*i
+        item = {key:row[key] for key in ('name','source','line','lookup_args','matched') if key in row}
+        item.update(kind='api', via='exact' if exact else 'catalog' if result['matches'] else 'semantic')
+        scored.append((score, item))
+    for kind, hits in groups.items():
+        for neg, _, _, hit in sorted(hits, key=lambda h:h[:3])[:12]:
+            if kind == 'test' and hit['via'] != 'filename' and (result['matches'] or len(groups) > 1):
+                continue
+            points = -neg + {'project':15, 'test':-32, 'dependency':-4}.get(kind, 0)
+            if hit['via'] not in ('literal','filename'):
+                origin = hit['via'].split()[-1]
+                if origin not in [row['name'] for row in result['matches']]:
+                    continue
+                points += 40 if kind in ('shader','project') else 26
+                if points < 42:
+                    continue
+            scored.append((points, dict(kind=kind, **hit)))
+    for item in semantic['suggestions']:
+        if item['kind'] != 'test' or not scored:
+            scored.append((item['similarity'] * 100 + (18 if item['kind'] == 'project' else 0), item))
+    selected, seen = [], set()
+    for _, item in sorted(scored, key=lambda pair:-pair[0]):
+        key = ('api', item['name']) if item['kind'] == 'api' else (item['kind'], item['path'])
+        if key in seen or (item['kind'] != 'api' and any(old.get('source') == item['path'] for old in selected)):
+            continue
+        seen.add(key)
+        selected.append(item)
+        if len(selected) == limit:
+            break
+    return selected
+
+
 def evidence(query, result, project, live):
     words = terms(query, result)
     groups, indexes = {}, {}
-    candidates = {}
+    candidates, regions = {}, {}
+    use_model = os.environ.get('NOVA_API_MODEL') != 'off'
+    filename = Path(query).suffix.lower() in SOURCE or '/' in query or '\\' in query
     for key, root in [('engine', REPO), ('project', project)]:
         if root:
-            indexes[key], rows = sources(root, key == 'project', words)
+            indexes[key], rows = sources(root, key == 'project', words, regions.setdefault(key, []) if use_model or filename else None)
             candidates[key] = rows
+    if filename:
+        suffix = query.lower().replace('\\', '/')
+        for key, rows in regions.items():
+            for path in sorted({path for path, _, _ in rows if path.lower() == suffix or path.lower().endswith('/' + suffix)}):
+                item = dict(path=path, line=1, via='filename')
+                groups.setdefault(category(path, key == 'project'), []).append((-165, path, 1, item))
     if not result['matches'] and len(words) > 1 and any(query.lower() in text.lower() for rows in candidates.values() for _, text in rows):
         words = {query.lower(): 'literal'}
     for key, rows in candidates.items():
         snippets(rows, words, key == 'project', groups)
+    exact_code = any(hit[-1]['via'] == 'filename' for hits in groups.values() for hit in hits) or re.fullmatch(r'[a-zA-Z_$][\w.$:]*', query) and any(
+        hit[-1]['via'] == 'literal' and hit[0] <= -110 for hits in groups.values() for hit in hits)
+    semantic = (dict(status='disabled' if not use_model else 'exact-identifier', suggestions=[])
+                if not use_model or exact_code else semantic_sources(query, regions, indexes))
+    result['ranked'] = ranked(query, result, groups, semantic, result['limit'])
+    result['scope'] = 'public + source' + (' + project' if project else '')
     found = {}
     for kind, hits in groups.items():
-        ordered = sorted(hits)
+        ordered = sorted(hits, key=lambda h:h[:3])
         first = {}
         for hit in ordered:
             first.setdefault(hit[1], hit)
@@ -282,7 +403,7 @@ def evidence(query, result, project, live):
         chosen.extend(h for h in ordered[:3] if h not in chosen)
         found[kind] = dict(lines=len(hits), snippets=[h[-1] for h in chosen[:3]])
     report = dict(scope='Groups are text matches. References use TypeScript declarations. Neither implies execution. Paths relative to index roots.',
-                  indexes=indexes, groups=found,
+                  indexes=indexes, groups=found, semantic=semantic,
                   coverage=dict(binary_boundary='third_party/components.json', engine_tests=(REPO / 'tests').is_dir(), native_source=(REPO / 'engine/app/src/run.cpp').is_file(),
                                 project=bool(project)))
     if 'references' in result:

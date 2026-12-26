@@ -43,6 +43,36 @@ class SourceEvidenceTests(unittest.TestCase):
             self.assertEqual(stats['fallback'], 'scan')
             self.assertEqual(rows, [('value.ts', 'other')])
 
+    def test_default_search_prefers_implementation_over_generated_binding(self):
+        from . import cli
+        def search(*args):
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(cli.main(['search', *args]), 0)
+            return json.loads(out.getvalue())
+        with patch.dict(os.environ, NOVA_API_MODEL='off'), tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'nova.json').write_text('{}')
+            (root / 'main.ts').write_text('export function localWaterEmitter() {}')
+            local = search('localWaterEmitter', '--project', folder, '--limit', '1')
+            self.assertEqual(local['matches'][0]['kind'], 'project')
+            self.assertEqual(local['matches'][0]['line'], 1)
+            self.assertNotIn('evidence', local)
+            self.assertEqual(search('audio' + 'Init')['matches'][0]['path'], 'engine/script/src/api_audio.cpp')
+            self.assertEqual(search('fogRect' + 'Angle')['matches'][0]['kind'], 'shader')
+            self.assertEqual(search('JPH::' + 'BodyID')['matches'][0]['kind'], 'dependency')
+            self.assertEqual(search('api_audio.cpp')['matches'][0]['via'], 'filename')
+
+    def test_semantic_block_uses_project_content_and_rebuilds_after_edits(self):
+        from .api_sources import semantic_sources
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, NOVA_API_MODEL=''):
+            def query(text):
+                regions = {'project': [('src/custom.ts', 33, text)]}
+                return semantic_sources('underwater light scattering', regions, {'project': {'root':folder}})
+            result = query('underwater light scattering')
+            self.assertEqual(result['status'], 'ready', result)
+            self.assertEqual(result['suggestions'][0]['line'], 33)
+            self.assertEqual(query('keyboard')['suggestions'], [])
+
     def test_shader_headers_outrank_same_named_files_and_return_expressions(self):
         from .api_sources import snippets
         for project in (False, True):
