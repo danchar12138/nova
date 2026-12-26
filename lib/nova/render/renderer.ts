@@ -592,6 +592,9 @@ export class Renderer {
     private historyExposure = 0;
     private historyAuto = false;
     private historyDebug = "";
+    private readonly previousSamples: PostEffect[] = [];
+    private readonly previousEffects: PostEffect[] = [];
+    private temporalEffectsChanged = false;
     private taaHistoryScale: number | null = null;
     private temporalWeight?: number;
     private pointShift?: [number, number];
@@ -1066,9 +1069,7 @@ export class Renderer {
     private beginSamples(): void {
         const aa = this.antialiasing;
         this.sampleEffectPasses = 0;
-        const active = this.sampleEffects.effects.some(e => e.enabled);
-        if (active !== this.sampleEffectsActive) this.taaReset = true;
-        this.sampleEffectsActive = active;
+        this.sampleEffectsActive = this.sampleEffects.effects.some(e => e.enabled);
         if (this.sampleEffectsActive && (this.modeName === "reference" || this.lookData))
             throw new NovaError("NV-RENDER-0001", "sampleEffects needs raster, hybrid or pt without look data");
         this.sampleRequests.clear();
@@ -1399,6 +1400,8 @@ export class Renderer {
             jitterYPx: this.jitter[1],
             /** Whether {@link TemporalResolve} received a previous frame, null for other paths. Pixels may reject history. */
             taaHistoryBound: this.taaHistoryBound,
+            /** The ordered pre-resolve effect instances changed. This rejects the old color history for this frame. */
+            temporalEffectsChanged: reference || this.lookData ? null : this.temporalEffectsChanged,
             /** Fixed exposure ratio applied to bound TAA history, null when unused. */
             taaHistoryScale: this.taaHistoryScale,
             /** GPU metering also adjusts bound history by current / previous automatic multiplier. */
@@ -1442,6 +1445,9 @@ export class Renderer {
             /** Additional opaque shading dispatches submitted to obtain current-frame screen reflections. */
             ssrSourcePasses: this.ssrPasses,
             volumetricFog: reference || this.lookData ? null : !!this.fogState?.enabled,
+            /** Current grid contribution on valid reprojection. 1 disables reuse, null outside real-time fog. */
+            fogCurrentWeight: !reference && !this.lookData && this.fogState?.enabled && !this.fogState.reference
+                ? this.fogState.currentWeight : null,
             rayTracedFog: reference || this.lookData ? null : this.fogRayActive,
             fogSunRays: reference || this.lookData ? null : this.fogRayActive && this.fogSunRt && !!(this.fogState?.reference || this.fogState?.rayTracedSun),
             fogLocalRays: reference || this.lookData ? null : this.fogRayActive && !!this.fogState?.localShadows,
@@ -1672,6 +1678,9 @@ export class Renderer {
         this.atmosphereState?.beforeRender();
         const history = this.resources.historyVertices;
         this.prepare(scene, camera);
+        // Observe the inputs before a one-shot effect can disable itself during apply().
+        const sampleChange = this.changedStack(this.sampleEffects, this.previousSamples);
+        this.temporalEffectsChanged = this.changedStack(this.effects, this.previousEffects) || sampleChange;
         this.graph.execute();
         this.accumulatedModels = this.traceModels;
         this.resources.commitMotion();
@@ -1689,6 +1698,7 @@ export class Renderer {
         this.stopParams?.();
         this.stopParams = null;
         this.lastDrawables = [];
+        this.previousSamples.length = this.previousEffects.length = 0;
         const host = globalThis as { __novaRenderer?: Renderer; __novaPresented?: Renderer; __novaGraphics?: unknown };
         if (host.__novaPresented === this) {
             delete host.__novaPresented;
@@ -3259,10 +3269,25 @@ export class Renderer {
         this.taaIndex = 1 - this.taaIndex;
     }
 
+    // Identity and order matter even when two effects have the same name. Never include output-only post.
+    private changedStack(stack: PostStack, previous: PostEffect[]): boolean {
+        let n = 0, changed = false;
+        const sky = this.atmosphereState;
+        for (const effect of stack.effects) {
+            if (!effect.enabled || (sky && effect === sky.aerialPass && !(this.perspective && sky.enabled && sky.aerialPerspective))) continue;
+            if (previous[n] !== effect) changed = true;
+            previous[n++] = effect;
+        }
+        if (previous.length !== n) changed = true;
+        previous.length = n;
+        return changed;
+    }
+
     private runTaa(): void {
         this.taaHistoryBound = null;
         this.taaHistoryScale = null;
         if (this.lookData || this.modeName === "reference") return;
+        if (this.temporalEffectsChanged) this.taaReset = true;
         if (this.upscalerName === "dlss" || this.upscalerName === "fsr") {
             this.runUpscale();
             return;
@@ -3310,8 +3335,11 @@ export class Renderer {
     private get temporal(): boolean { return !this.lookData && this.temporalWeight !== undefined && this.modeName !== "reference"; }
     private get needsResolve(): boolean { return this.modeName !== "reference" && (this.temporal || this.upscaling || this.reducing); }
 
-    /** Discards TAA and screen-space reflection history after a camera cut or teleport. */
-    resetTemporal(): void { this.taaReset = true; this.ssr.reset(); }
+    /** Discard temporal color, screen reflection and fog histories on cuts or discontinuous parameter edits.
+     * Changes to the active sampleEffects or effects sequence already invalidate temporal color automatically.
+     * Exposure, project-owned histories and the simulation clock are unaffected.
+     */
+    resetTemporal(): void { this.taaReset = true; this.ssr.reset(); this.fogState?.reset(); }
 
     /** Scene radiance after resolve, forward and anti-aliasing, before tone mapping. Linear Rec.709, rgba16float
      * (1.0 = diffuse white under exposure 1). See {@link GpuTexture.readFloats} and {@link encodeExrFloat}. */

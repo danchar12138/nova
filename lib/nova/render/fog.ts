@@ -235,6 +235,12 @@ export class VolumetricFog extends PostEffect {
      */
     get referenceFrames(): number { return this.referenceCount; }
 
+    /** Current-frame blend weight sent to the last grid injection. Null after reset or a reference march.
+     * A value below 1 permits history only for voxels with valid reprojection.
+     * @example console.log(renderer.fog.currentWeight);
+     */
+    get currentWeight(): number | null { return this.lastFrame < 0 ? null : this.paramStore[15]!; }
+
     /** The local fog volumes. */
     get fogVolumes(): readonly FogVolume[] {
         return this.list;

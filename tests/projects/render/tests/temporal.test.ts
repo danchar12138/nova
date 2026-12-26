@@ -185,6 +185,51 @@ it("exact graphics > current-only reconstruction preserves texels, phase, HDR an
     } finally { taa.dispose(); current.dispose(); output.dispose(); large.dispose(); }
 });
 
+it("exact graphics > temporal input switches reject old layers and preserve stable or downstream layers", () => {
+    const r = new Renderer({width: 48, height: 32, present: false, upscaler: "taa"});
+    const scene = new Scene(), camera = new PerspectiveCamera(55, 1.5, .01, 50);
+    const plane = new Mesh(new PlaneGeometry(2,2), new MeshBasicMaterial({color:0xffffff}));
+    plane.position.z = -4; scene.add(plane);
+    r.mode = "raster"; r.antialiasing = "taa";
+    r.ssr.enabled = r.ao.enabled = r.gi.enabled = false;
+    const fog = r.fog;
+    fog.rayTracedSun = fog.localShadows = false; fog.resolution = [8,8,16];
+    class Pass extends PostEffect {
+        readonly name = "probe";
+        apply(_ctx: PostContext, input: GpuTexture): GpuTexture { return input; }
+    }
+    function draw(expected: boolean): void {
+        r.render(scene, camera);
+        expect(r.graphicsSnapshot()!.taaHistoryBound).toBe(expected);
+    }
+    try {
+        draw(false); draw(true);
+        fog.enabled = true; draw(false);
+        expect(r.graphicsSnapshot()!.temporalEffectsChanged).toBe(true);
+        expect(r.graphicsSnapshot()!.fogCurrentWeight).toBe(1);
+        draw(true);
+        expect(r.graphicsSnapshot()!.temporalEffectsChanged).toBe(false);
+        expect(r.graphicsSnapshot()!.fogCurrentWeight).toBe(Math.fround(fog.temporalWeight));
+        r.resetTemporal(); expect(fog.currentWeight).toBe(null); draw(false);
+        expect(r.graphicsSnapshot()!.fogCurrentWeight).toBe(1);
+        fog.enabled = false; draw(false); draw(true);
+        r.effects.add(new Pass()); draw(false); draw(true);
+        r.effects.replace("probe", new Pass()); draw(false); draw(true);
+        r.sampleEffects.add(new Pass()); draw(false); draw(true);
+        r.sampleEffects.replace("probe", new Pass()); draw(false); draw(true);
+        r.post.add(new Pass()); draw(true);
+        r.post.remove("probe"); draw(true);
+        class Once extends Pass {
+            override apply(ctx: PostContext, input: GpuTexture): GpuTexture {
+                this.enabled = false;
+                return super.apply(ctx, input);
+            }
+        }
+        r.effects.replace("probe", new Once()); draw(false); draw(false); draw(true);
+        r.resetTemporal(); draw(false); draw(true);
+    } finally { r.dispose(); }
+});
+
 it("exact graphics > temporal reconstruction matches independent dispatch across motion, cuts and spatial upsampling", async () => {
     const r = new Renderer({ width: 64, height: 40, present: false, upscaler: "taa" });
     const pass = new TemporalResolve();
