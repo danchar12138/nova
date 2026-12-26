@@ -240,3 +240,45 @@ it("exact graphics > shadow routing > sloped receivers retain near shadows while
         }
     } finally { renderer.dispose(); }
 });
+
+it("exact graphics > shadow routing > subtexel bars retain projected area across the sampling grid", async () => {
+    const width = 192, height = 128, pitch = 6 * Math.tan(Math.PI/10) / height;
+    const r = new Renderer({ width, height, present: false, upscaler: "off" });
+    r.mode = "raster"; r.antialiasing = "none";
+    r.autoExposure = r.gi.enabled = r.ao.enabled = r.ssr.enabled = r.caustics.enabled = r.rayTracedShadows = false;
+    const scene = new Scene(), camera = new PerspectiveCamera(36, width / height, .05, 20);
+    camera.position.z = 3;
+    const sun = new DirectionalLight(0xffffff, 4 * Math.PI);
+    sun.position.set(6, 0, 1); sun.shadow.distance = 8; sun.shadow.mapSize.set(256, 256); sun.shadow.contactLength = 0;
+    const mat = new MeshPhysicalMaterial({ color: 0xffffff, roughness: 1, specularIntensity: 0, side: DoubleSide });
+    const plane = new Mesh(new PlaneGeometry(6, 5), mat), bar = new Mesh(new PlaneGeometry(.05, 1.2), mat);
+    plane.receiveShadow = plane.castShadow = bar.castShadow = true;
+    bar.position.set(3.6, 0, .6); scene.add(plane, bar, sun);
+    try {
+        r.render(scene, camera);
+        const ref = await linearSceneRgb(r);
+        sun.castShadow = true;
+        const errors = [];
+        for (const rotation of [sun.shadow.rotation, 0]) {
+            sun.shadow.rotation = rotation;
+            let error = 0;
+            for (let i = -11; i <= 11; ++i) {
+                bar.position.x = 3.6 + i*.007;
+                r.render(scene, camera);
+                const rgb = await linearSceneRgb(r);
+                const shadow = r.graphicsSnapshot()!.shadowMaps[0]!;
+                expect(shadow.depthBytes).toBe(4*256*256*4);
+                expect(shadow.cascades[0]!.rotationRadians).toBe(rotation);
+                let area = 0;
+                for (let y=48; y<80; ++y) for (let x=72; x<120; ++x) {
+                    const k = (y*width+x)*3;
+                    area += (1 - rgb[k]!/ref[k]!) * pitch/32;
+                }
+                error += Math.abs(area - .05);
+            }
+            errors.push(error/23);
+        }
+        expect(errors[0]!).toBeLessThan(.005);
+        expect(errors[0]!).toBeLessThan(errors[1]! * .25);
+    } finally { r.dispose(); }
+});

@@ -69,6 +69,7 @@ describe("directional shadow fit", () => {
         const camera = new PerspectiveCamera();
         const dir = new Vector3(1, 0, 0);
         expect(() => fitShadowCascades(camera, dir, [1, 1], 32)).toThrow("split 1");
+        expect(() => fitShadowCascades(camera, dir, [20], 32, undefined, 0, NaN)).toThrow("rotation");
         expect(() => fitShadowCascades(camera, dir, [20], 1)).toThrow("resolution");
         expect(() => fitShadowCascades(camera, new Vector3(), [20], 32)).toThrow("direction");
         expect(() => fitShadowCascades(camera, dir, [20], 32, new Float32Array([0, 0, 0, -1]))).toThrow("caster 0");

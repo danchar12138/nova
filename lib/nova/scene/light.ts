@@ -61,6 +61,9 @@ export class Light extends Object3D {
     }
 }
 
+/** @internal Rotate halfway between axis-aligned and diagonal lines in the shadow grid. */
+export const SHADOW_ROTATION = Math.PI / 8;
+
 /** Light from infinitely far away (directional, 方向光, 平行光). `intensity` is illuminance in lux; direct sun is about 100000. Shines from its position toward `target`. */
 export class DirectionalLight extends Light {
     readonly isDirectionalLight = true;
@@ -72,6 +75,9 @@ export class DirectionalLight extends Light {
     shadow = {
         /** Square resolution of each cascade in texels, x = y >= 2. */
         mapSize: new Vector2(2048, 2048),
+        /** Shadow grid angle in radians about the light axis. Default π/8 spreads thin vertical edges
+         * across rows at the same resolution. Use 0 for the unrotated basis. See {@link fitShadowCascades}. */
+        rotation: SHADOW_ROTATION,
         /** Extra normal offset in texels. 阴影偏移随斜射角放大。Per-texel slope correction already follows the receiving plane. */
         normalBias: 0,
         /** Offset toward the light, in texels. Excess separates near shadows. See {@link GraphicsSnapshot.shadowMaps}. */

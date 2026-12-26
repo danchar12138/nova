@@ -7,7 +7,7 @@ import {
 } from "../gpu";
 import { Vector3 } from "../math";
 import type { PerspectiveCamera } from "../scene/camera";
-import type { DirectionalLight } from "../scene/light";
+import { SHADOW_ROTATION, type DirectionalLight } from "../scene/light";
 import { NovaError } from "../errors";
 
 /** One directional shadow projection in world units, ready to upload or inspect on the CPU. */
@@ -35,7 +35,10 @@ export interface ShadowCascade {
  * including off-camera geometry. Without bounds only the receiver volume is guaranteed. Cost is linear in
  * maps times spheres. `transition` reserves the last fraction [0,1] of each non-final interval for a
  * smooth blend. The smallest rotation-invariant sphere covers the slice including its overlap, plus room for
- * texel snapping. Features narrower than texelWorld can miss the depth raster. Pass results to {@link DirectionalShadowMaps}
+ * texel snapping. `rotation` turns the right axis toward up in radians before snapping (default π/8).
+ * Zero aligns the grid with projected world Y (X near the poles). Rotation changes which thin edges alias,
+ * with no extra texture or draw. Keep it constant across frames to preserve snapping.
+ * Features narrower than texelWorld can miss the depth raster. Pass results to {@link DirectionalShadowMaps}
  * or use the matrices and planes directly. NV-RENDER-0001 reports invalid geometry or projections.
  *
  * @example
@@ -45,7 +48,7 @@ export interface ShadowCascade {
  */
 export function fitShadowCascades(camera: { matrixWorld: { elements: ArrayLike<number> }; fov: number; aspect: number; near: number },
                                   direction: { x: number; y: number; z: number }, splits: ArrayLike<number>, size: number,
-                                  casters: Float32Array | Float64Array = new Float32Array(), transition = 0): ShadowCascade[] {
+                                  casters: Float32Array | Float64Array = new Float32Array(), transition = 0, rotation = SHADOW_ROTATION): ShadowCascade[] {
     const fail = (message: string): never => { throw new NovaError("NV-RENDER-0001", "fitShadowCascades: " + message); };
     if (!(transition >= 0 && transition <= 1 && Number.isFinite(transition))) return fail("transition must be in [0,1]");
     const e = camera.matrixWorld.elements;
@@ -59,7 +62,12 @@ export function fitShadowCascades(camera: { matrixWorld: { elements: ArrayLike<n
     if (!(dir.lengthSq() > 0 && Number.isFinite(dir.lengthSq()))) return fail("light travel direction must be finite and nonzero");
     dir.normalize();
     const right = new Vector3().crossVectors(dir, Math.abs(dir.y) > 0.99 ? new Vector3(1, 0, 0) : new Vector3(0, 1, 0)).normalize();
+    if (!Number.isFinite(rotation)) return fail("rotation must be finite radians");
     const up = new Vector3().crossVectors(right, dir);
+    if (rotation !== 0) {
+        right.multiplyScalar(Math.cos(rotation)).addScaledVector(up, Math.sin(rotation));
+        up.crossVectors(right, dir);
+    }
     const forward = new Vector3(-e[8], -e[9], -e[10]);
     if (Math.abs(forward.lengthSq() - 1) > 1e-5) return fail("camera needs a unit forward axis");
     const position = new Vector3(e[12], e[13], e[14]);
@@ -80,7 +88,8 @@ export function fitShadowCascades(camera: { matrixWorld: { elements: ArrayLike<n
         // Keep the extent rotation-invariant and reserve half a shadow texel per axis for snapping.
         const radius = Math.hypot(far - axial, far * tanV, far * tanH) * size / (size - 1);
         const texelWorld = 2 * radius / size;
-        const snap = (axis: Vector3) => Math.round(center.dot(axis) / texelWorld) * texelWorld;
+        // Canonicalize -0 so subtexel camera motion keeps bitwise-identical matrices across the origin.
+        const snap = (axis: Vector3) => (Math.round(center.dot(axis) / texelWorld) + 0) * texelWorld;
         const cx = snap(right), cy = snap(up), cz = center.dot(dir);
         let minZ = cz - radius;
         const maxZ = cz + radius;
@@ -290,6 +299,7 @@ export class CascadedShadows {
     private readonly pipeline: GraphicsPipeline;
     private fitted: readonly ShadowPass[] = [];
     private recorded = 0;
+    private rotation = 0;
     active = false;
     /** True when the sun of this frame asks for contact shadows. */
     contactShadows = false;
@@ -332,8 +342,9 @@ export class CascadedShadows {
             const log = near * Math.pow(far / near, i / CASCADES);
             splits.push(i === CASCADES ? far : 0.35 * uniform + 0.65 * log);
         }
-        const fits = fitShadowCascades(camera, sun.getLightDirection(), splits, size, casters, sun.shadow.transition);
+        const fits = fitShadowCascades(camera, sun.getLightDirection(), splits, size, casters, sun.shadow.transition, sun.shadow.rotation);
         this.fitted = this.table.update(fits, sun.shadow);
+        this.rotation = sun.shadow.rotation;
         this.active = true;
         this.supplement = supplement;
         this.contactShadows = !supplement && sun.shadow.contactLength > 0;
@@ -360,7 +371,7 @@ export class CascadedShadows {
         const depthBytes = this.table.ownedDepthBytes;
         if (!depthBytes) return null;
         const cascades = this.fitted.filter((_, i) => this.recorded & (1 << i)).map(p => Object.freeze({
-            size: p.size, farMeters: Math.fround(p.far), blendStartMeters: Math.fround(p.blendStart),
+            rotationRadians: this.rotation, size: p.size, farMeters: Math.fround(p.far), blendStartMeters: Math.fround(p.blendStart),
             texelMeters: Math.fround(p.texelWorld), depthRangeMeters: Math.fround(p.depthRange),
         }));
         return Object.freeze({ role: !this.active ? "idle" : this.supplement ? "untraced" : "full",
