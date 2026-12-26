@@ -275,6 +275,57 @@ print(json.dumps(list(root['commands'])))
             with self.assertRaises(ValueError):
                 cli.normalize('run', ['res=' + value])
 
+    def test_script_settings_follow_runtime_writes_in_both_directions(self):
+        prefix = 'nova.json.render.'
+        render = self.invoke('api', 'nova.json.render')
+        self.assertTrue({'ao', 'ssr', 'gi', 'reference', 'restir', 'virtualTextures', 'virtualGeometry'} <= set(render['script_fields']))
+        section = self.invoke('api', prefix + 'ssr')
+        self.assertEqual(set(section['script_fields']), {'source', 'enabled', 'maxDistance', 'maxSteps'})
+        names = ['ssr.source', 'ao.radius', 'gi.counts', 'reference.maxRadiance', 'virtualTextures.lodBias',
+                 'rtShadows', 'restir.candidates', 'virtualGeometry.errorPixels', 'quality']
+        paths = [prefix + name for name in names]
+        result = self.invoke('api', 'batch', *paths, 'Renderer.ssr', prefix + 'ssr.historyBound', prefix + 'gi.frames')
+        self.assertEqual(result['unresolved'], [prefix + 'ssr.historyBound', prefix + 'gi.frames'])
+        self.assertIn('balanced', result['results'][8]['rule']['choices'])
+        settings = result['results'][:8]
+        for row in settings:
+            binding = row['binding']
+            self.assertTrue((REPO / binding['source']).is_file())
+            self.assertIn(binding['name'].split('.')[-1] if binding['name'] != prefix + 'rtShadows' else 'rayTracedShadows', binding['signature'])
+        public = [r for r in settings if 'declaration' in r['next']]
+        self.assertGreaterEqual(len(public), 6)
+        for row, symbol in zip(public, self.invoke('api', 'batch', *(r['next']['declaration'][1] for r in public))['results']):
+            member = symbol['matches'][0]
+            self.assertEqual(member['next']['config'], ['api', row['query']])
+            self.assertEqual(member['doc'], row['binding']['doc'])
+        routes = self.invoke('api', '同帧反射')['matches']
+        self.assertIn(['api', paths[0]], [r['lookup_args'] for r in routes])
+        self.assertEqual(self.invoke('api', prefix + 'ao.raduis')['next']['section'], ['api', prefix + 'ao'])
+
+    @unittest.skipUnless(exe_path().exists(), 'requires the development binary')
+    def test_script_settings_reject_unbound_writes_and_leave_project_extensions_alone(self):
+        with tempfile.TemporaryDirectory() as temp:
+            project = Path(temp) / 'probe'
+            self.invoke('new', str(project))
+            path = project / 'nova.json'
+            (project / 'src/main.ts').write_text("""import {Renderer, renderConfig, ScreenSpaceReflections} from 'nova';
+                const r = new Renderer();
+                if (r.ssr.source !== 'current' || new ScreenSpaceReflections().source !== 'previous' ||
+                    r.ao.radius !== 1.25 || r.gi.counts[1] !== 7 || r.reference.maxRadiance !== 3 ||
+                    r.restir.candidates !== 6 || r.virtualGeometry.settings.errorPixels !== 2 ||
+                    renderConfig.extra.custom.value !== 9) throw Error('script setting lost');
+                r.dispose();""", encoding='utf8')
+            render = dict(ssr={'source': 'current'}, ao={'radius': 1.25}, gi={'counts': [8, 7, 8]},
+                          reference={'maxRadiance': 3}, restir={'candidates': 6}, virtualGeometry={'errorPixels': 2}, custom={'value': 9})
+            for group, options in [('', {}), ('gi', {'frames': 13}), ('gi', {'counts': [8, 7]}), ('ao', {'enabled': 'yes'}),
+                                   ('restir', {'candidate': 8}), ('reference', {'maxRadaince': 2}), ('ssr', {'reset': 1})]:
+                with self.subTest(group=group, options=options):
+                    path.write_text(json.dumps({'render': {**render, **({group: options} if group else {})}}), encoding='utf8')
+                    rc, _, err = run_engine(project, ['headless=1', 'frames=1', 'hot=0', 'ctl=0', 'res=96x64'])
+                    self.assertEqual(rc, 1 if group else 0, err[-1200:])
+                    if group:
+                        self.assertIn(f'nova api nova.json.render.{group}', err)
+
     @unittest.skipUnless(exe_path().exists(), 'requires the development binary')
     def test_config_check_package_and_run_use_the_same_window_and_render_domains(self):
         from .cmd_check import check_nova_json

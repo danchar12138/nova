@@ -1,3 +1,4 @@
+import { applyRenderSettings } from "./settings";
 import { BUILTIN_MATERIAL_DEFINES } from "./material-defines";
 // Virtual texture runtime : a fixed pool of physical BC7 pages, a page table that maps every page of every virtual
 // texture to a pool tile (or to its nearest resident coarser page), a feedback pass that tells which pages the screen needs, and the streaming that loads them.
@@ -201,8 +202,10 @@ export class VirtualTextureSystem {
         if (this.ready) return;
         const s = this.settings;
         if (!this.runtime && !VirtualTextureSystem.configApplied) {
+            applyRenderSettings("virtualTextures", VirtualTextureSystem.shared.settings, "poolMB", "maxTextures",
+                "pageTableMillions", "maxLoadsPerFrame", "maxPending", "maxUploadsPerFrame", "evictAfterFrames",
+                "anisotropy", "lodBias", "feedbackStep", "backend", "enabled");
             VirtualTextureSystem.configApplied = true;
-            Object.assign(VirtualTextureSystem.shared.settings, (renderConfig.extra.virtualTextures as Partial<VirtualTextureSettings> | undefined) ?? {});
         }
         const bytesPerTexel = this.runtime ? 4 : 1;   // BC7 and BC5 are one byte per texel, the runtime generated pool is RGBA8
         const poolMB = this.kind === "bc7" ? s.poolMB * 2 / 3 : this.kind === "bc5" ? s.poolMB / 3 : s.poolMB;

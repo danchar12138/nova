@@ -1,3 +1,4 @@
+import { applyRenderSettings } from "./settings";
 import { BUILTIN_MATERIAL_DEFINES } from "./material-defines";
 // The reference path tracer driver: builds the acceleration structures of the scene and accumulates samples with
 // lib/shaders/nova/pathtrace.slang. Public API of nova: `renderer.mode = "reference"` selects it, `renderer.reference` configures it.
@@ -37,15 +38,6 @@ export interface ReferenceRadiance {
     pixels: Float32Array;
     /** Applied camera trajectory settings, or null for the static or legacy camera. */
     cameraMotion: ReferenceCameraExposure | null;
-}
-
-function referenceOptions(): Record<string, unknown> {
-    const options = renderConfig.extra.reference;
-    if (options === undefined) return {};
-    if (options === null || typeof options !== "object" || Array.isArray(options)) {
-        throw new NovaError("NV-RENDER-0001", "render.reference must be an object");
-    }
-    return options as Record<string, unknown>;
 }
 
 /** GPU resources the path tracer reads (all owned by the renderer). */
@@ -88,12 +80,17 @@ export class ReferenceTracer {
     /** Samples per pixel added per frame; 0 adapts it to the GPU time (about 12 ms per frame interactively, 150 ms when `spp` is set). */
     samplesPerFrame = renderConfig.spf;
     /** Longest path: number of bounces after the camera ray. */
-    maxBounces = (referenceOptions().maxBounces as number | undefined) ?? 8;
+    maxBounces = 8;
     /** Optional biased firefly suppression. A sample's post-exposure luminance is clamped to this value.
      * The default 0 disables it. `nova.json` may explicitly set `render.reference.maxRadiance`.
      * More samples cannot remove this clamp's bias. 1.0 corresponds to diffuse white after exposure.
      */
-    maxRadiance = (referenceOptions().maxRadiance as number | undefined) ?? 0;
+    maxRadiance = 0;
+
+    constructor() {
+        applyRenderSettings("reference", this, "maxBounces", "maxRadiance");
+    }
+
     /**
      * The absorbing dielectric enclosing the camera. Use the same material as the closed boundary;
      * `attenuationDistance` is in metres. Set to null when the camera is outside. A single medium is supported.

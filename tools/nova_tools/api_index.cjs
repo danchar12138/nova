@@ -246,5 +246,54 @@ module.exports = function compile(ts, input, rootPath, references) {
         if (truncated) row.local_types_truncated = true;
     }
     for (const row of rows) localTypes(row);
-    return {rows, version:ts.version, nativeNames:[...seen]};
+    // Tie script-owned JSON paths to the members actually written. Never infer a setting
+    // merely from a public field: counters, methods and intermediate buffers are not inputs.
+    const settings = [], publicMembers = new Map();
+    for (const row of rows) for (const declaration of signatures.get(row) || []) publicMembers.set(declaration, row);
+    function bind(key, symbol) {
+        const decl = primaryDeclaration(symbol);
+        if (!decl || isHidden(decl)) return;
+        const source = decl.getSourceFile(), name = `nova.json.render.${key}`;
+        const row = publicMembers.get(decl);
+        if (row) (row.settings ??= []).push(name);
+        settings.push({name, kind:"setting", lookup_args:["api", name], member:row?.name,
+            source:path.relative(rootPath, source.fileName).split(path.sep).join("/"),
+            line:source.getLineAndCharacterOfPosition(decl.getStart(source)).line + 1,
+            signature:row?.signature ?? signatureFor(symbol, decl, symbol.name, "member"),
+            doc:row?.doc ?? declarationDocs(symbol, decl)});
+    }
+    const render = path.join(rootPath, "lib/nova/render");
+    const helper = program.getSourceFile(path.join(render, "settings.ts"));
+    const binding = helper?.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === "applyRenderSettings");
+    const extra = rows.find(r => r.name === "renderConfig.extra");
+    function visitBinding(node) {
+        if (binding && ts.isCallExpression(node) && ts.isIdentifier(node.expression) &&
+            checker.getResolvedSignature(node)?.getDeclaration() === binding) {
+            const [group, target, ...keys] = node.arguments;
+            const type = checker.getTypeAtLocation(target);
+            for (const key of keys) {
+                const member = type.getProperty(key.text);
+                if (!ts.isStringLiteral(group) || !ts.isStringLiteral(key) || !member) throw Error(`Invalid binding ${node.getText()}`);
+                bind(`${group.text}.${key.text}`, member);
+            }
+        }
+        if (extra && ts.isPropertyDeclaration(node) && node.initializer && !isHidden(node)) {
+            // Follow the actual renderConfig.extra symbol. Ignore comments, strings and unrelated objects.
+            const keys = new Set();
+            function read(expr) {
+                if (ts.isPropertyAccessExpression(expr) && ts.isPropertyAccessExpression(expr.expression) &&
+                    expr.expression.name.text === "extra" && signatures.get(extra).includes(checker.getSymbolAtLocation(expr.expression.name)?.valueDeclaration)) {
+                    keys.add(expr.name.text);
+                }
+                ts.forEachChild(expr, read);
+            }
+            read(node.initializer);
+            if (keys.size === 1) bind([...keys][0], checker.getSymbolAtLocation(node.name));
+        }
+        ts.forEachChild(node, visitBinding);
+    }
+    for (const file of program.getSourceFiles()) {
+        if (path.resolve(file.fileName).startsWith(render + path.sep)) visitBinding(file);
+    }
+    return {rows, settings, version:ts.version, nativeNames:[...seen]};
 };

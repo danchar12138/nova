@@ -1,3 +1,4 @@
+import { applyRenderSettings } from "./settings";
 import { BUILTIN_MATERIAL_DEFINES, rayPrograms } from "./material-defines";
 // The built-in raster renderer: visibility buffer -> material resolve -> HDR -> tone mapping -> present.
 // Everything here is public API of nova: the passes are ordinary RenderGraph passes and the shaders live in lib/shaders/nova.
@@ -747,17 +748,8 @@ export class Renderer {
             throw new NovaError("NV-UPSCALE-0003", `upscaler=${requested} was not initialized at startup (active: ${renderConfig.upscaler})`);
         }
         this.upscalerName = requested;
-        const ssr = renderConfig.extra.ssr;
-        if (ssr !== undefined) {
-            if (!ssr || typeof ssr !== "object" || Array.isArray(ssr)) throw new NovaError("NV-RENDER-0001", "render.ssr needs an object");
-            for (const [key, value] of Object.entries(ssr)) {
-                if (key === "enabled" && typeof value === "boolean") this.ssr.enabled = value;
-                else if (key === "source" && (value === "previous" || value === "current")) this.ssr.source = value;
-                else if ((key === "maxDistance" || key === "maxSteps") && typeof value === "number") this.ssr[key] = value;
-                else throw new NovaError("NV-RENDER-0001", `invalid render.ssr.${key}, use enabled, source, maxDistance or maxSteps`);
-            }
-            this.ssr.validate();
-        }
+        applyRenderSettings("ssr", this.ssr, "enabled", "source", "maxDistance", "maxSteps");
+        this.ssr.validate();
         this.denoiser = (renderConfig.extra.denoiser as "auto" | "rr" | "nrd" | undefined) ?? "auto";
         if (this.upscalerName === "off") this.antialiasing = "none";
         this.qualityName = options.quality === undefined ? renderConfig.quality : options.quality;

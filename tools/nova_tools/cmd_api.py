@@ -10,7 +10,7 @@ from .common import EXIT_ERROR, EXIT_USAGE, REPO, summary
 BATCH_LIMIT = 32
 
 
-def config_lookup(query):
+def config_lookup(query, script=None):
     from .contracts import RUN, project_fields, project_source
     sections = project_fields()
     path = query[len('nova.json'):].lstrip('.')
@@ -34,7 +34,19 @@ def config_lookup(query):
     else:
         data['fields'] = fields
     if section == 'render':
-        data['extensions'] = 'Additional keys pass through renderConfig.extra to scripts.'
+        data['extensions'] = 'Additional keys pass through renderConfig.extra. Script settings apply when their consumer runs.'
+        if not key or key not in fields:
+            if script is None:
+                if not node_exe() or not tsc_js():
+                    data['script_fields_unavailable'] = 'requires local Node and TypeScript'
+                    return data
+                script = typescript_lookup(query)
+            if not key:
+                data['script_fields'] = script['script_fields']
+            elif script['total']:
+                return script
+            else:
+                data['next'].update(script['next'])
     return data
 
 
@@ -55,6 +67,22 @@ def discovery_rows():
 def lookup(query, **options):
     if isinstance(query, str) and (query == 'nova.json' or query.startswith('nova.json.')) and not options:
         return config_lookup(query)
+    result = typescript_lookup(query, **options)
+    if isinstance(query, list):
+        # Resolve mixed symbol, native and script settings in a single compiler pass.
+        for i, word in enumerate(query):
+            if not options and (word == 'nova.json' or word.startswith('nova.json.')):
+                result['results'][i] = config_lookup(word, result['results'][i])
+        rows = result['results']
+        result['unresolved'] = [r['query'] for r in rows if r['mode'] != 'exact' and
+                                (r['mode'] != 'project-config' or r.get('total') == 0)]
+        result['status'] = 'ok'
+        if result['unresolved']:
+            result['status'] = 'no-match' if all(r.get('total') == 0 for r in rows) else 'partial'
+    return result
+
+
+def typescript_lookup(query, **options):
     node, tsc = node_exe(), tsc_js()
     if not node or not tsc:
         raise ValueError("local Node and TypeScript are required for API lookup")

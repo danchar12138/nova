@@ -1,6 +1,6 @@
 // Screen space ambient occlusion with bent normals (GTAO). Runs between the visibility pass and the lighting pass; the
 // lighting multiplies the diffuse and specular ambient terms with it. Shaders: gtao_depth, gtao, gtao_blur.
-import { renderConfig } from "../app";
+import { applyRenderSettings } from "./settings";
 import type { Matrix4 } from "../math";
 import { NovaError } from "../errors";
 import {
@@ -48,16 +48,7 @@ export class AmbientOcclusion {
     steps = 8;
 
     constructor() {
-        // nova.json: "render": { "ao": { "radius": 2, "enabled": false, ... } } sets any of the settings above.
-        const options = renderConfig.extra.ao;
-        if (options === undefined) return;
-        if (!options || typeof options !== "object" || Array.isArray(options))
-            throw new NovaError("NV-RENDER-0001", "render.ao must be an object");
-        for (const key of Object.keys(options)) {
-            if (!["enabled", "radius", "intensity", "falloff", "slices", "steps"].includes(key))
-                throw new NovaError("NV-RENDER-0001", `unknown render.ao setting: ${key}`);
-        }
-        Object.assign(this, options);
+        applyRenderSettings("ao", this, "enabled", "radius", "intensity", "falloff", "slices", "steps");
         this.validateSampling();
     }
 

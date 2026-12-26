@@ -59,7 +59,15 @@ function load() {
     finally { try { fs.unlinkSync(temp); } catch {} }
     return index;
 }
-const {rows, version, nativeNames} = load();
+const {rows, settings, version, nativeNames} = load();
+const renderPath = "nova.json.render";
+const settingByName = new Map(settings.map(row => [row.name, row]));
+if (input.discovery) {
+    const existing = new Set(input.discovery.map(row => row.name));
+    for (const {doc, ...row} of settings) {
+        if (!existing.has(row.name)) input.discovery.push({...row, summary:doc.split(/\r?\n/)[0].slice(0,180)});
+    }
+}
 const seen = new Set(nativeNames), roots = new Set(rows.filter(r => !r.name.includes(".") && !seen.has(r.name)).map(r => r.name));
 function group(row) {
     if (row.module === "nova-native") return row.module;
@@ -94,6 +102,7 @@ function detail(row) {
     const next = {module:["api", "--module", group(row)]};
     if (row.name === "InputEvent" || group(row) === "input") next.replay = ["run", "input", "-h", "--json"];
     const result = {...row, related, next};
+    if (row.settings) next.config = ["api", row.settings[0]];
     if (row.kind === "InterfaceDeclaration" && fields.length <= 12) {
         const types = new Map();
         for (const item of [row, ...fields]) {
@@ -164,6 +173,20 @@ function partialHits(q, pool) {
 }
 function query(text) {
     const raw = text.trim();
+    if (!input.module && !input.members && (raw === renderPath || raw.startsWith(renderPath + "."))) {
+        const field = settingByName.get(raw);
+        const base = {query:raw, scope:"render-script", mode:"project-config"};
+        if (field) {
+            const next = {section:["api", ownerOf(raw)]};
+            if (field.member) next.declaration = ["api", field.member];
+            return {...base, total:1, field:raw.slice("nova.json.".length), binding:field, next};
+        }
+        const fields = [...new Set(settings.filter(r => r.name.startsWith(raw + "."))
+            .map(r => r.name.slice(raw.length+1).split(".")[0]))].sort();
+        const parent = ownerOf(raw);
+        const section = fields.length || settings.some(r => ownerOf(r.name) === parent) ? parent : renderPath;
+        return {...base, total:fields.length, script_fields:fields, next:{section:["api", section]}};
+    }
     const explicit = /^search(?:\s|$)/i.test(raw);
     const phrase = raw.replace(/^search(?:\s+|$)/i, "");
     const q = phrase.toLowerCase();
@@ -228,8 +251,6 @@ function query(text) {
 }
 let result;
 if (Array.isArray(input.query)) {
-    const results = input.query.map(query);
-    const unresolved = results.filter(r => r.mode !== "exact").map(r => r.query);
-    result = {mode:"batch", results, unresolved, status:!unresolved.length ? "ok" : results.every(r => !r.total) ? "no-match" : "partial"};
+    result = {mode:"batch", results:input.query.map(query)};
 } else result = input.query || input.module || input.members ? query(input.query || "") : catalog();
 process.stdout.write(JSON.stringify(result));

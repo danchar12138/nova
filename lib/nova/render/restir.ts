@@ -2,7 +2,7 @@ import { BUILTIN_MATERIAL_DEFINES } from "./material-defines";
 // ReSTIR DI for the hybrid renderer: direct light from very many small lights (a LightCloud of point lights) and from the
 // triangles of emissive meshes, sampled with spatiotemporal reservoir resampling and ray traced shadows. Shaders: restir_grid, restir_a, restir_b
 // (design notes at the top of nova/restirdata.slang). Own implementation of the algorithm (Bitterli et al. 2020); no RTXDI SDK.
-import { renderConfig } from "../app";
+import { applyRenderSettings } from "./settings";
 import {
     BufferUsage, ComputePipeline, GpuBuffer, GpuSampler, GpuTexture, TextureUsage, createBuffer, createComputePipeline, createTexture,
 } from "../gpu";
@@ -40,8 +40,8 @@ export class RestirSettings {
     emissiveRange = 8;
 
     constructor() {
-        // nova.json: "render": { "restir": { "candidates": 16, ... } } sets any of the settings above.
-        Object.assign(this, renderConfig.extra.restir ?? {});
+        applyRenderSettings("restir", this, "enabled", "candidates", "cellSize", "lightsPerCell", "spatialRadius",
+            "maxHistory", "emissiveMeshes", "emissiveRange");
     }
 }
 

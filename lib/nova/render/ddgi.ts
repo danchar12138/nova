@@ -1,3 +1,4 @@
+import { applyRenderSettings } from "./settings";
 import { BUILTIN_MATERIAL_DEFINES } from "./material-defines";
 // Dynamic diffuse global illumination: a grid of light probes around the camera, updated every frame with DXR inline ray
 // queries. Probes store cosine convolved radiance and distance moments in octahedral atlases; the lighting pass reads them for diffuse
@@ -85,8 +86,8 @@ export class GlobalIllumination {
     private wasEnabled = false;
 
     constructor() {
-        // nova.json: "render": { "gi": { "spacing": 2, "cascades": 2, ... } } sets any of the settings above.
-        Object.assign(this, renderConfig.extra.gi ?? {});
+        applyRenderSettings("gi", this, "enabled", "cascades", "spacing", "cascadeScale", "counts", "raysPerProbe",
+            "tracedRaysPerProbe", "hysteresis", "normalBias", "viewBias");
         this.enabled = GlobalIllumination.initialEnabled();
         this.data = createBuffer({ size: DDGI_STRIDE, stride: DDGI_STRIDE, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova ddgi" });
         this.data.write(new Uint8Array(DDGI_STRIDE));

@@ -1,3 +1,4 @@
+import { applyRenderSettings } from "./settings";
 // Virtualized geometry runtime: residency of the streamed cluster pages, the GPU traversal of the
 // cluster DAGs, the mesh shader raster pass that writes the renderer's visibility buffer, and the table the material resolve reads.
 import { renderConfig } from "../app";
@@ -161,8 +162,8 @@ export class VirtualGeometrySystem {
     private readonly sphere = { x: 0, y: 0, z: 0, r: 0 };
 
     constructor() {
-        // The settings of nova.json.
-        Object.assign(this.settings, renderConfig.extra.virtualGeometry ?? {});
+        applyRenderSettings("virtualGeometry", this.settings, "errorPixels", "poolMB", "maxLoadsPerFrame", "maxPending",
+            "maxUploadsPerFrame", "evictAfterFrames", "blocking", "backend", "enabled", "occlusionCulling");
     }
 
     /** True while virtual meshes are being drawn. */
