@@ -110,7 +110,7 @@ class TypeScriptRunnerFailures(unittest.TestCase):
 
     def test_execution_budget_is_explicit_and_validated(self):
         self.assertEqual(parse(["project", "--timeout", "600"])["timeout"], 600)
-        self.assertEqual(parse(["project"])["timeout"], 180)
+        self.assertIsNone(parse(["project"])["timeout"])
         for value in ("0", "-1", "nan", "inf", "no"):
             with self.assertRaises(ValueError):
                 parse(["project", "--timeout", value])
@@ -121,6 +121,31 @@ class TypeScriptRunnerFailures(unittest.TestCase):
         self.assertEqual(result["phase"], "timeout")
         self.assertEqual(result["progress"], progress)
         self.assertEqual(result["timeout_seconds"], 10)
+        self.assertEqual(result["timeout_scope"], "process")
+        with self.assertRaises(ValueError):
+            parse(["project", "--golden", "--timeout=5"])
+
+    def test_default_budget_watches_only_valid_receipts(self):
+        def run(project, flags, root, config, **kwargs):
+            self.assertEqual(kwargs['timeout'], 180)
+            folder = (project / flags[0].split('=', 1)[1]).parent
+            self.assertEqual(kwargs['capture_log'].parent, folder)
+            count = kwargs['test_progress']
+            self.assertEqual(count(), -1)
+            for text in ('{', '[]', '{"passed":true,"failed":0,"skipped":0}'):
+                (folder / 'progress.json').write_text(text)
+                self.assertEqual(count(), -1)
+            (folder / 'progress.json').write_text('{"passed":2,"failed":1,"skipped":1,"current":"pending"}')
+            self.assertEqual(count(), 4)
+            return 124, None, 'timed out'
+        with tempfile.TemporaryDirectory() as td, patch('nova_tools.cmd_test.run_engine', side_effect=run):
+            project = Path(td)
+            (project / 'tests').mkdir()
+            (project / 'tests/unit.test.ts').write_text('export {};')
+            result = run_ts_tests(project)
+            self.assertEqual(result['phase'], 'timeout')
+            self.assertEqual(result['timeout_scope'], 'progress')
+            self.assertEqual(result['progress']['current'], 'pending')
 
     @unittest.skipUnless(exe_path().exists(), "build Dev first")
     def test_real_async_result_and_early_quit_do_not_reuse_the_previous_receipt(self):

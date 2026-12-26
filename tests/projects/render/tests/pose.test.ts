@@ -684,7 +684,7 @@ it("project deformation > streamed disjoint pose edits refit picking and draw bu
             if (f) {
                 expect(ray.indexBuilds).toBe(0);
                 expect(ray.refitTriangles).toBeLessThan(1024);
-                expect(cache.uploadedBytes - before).toBe(f===2 ? 0 : 128);
+                expect(cache.uploadedBytes - before).toBe(f===2 ? 0 : 24);
                 if (f===2) expect(ray.refitTriangles).toBe(0);
             }
         }

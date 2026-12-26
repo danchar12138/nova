@@ -48,13 +48,13 @@ it("local edits > raster, CPU picking and hybrid ray visibility follow local pos
                 else expect(value).toBeGreaterThan(0.98);
             }
             await sample(true);
-            p.setXYZ(2,0,-6,0).markUpdated(2); await sample(false,64,1);
+            p.setXYZ(2,0,-6,0).markUpdated(2); await sample(false,12,1);
             for (let i=130; i>=2; i-=2) p.setXYZ(i,0,8,0).markUpdated(i);
-            await sample(true,65*64,0,1);
-            expect(r.graphicsSnapshot()?.geometryRangeUploadBytes).toBe(hybrid ? 0 : 65*8);
+            await sample(true,65*12,0,1);
+            expect(r.graphicsSnapshot()?.geometryRangeUploadBytes).toBe(0);
             g.index!.array[2]=3; g.index!.markUpdated(2); await sample(false,4,1);
             g.index!.array[2]=2; g.index!.markUpdated(2); await sample(true,4,1);
-            uv.array[2]=1; uv.markUpdated(1); await sample(true,64,0);
+            uv.array[2]=1; uv.markUpdated(1); await sample(true,8,0);
         }
     } finally {
         r.dispose();
@@ -195,10 +195,10 @@ it("local edits > shared streams update only their owners, recover after failure
     }
     try {
         await sample(4099,true);
-        uv.array[0] = 0.5; uv.markUpdated(0); await sample(0,true,64);
+        uv.array[0] = 0.5; uv.markUpdated(0); await sample(0,true,8);
         shift(12); batch.setMatrixAt(0,new Matrix4().makeTranslation(0.1,0,0));
-        await sample(3,false,256);
-        shift(-12); batch.position.x = -0.1; await sample(3,true,256);
+        await sample(3,false,48);
+        shift(-12); batch.position.x = -0.1; await sample(3,true,48);
         await sample(0,true,0);
         const idx = g.index!, first = idx.array[0]!;
         staticBatch.position.x = 101;
@@ -209,7 +209,7 @@ it("local edits > shared streams update only their owners, recover after failure
         idx.array = idx.array.slice(0,3); idx.needsUpdate = true;
         r.render(scene,camera); expect(r.info.triangles).toBe(triangles-3);
         batch.geometry = new PlaneGeometry(1,1); await sample(4099,true);
-        shift(12); await sample(1,true,256);
+        shift(12); await sample(1,true,48);
     } finally { r.dispose(); }
 });
 

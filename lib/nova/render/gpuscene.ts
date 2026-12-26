@@ -128,8 +128,12 @@ function packIndices(g: BufferGeometry, ranges: Range[] = [{ start: 0, end: g.in
     return out;
 }
 
-/** Builds the 64-byte-per-vertex layout of common.slang. */
-function packVertices(g: BufferGeometry, channels: ReturnType<typeof vertexChannels>, ranges: Range[] = [{ start: 0, end: g.vertexCount }]): Float32Array {
+// Word offsets in nova.common. Color occupies two packed half pairs.
+const fieldOffsets = { position: 0, normal: 3, uv: 6, tangent: 8, uv1: 12, color: 14 };
+function fieldWords(field: VertexChannel): number { return field === "color" ? 2 : packedWidths[field]; }
+
+/** Pack one field for an in-place patch or all fields for a new interleaved buffer. */
+function packVertices(g: BufferGeometry, channels: ReturnType<typeof vertexChannels>, ranges: Range[] = [{ start: 0, end: g.vertexCount }], field?: VertexChannel): Float32Array {
     const [pos, nrm, uv0, uv1, tan, col] = channels;
     const fail = (why: string): never => { throw new NovaError("NV-GEOMETRY-0001", `${g.name || g.type}: ${why}`); };
     if (!pos || pos.itemSize !== 3 || pos.normalized || !pos.count) return fail("expected non-normalized XYZ position data");
@@ -139,39 +143,67 @@ function packVertices(g: BufferGeometry, channels: ReturnType<typeof vertexChann
         if (channel && (channel.count !== n || channel.itemSize < size || channel.itemSize > max))
             fail(`expected '${name}' with ${size === max ? size : `${size} or ${max}`} components for ${n} vertices`);
     }
-    const out = new Float32Array(itemCount(ranges) * VERTEX_FLOATS);
+    const words = field ? fieldWords(field) : VERTEX_FLOATS;
+    const channel = field && channels[packedChannels.indexOf(field)];
+    if (channel && channel.array instanceof Float32Array && words === channel.itemSize && ranges.length === 1 && !ranges[0]!.step)
+        return channel.array.subarray(ranges[0]!.start * words, ranges[0]!.end * words);
+    const out = new Float32Array(itemCount(ranges) * words);
     const outBits = new Uint32Array(out.buffer);
     const colScale = col && !col.normalized ? (col.array instanceof Uint8Array ? 1 / 255 : col.array instanceof Uint16Array ? 1 / 65535 : 1) : 1;
     let cursor = 0;
-    for (const { start, end } of ranges) for (let i = start; i < end; i++) {
-        const o = cursor++ * VERTEX_FLOATS;
-        out[o] = pos.getX(i); out[o + 1] = pos.getY(i); out[o + 2] = pos.getZ(i);
-        if (nrm) { out[o + 3] = attributeValue(nrm, i * 3); out[o + 4] = attributeValue(nrm, i * 3 + 1); out[o + 5] = attributeValue(nrm, i * 3 + 2); }
-        if (uv0) { out[o + 6] = attributeValue(uv0, i * 2); out[o + 7] = attributeValue(uv0, i * 2 + 1); }
-        if (tan) {
-            const t = tan.itemSize;
-            out[o + 8] = attributeValue(tan, i * t); out[o + 9] = attributeValue(tan, i * t + 1); out[o + 10] = attributeValue(tan, i * t + 2);
-            out[o + 11] = t === 4 ? attributeValue(tan, i * t + 3) : 1;
+    const offset = field ? fieldOffsets[field] : 0;
+    for (const { start, end, step = 1 } of ranges) for (let i = start; i < end; i += step) {
+        const base = cursor++ * words - offset;
+        if (!field || field === "position") {
+            const o = base + fieldOffsets.position;
+            out[o] = pos.getX(i); out[o + 1] = pos.getY(i); out[o + 2] = pos.getZ(i);
         }
-        if (uv1) { out[o + 12] = attributeValue(uv1, i * 2); out[o + 13] = attributeValue(uv1, i * 2 + 1); }
-        if (col) {
-            // Packed RG and BA half pairs. Preserve the legacy all-bits-zero sentinel for a missing attribute.
-            const c = col.itemSize;
-            outBits[o + 14] = packFiniteHalf(attributeValue(col, i * c) * colScale) | (packFiniteHalf(attributeValue(col, i * c + 1) * colScale) << 16);
-            outBits[o + 15] = packFiniteHalf(attributeValue(col, i * c + 2) * colScale) | (packFiniteHalf(c === 4 ? attributeValue(col, i * c + 3) * colScale : 1) << 16);
-            // Explicit transparent black: half -0 for alpha is numerically zero but distinct from that sentinel.
-            if ((outBits[o + 14]! | outBits[o + 15]!) === 0) outBits[o + 15] = 0x80000000;
+        if (nrm && (!field || field === "normal")) {
+            const o = base + fieldOffsets.normal;
+            out[o] = attributeValue(nrm, i * 3); out[o + 1] = attributeValue(nrm, i * 3 + 1); out[o + 2] = attributeValue(nrm, i * 3 + 2);
+        }
+        if (uv0 && (!field || field === "uv")) {
+            const o = base + fieldOffsets.uv;
+            out[o] = attributeValue(uv0, i * 2); out[o + 1] = attributeValue(uv0, i * 2 + 1);
+        }
+        if (tan && (!field || field === "tangent")) {
+            const t = tan.itemSize, o = base + fieldOffsets.tangent;
+            out[o] = attributeValue(tan, i * t); out[o + 1] = attributeValue(tan, i * t + 1); out[o + 2] = attributeValue(tan, i * t + 2);
+            out[o + 3] = t === 4 ? attributeValue(tan, i * t + 3) : 1;
+        }
+        if (uv1 && (!field || field === "uv1")) {
+            const o = base + fieldOffsets.uv1;
+            out[o] = attributeValue(uv1, i * 2); out[o + 1] = attributeValue(uv1, i * 2 + 1);
+        }
+        if (col && (!field || field === "color")) {
+            const c = col.itemSize, o = base + fieldOffsets.color;
+            outBits[o] = packFiniteHalf(attributeValue(col, i * c) * colScale) | (packFiniteHalf(attributeValue(col, i * c + 1) * colScale) << 16);
+            outBits[o + 1] = packFiniteHalf(attributeValue(col, i * c + 2) * colScale) | (packFiniteHalf(c === 4 ? attributeValue(col, i * c + 3) * colScale : 1) << 16);
+            // Negative zero distinguishes transparent black from an absent color.
+            if ((outBits[o]! | outBits[o + 1]!) === 0) outBits[o + 1] = 0x80000000;
         }
     }
     return out;
 }
 
 const directWriteLimit = 16;
-type Range = { start: number; end: number };
+type Range = { start: number; end: number; step?: number };
 
-function itemCount(ranges: Range[]): number { return ranges.reduce((n, r) => n + r.end - r.start, 0); }
+function itemCount(ranges: Range[]): number {
+    return ranges.reduce((n, r) => n + Math.ceil((r.end - r.start) / (r.step ?? 1)), 0);
+}
 
-// Copy before coalescing so positions can also feed motion history independently.
+// Only a single span can be strided. Multiple publishes before commit need a union.
+function motionUnion(batches: Range[][]): Range[] {
+    if (batches.length === 1) return batches[0]!;
+    const spans: Range[] = [];
+    for (const batch of batches) for (const r of batch) {
+        if (!r.step) spans.push(r);
+        else for (let j = r.start; j < r.end; j += r.step) spans.push({ start: j, end: j+1 });
+    }
+    return merged(spans);
+}
+
 function merged(ranges: Range[], stride = 1, alignment = 1): Range[] {
     const result: Range[] = [];
     for (const range of ranges.sort((a, b) => a.start - b.start)) {
@@ -240,7 +272,7 @@ export class GpuGeometryCache {
 
     /** @internal Release the pose owned by this view when either owner is disposed. */
     readonly releasePose = new Map<number, () => void>();
-    private readonly pendingMotion = new Map<number, Range[]>();
+    private readonly pendingMotion = new Map<number, Range[][]>();
     private readonly geometryPasses = new Map<GeometryPass, ComputePipeline>();
 
     constructor() {
@@ -403,7 +435,7 @@ export class GpuGeometryCache {
         const table = this.rangeTable(vertices, ranges);
         for (let base = 0; base < count; base += limit) {
             const length = Math.min(limit, count - base);
-            gather.dispatchThreads({ vertices, history: history.uav, table, base, length, first: ranges[0]!.start, spanCount: ranges.length }, [length]);
+            gather.dispatchThreads({ vertices, history: history.uav, table, base, length, first: ranges[0]!.start, step: ranges[0]!.step ?? 1, spanCount: ranges.length }, [length]);
             if (cpuEdit) this.gathered += length;
         }
         touch.dispatch({ buffer: history }, [1]);
@@ -419,7 +451,7 @@ export class GpuGeometryCache {
     commitMotion(): void {
         for (const [id, ranges] of this.pendingMotion) {
             const gpu = this.geometries.get(id)!.gpu;
-            this.gatherPositions(gpu.vertices, gpu.prevVertices!, merged(ranges));
+            this.gatherPositions(gpu.vertices, gpu.prevVertices!, motionUnion(ranges));
         }
         this.pendingMotion.clear();
     }
@@ -447,13 +479,16 @@ export class GpuGeometryCache {
     }
 
     // Keep short lists on the direct copy path. Dispatch once per batch for fragmented edits.
-    private writePatches(buffer: GpuBuffer, data: Float32Array | Uint32Array | Uint8Array, ranges: Range[], stride: 4 | 64): void {
-        if (ranges.length <= directWriteLimit) {
-            let offset = 0;
-            for (const {start, end} of ranges) {
-                const bytes = (end - start) * stride;
-                this.writeGeometry(buffer, new Uint8Array(data.buffer, data.byteOffset + offset, bytes), start * stride);
-                offset += bytes;
+    private writePatches(buffer: GpuBuffer, data: Float32Array | Uint32Array | Uint8Array, ranges: Range[], stride: number, fieldOffset = 0): void {
+        const pitch = stride === 4 ? 4 : 64;
+        if (ranges.length <= directWriteLimit && (pitch === stride || data.byteLength <= directWriteLimit * stride)) {
+            let offset = data.byteOffset;
+            for (const {start, end, step = 1} of ranges) {
+                const bytes = pitch === stride ? (end - start) * stride : stride;
+                for (let i = start; i < end; i += pitch === stride ? end - start : step) {
+                    this.writeGeometry(buffer, new Uint8Array(data.buffer, offset, bytes), i * pitch + fieldOffset);
+                    offset += bytes;
+                }
             }
             return;
         }
@@ -463,12 +498,13 @@ export class GpuGeometryCache {
             const next = createBuffer({ size: data.byteLength, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "geometry patches" });
             this.patchScratch?.dispose(); this.patchScratch = next;
         }
-        const table = this.rangeTable(buffer, ranges);
+        const table = this.rangeTable(this.patchScratch, ranges);
         this.writeGeometry(this.patchScratch, data);
         const count = data.byteLength / stride, limit = scatter.threadGroup[0] * 65535;
         for (let base = 0; base < count; base += limit) {
             const length = Math.min(limit, count - base);
-            scatter.dispatchThreads({ data: this.patchScratch, table, output: buffer.uav, base, length, spanCount: ranges.length, stride }, [length]);
+            scatter.dispatchThreads({ data: this.patchScratch, table, output: buffer.uav, base, length,
+                first: ranges[0]!.start, step: ranges[0]!.step ?? 1, spanCount: ranges.length, stride, fieldOffset }, [length]);
         }
         touch.dispatch({ buffer }, [1]);
     }
@@ -480,7 +516,8 @@ export class GpuGeometryCache {
      * Other attributes stay on the CPU until requested via {@link GpuGeometryCache.getAttributeBuffer}.
      * Edits marked via {@link BufferAttribute.needsUpdate} re-upload the affected buffer only. Standard
      * vertex channels share one interleaved buffer. {@link BufferAttribute.markUpdated} rewrites only changed
-     * records in place. Fragmented writes reuse GPU scratch up to the largest batch plus interval metadata
+     * fields in place, preserving other GPU fields even on the same vertex. Large field writes and
+     * fragmented writes reuse GPU scratch up to the largest batch plus interval metadata
      * (see {@link GpuGeometryCache.rangeUploadBytes}). Reacquire after edits. Vertex count changes revalidate indices.
      * Pass trackMotion=true on edits with stable vertex identities to retain prior positions on GPU (16 bytes per
      * vertex on first position change). Call {@link GpuGeometryCache.commitMotion} after all draws. Layout or
@@ -505,25 +542,25 @@ export class GpuGeometryCache {
             return previous.gpu;
         }
         // Stage and validate every changed range before modifying any GPU buffer, including mixed index/vertex edits.
-        const vertexRanges: Range[] = [], indexRanges: Range[] = [];
+        const indexRanges: Range[] = [];
         const moved = trackMotion && keepIndices && versions[0] !== previous!.channels[0];
-        const dirty: Range[] = [];
+        const fields: { field: VertexChannel; ranges: Range[] }[] = [];
+        let dirty: Range[] = [];
         const patchVertices = reusable && !keepVertices && channels.every((channel, i) => {
-            if (!channel) return true;
-            const partial = collectEdits(channel, previous.channels[i]!, vertexRanges);
-            if (i === 0 && moved) {
-                if (partial) for (const range of vertexRanges) dirty.push(range);
-                else dirty.push({ start: 0, end: g.vertexCount });
-            }
+            if (!channel || channel.version === previous.channels[i]) return true;
+            const ranges: Range[] = [];
+            const partial = collectEdits(channel, previous.channels[i]!, ranges, true);
+            if (i === 0 && moved) dirty = partial ? ranges : [{ start: 0, end: g.vertexCount }];
+            if (partial) fields.push({ field: packedChannels[i]!, ranges });
             return partial;
         });
         const patchIndices = reusable && !keepIndices && g.index && previous.index !== undefined &&
             previous.gpu.indexCount === g.indexCount && collectEdits(g.index, previous.index, indexRanges);
         const vertices = keepVertices || patchVertices ? null : channels ? packVertices(g, channels) : baked.bakedVertices;
         const indices = keepIndices || patchIndices ? null : channels ? packIndices(g) : baked.bakedIndices;
-        const vertexRuns = patchVertices ? merged(vertexRanges) : [], indexRuns = patchIndices ? merged(indexRanges) : [];
-        const vertexWrites = patchVertices ? packVertices(g, channels!, vertexRuns) : null;
-        const indexWrites = patchIndices ? packIndices(g, indexRuns) : null;
+        const vertexWrites = patchVertices ? fields.map(({field, ranges}) => ({ field, ranges,
+            data: packVertices(g, channels!, ranges, field) })) : [];
+        const indexWrites = patchIndices ? packIndices(g, indexRanges) : null;
         const accel = rayTracingSupported() ? BufferUsage.AccelInput : 0;
         const created: GpuBuffer[] = [];
         const upload = (label: string, data: Float32Array | Uint32Array, extra = 0): GpuBuffer => {
@@ -549,8 +586,9 @@ export class GpuGeometryCache {
                     entry.prevVertices = history;
                 }
             }
-            if (vertexWrites) this.writePatches(entry.vertices, vertexWrites, vertexRuns, 64);
-            if (indexWrites) this.writePatches(entry.indices, indexWrites, indexRuns, 4);
+            for (const { field, ranges, data } of vertexWrites)
+                this.writePatches(entry.vertices, data, ranges, fieldWords(field) * 4, fieldOffsets[field] * 4);
+            if (indexWrites) this.writePatches(entry.indices, indexWrites, indexRanges, 4);
             // Keep static BLASes compact. The first in-place position edit promotes the mesh
             // to an updatable BLAS. Further edits reuse its key until topology or buffers change.
             if (patchVertices && keepIndices) {
@@ -567,9 +605,9 @@ export class GpuGeometryCache {
         }
         if (!entry.prevVertices) this.pendingMotion.delete(g.id);
         else if (moved) {
-            const pending = this.pendingMotion.get(g.id) ?? [];
-            for (const range of dirty) pending.push(range);
-            this.pendingMotion.set(g.id, pending);
+            const pending = this.pendingMotion.get(g.id);
+            if (pending) pending.push(dirty);
+            else this.pendingMotion.set(g.id, [dirty]);
         }
         if (previous) this.dropPacked(previous.gpu, entry);
         this.geometries.set(g.id, { gpu: entry, layout, channels: versions, index });

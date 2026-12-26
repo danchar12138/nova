@@ -16,14 +16,14 @@ it("local edits > disjoint updates survive shared owners, lagging caches and ful
         uv.array.set([32768, 65535, 123, 0], 4); uv.markUpdated(2, 2);
         const changed = cache.getGeometry(a);
         expect(changed.vertices === first.vertices && changed.indices === first.indices).toBe(true);
-        expect(cache.uploadedBytes - before).toBe(128);
+        expect(cache.uploadedBytes - before).toBe(12 + 2*8);
         p.setXYZ(11, -1, 0, 1).markUpdated(11);
         const last = cache.getGeometry(a), lagged = late.getGeometry(a);
         expect(lagged.vertices === old.vertices).toBe(true);
-        expect(late.uploadedBytes - delayed).toBe(192);
+        expect(late.uploadedBytes - delayed).toBe(2*12 + 2*8);
         expect(cache.getGeometry(b).vertices === other.vertices).toBe(true);
         expect(cache.getAttributeBuffer(a, "position") === raw).toBe(true);
-        expect(cache.uploadedBytes - before).toBe(128 + 64 + 128 + 24);
+        expect(cache.uploadedBytes - before).toBe(4*12 + 2*8 + 24);
         const reference = Array.from(new Uint8Array(await fresh.getGeometry(a).vertices.read()));
         for (const v of [lagged.vertices, last.vertices]) expect(Array.from(new Uint8Array(await v.read()))).toEqual(reference);
         expect(Array.from(new Float32Array(await raw.read()))).toEqual(Array.from(p.array));
@@ -85,7 +85,7 @@ it("local edits > validate all changed indices before writes, refresh picking an
         g.index!.array[2] = 3; g.index!.markUpdated(2);
         const fixed = cache.getGeometry(g);
         expect(fixed.vertices === gpu.vertices && fixed.indices === gpu.indices).toBe(true);
-        expect(cache.uploadedBytes - initial).toBe(68);
+        expect(cache.uploadedBytes - initial).toBe(12 + 4);
         expect(new Uint32Array(await fixed.indices.read())[2]).toBe(3);
         expect(new Float32Array(await fixed.vertices.read())[0]).toBe(-2);
         expect(ray.intersectObject(mesh).length).toBe(1);
@@ -272,7 +272,7 @@ it("local edits > automatic range copies publish exact bits, skip holds and boun
         expect(() => attr.copyChanged(incoming, 3)).toThrow("NV-GEOMETRY-0001");
         expect(g.version).toBe(version);
         cache.getGeometry(g);
-        expect(cache.uploadedBytes - before).toBe(3*64);
+        expect(cache.uploadedBytes - before).toBe(3*12);
         expect(g.computeBoundingBox().max.y).toBe(2);
         for (let i = 0; i < 80; i++) incoming[i*3*173] = -i-2;
         const ranges = attr.copyChanged(incoming, 1);
@@ -287,7 +287,7 @@ it("local edits > automatic range copies publish exact bits, skip holds and boun
         late.getGeometry(g);
         const selected = new Set([1,401,16381]);
         for (const r of ranges) for (let i=0;i<r.count;i++) selected.add(r.start+i);
-        expect(late.uploadedBytes - before).toBe(64*selected.size);
+        expect(late.uploadedBytes - before).toBe(12*selected.size);
         const shared = new Uint8Array(12);
         shared.set([1,2,3,4]);
         const color = new BufferAttribute(shared.subarray(4), 4, true);
@@ -363,10 +363,10 @@ it("local edits > compact vertex copies validate the entire batch and keep spars
             expect(p.version).toBe(version); expect(p.getX(0)).toBe(k-1);
             expect(p.copyChanged(values,runs)).toEqual(runs);
             expect(p.copyChanged(values,runs)).toEqual([]); expect(p.version).toBe(version+1);
-            cache.getGeometry(g); expect(cache.uploadedBytes-before).toBe(256*64);
+            cache.getGeometry(g); expect(cache.uploadedBytes-before).toBe(256*12);
         }
         const before = late.uploadedBytes, snapshot = await late.readVertexChannels(late.getGeometry(g));
-        expect(late.uploadedBytes-before).toBe(256*64);
+        expect(late.uploadedBytes-before).toBe(256*12);
         expect(Array.from(snapshot.attributes.position!)).toEqual(Array.from(p.array));
     } finally { cache.dispose(); late.dispose(); }
 });
@@ -390,25 +390,25 @@ it("local edits > delayed views, motion, indices and padded raw streams preserve
         const first = fast.getGeometry(g,true);
         expect(first.vertices === old.vertices).toBe(true);
         expect(fast.getAttributeBuffer(g,"custom") === stream).toBe(true);
-        expect(fast.uploadedBytes-before).toBe(n*(64+4));
-        expect(fast.rangeUploadBytes).toBe(2*n*8);
+        expect(fast.uploadedBytes-before).toBe(n*(12+4));
+        expect(fast.rangeUploadBytes).toBe(n*8);
         const bytes = new Uint8Array(await stream.read());
         expect(bytes.length).toBe(count+3);
         expect(bytes.every((x,i)=>x===(raw.array[i]??0))).toBe(true);
         for (let i=0; i<n; i+=2) p.setXYZ(i*8,-i-1,0,0).markUpdated(i*8);
         const current = fast.getGeometry(g,true);
-        expect(fast.uploadedBytes-before).toBe(n*68+513*64);
+        expect(fast.uploadedBytes-before).toBe(n*16+513*12);
         expect(new Float32Array(await current.prevVertices!.read()).every(x=>x===0)).toBe(true);
         fast.commitMotion();
         expect(fast.historyVertices).toBe(count+n);
-        expect(fast.rangeUploadBytes).toBe((3*n+513)*8);
+        expect(fast.rangeUploadBytes).toBe(2*n*8);
         expect(g.computeBoundingBox().max.x).toBe(n-1);
         expect(g.computeBoundingBox().min.x).toBe(-n);
         const history = new Float32Array(await current.prevVertices!.read());
         expect(history.every((x,i)=>x===(i%4===0?p.getX(i/4):0))).toBe(true);
         const resumed = late.getGeometry(g);
         expect(resumed.vertices===delayed.vertices).toBe(true);
-        expect(late.uploadedBytes-later).toBe(n*64);
+        expect(late.uploadedBytes-later).toBe(n*12);
         for (const gpu of [current,resumed]) {
             const xyz = (await fast.readVertexChannels(gpu)).attributes.position!;
             expect(xyz.every((x,i)=>x===p.array[i])).toBe(true);
@@ -423,10 +423,58 @@ it("local edits > delayed views, motion, indices and padded raw streams preserve
         index.array[count-1] = 0; index.markUpdated(count-1);
         const repaired = fast.getGeometry(g,true);
         expect(repaired.prevVertices).toBe(undefined);
-        expect(fast.uploadedBytes-submitted).toBe(n*68);
+        expect(fast.uploadedBytes-submitted).toBe(n*16);
         const indices = new Uint32Array(await repaired.indices.read());
         expect(indices.every((x,i)=>x===index.array[i])).toBe(true);
         const xyz = (await fast.readVertexChannels(repaired)).attributes.position!;
         expect(xyz.every((x,i)=>x===p.array[i])).toBe(true);
     } finally { fast.dispose(); late.dispose(); }
+});
+
+it("local edits > strided channel patches preserve project GPU fields across page boundaries and delayed views", async () => {
+    const count = 1539, p = new BufferAttribute(new Float32Array(count*3),3);
+    const normal = new BufferAttribute(new Int32Array(count*3),3,true), uv = new BufferAttribute(new Uint16Array(count*2),2,true);
+    const uv1 = new BufferAttribute(new Float32Array(count*2),2), color = new BufferAttribute(new Uint8Array(count*4),4);
+    const tangent = new BufferAttribute(new Float32Array(count*3),3);
+    const g = new BufferGeometry().setAttribute("position",p).setAttribute("normal",normal).setAttribute("uv",uv)
+        .setAttribute("uv1",uv1).setAttribute("tangent",tangent).setAttribute("color",color);
+    const fast = new GpuGeometryCache(), late = new GpuGeometryCache(), fresh = new GpuGeometryCache();
+    try {
+        const version = g.version;
+        for (const step of [0,-1,0.25,NaN,Infinity,769]) expect(()=>p.markUpdated(1,3,step)).toThrow("NV-GEOMETRY-0001");
+        expect(g.version).toBe(version);
+        const buffers = [fast,late].map(c=>c.getGeometry(g,true).vertices);
+        for (const buffer of buffers) {
+            buffer.write(Float32Array.of(123,456,789,21,22),257*64+12);
+            buffer.write(Float32Array.of(99),258*64);
+        }
+        const before = fast.uploadedBytes;
+        for (let i=1;i<count;i+=2) p.setXYZ(i,i,-i,0.5);
+        p.markUpdated(1,769,2);
+        expect(g.version).toBe(version+1);
+        const first = fast.getGeometry(g,true);
+        expect(fast.uploadedBytes-before).toBe(769*12);
+        expect(fast.rangeUploadBytes).toBe(0);
+        expect(new Float32Array(await first.prevVertices!.read(257*16,4))[0]).toBe(0);
+        for (let i=0;i<count;i+=3) {
+            normal.setXYZ(i,-2147483648,1073741824,0);
+            uv.array.set([32768,65535],i*2);
+            tangent.setXYZ(i,1,-1,2);
+            color.array.set([i%255,128,255,0],i*4);
+        }
+        for (const channel of [normal,uv,tangent,color]) channel.markUpdated(0,513,3);
+        uv1.array.fill(-0.75,2*255,2*1025); uv1.markUpdated(255,770);
+        p.setXYZ(256,42,0,0).markUpdated(256);
+        const reference = new Float32Array(await fresh.getGeometry(g).vertices.read());
+        reference.set([123,456,789,21,22],257*16+3); reference[258*16] = 99;
+        const bits = new Uint32Array(reference.buffer);
+        for (const [i,c] of [fast,late].entries()) {
+            const next = c.getGeometry(g,true); c.commitMotion();
+            expect(next.vertices===buffers[i]).toBe(true);
+            const current = new Uint32Array(await next.vertices.read());
+            expect(current.every((word,j)=>word===bits[j])).toBe(true);
+            const history = new Float32Array(await next.prevVertices!.read());
+            expect(history.every((v,j)=>j%4===3 ? v===0 : v===reference[Math.floor(j/4)*16+j%4])).toBe(true);
+        }
+    } finally { fast.dispose(); late.dispose(); fresh.dispose(); }
 });

@@ -47,43 +47,92 @@ export function attributeValue(attr: BufferAttribute, index: number): number {
 }
 
 // Each consumer reads from its own revision. No consumer clears another's pending edits.
-type Edit = { start: number; end: number };
-// A number means every item in this subtree was written at that revision. Split only at
-// edit boundaries. Space depends on the stream, never on how many frames a view skipped.
-type Revisions = number | { left: Revisions; right: Revisions; oldest: number; newest: number };
-const changes = new WeakMap<BufferAttribute, { base: number; version: number; root: Revisions }>();
+type Edit = { start: number; end: number; step?: number };
+// Uniform pages cost one revision. Split only the pages that have partial writes.
+// A whole-stream mark supersedes older pages without invalidating GPU buffer identity.
+const pageSize = 256;
+type Page = number | { newest: number; items: Float64Array };
+type History = {
+    base: number; version: number; whole: number; pages: Page[];
+    // Adjacent consumers can use the publication directly. A zero step means multiple runs.
+    start: number; end: number; step: number;
+};
+const changes = new WeakMap<BufferAttribute, History>();
 
-function stamp(node: Revisions, first: number, last: number, edit: Edit, version: number): Revisions {
-    if (edit.start <= first && last <= edit.end) return version;
-    const mid = Math.floor((first + last) / 2);
-    if (typeof node === "number") node = { left: node, right: node, oldest: node, newest: node };
-    if (edit.start < mid) node.left = stamp(node.left, first, mid, edit, version);
-    if (edit.end > mid) node.right = stamp(node.right, mid, last, edit, version);
-    if (node.left === node.right) return node.left;
-    node.oldest = Math.min(typeof node.left === "number" ? node.left : node.left.oldest,
-        typeof node.right === "number" ? node.right : node.right.oldest);
-    node.newest = version;
-    return node;
+function stamp(history: History, start: number, end: number, step = 1): void {
+    const { pages, version } = history;
+    while (start < end) {
+        const index = Math.floor(start / pageSize), first = index * pageSize;
+        const stop = Math.min(end, first + pageSize);
+        if (step === 1 && start === first && stop === first + pageSize) {
+            pages[index] = version;
+            start = stop;
+            continue;
+        }
+        let page = pages[index] ?? history.whole;
+        if (typeof page === "number") pages[index] = page = { newest: version, items: new Float64Array(pageSize).fill(page) };
+        page.newest = version;
+        if (step === 1 && stop > start + 1) {
+            page.items.fill(version, start - first, stop - first);
+            start = stop;
+        } else {
+            for (; start < stop; start += step) page.items[start - first] = version;
+        }
+    }
 }
 
 /** @internal Append complete item ranges since a cache revision, or return false for full refresh. */
-export function collectEdits(attribute: BufferAttribute, version: number, out: Edit[]): boolean {
+export function collectEdits(attribute: BufferAttribute, version: number, out: Edit[], compact = false): boolean {
     if (attribute.version === version) return true;
     const history = changes.get(attribute);
     if (!history || history.version !== attribute.version || version < history.base || version > history.version) return false;
-    const initial = out.length;
-    function visit(node: Revisions, start: number, end: number): void {
-        if ((typeof node === "number" ? node : node.newest) <= version) return;
-        if (typeof node === "number" || node.oldest > version) {
-            if (out.length > initial && out[out.length-1]!.end === start) out[out.length-1]!.end = end;
-            else out.push({ start, end });
-            return;
-        }
-        const mid = Math.floor((start + end) / 2);
-        visit(node.left, start, mid);
-        visit(node.right, mid, end);
+    const count = attribute.count;
+    if (version < history.whole) {
+        out.push({ start: 0, end: count });
+        return true;
     }
-    visit(history.root, 0, attribute.count);
+    if (version === history.version - 1 && history.step && (compact || history.step === 1)) {
+        out.push({ start: history.start, end: history.end, step: history.step === 1 ? undefined : history.step });
+        return true;
+    }
+    // GPU patches can express a regular sequence as one strided dispatch. If the pattern
+    // breaks, expand it once and keep using the ordinary sorted contiguous ranges.
+    let last: Edit | undefined;
+    const append = (start: number, end: number) => {
+        if (compact && last) {
+            const step = start - last.end + 1;
+            if (end === start + 1 && step > 1 && (last.step === step || last.end === last.start + 1)) {
+                last.step = step;
+                last.end = end;
+                return;
+            }
+            compact = false;
+            if (last.step) {
+                out.pop();
+                const pattern = last;
+                for (let j = pattern.start; j < pattern.end; j += pattern.step!) out.push(last = { start: j, end: j + 1 });
+            }
+        }
+        if (last && last.end === start) last.end = end;
+        else out.push(last = { start, end });
+    };
+    const pages = history.pages;
+    for (let i = 0; i < pages.length; i++) {
+        const page = pages[i];
+        if (page === undefined || (typeof page === "number" ? page : page.newest) <= version) continue;
+        const first = i * pageSize, size = Math.min(count - first, pageSize);
+        if (typeof page === "number") append(first, first + size);
+        else {
+            const items = page.items;
+            let j = 0;
+            while (j < size) {
+                while (j < size && items[j] <= version) j++;
+                const start = j;
+                while (j < size && items[j] > version) j++;
+                if (j > start) append(first + start, first + j);
+            }
+        }
+    }
     return true;
 }
 
@@ -106,26 +155,34 @@ export class BufferAttribute {
      * Start and count use zero-based vertex or index items. No needsUpdate or reset required.
      * See {@link GpuGeometryCache.uploadedBytes} or {@link Renderer.graphicsSnapshot} for upload costs.
      * Bounds and index groupings invalidate as for a full edit. Each cache merges overlapping ranges.
-     * For dense edits one covering range costs fewer CPU calls and can upload unchanged items within it.
-     * Each view tracks its own revision. Full changes or layout changes require a full refresh.
+     * step is the positive spacing in items. One call publishes one revision for count items at
+     * start + i * step. Gaps stay untouched. E.g. markUpdated(0, 100, 2) marks items 0, 2, …, 198.
+     * Each view tracks its own revision. Partially edited pages retain 8 bytes per item in blocks of 256.
+     * Full changes or layout changes require a full refresh.
      * NV-GEOMETRY-0001 rejects empty, fractional or out-of-bounds ranges before invalidation.
      * @example
      * positions.array.set(updatedXYZ, firstVertex * 3);
      * positions.markUpdated(firstVertex, updatedXYZ.length / 3);
      */
-    markUpdated(start: number, count = 1): void {
-        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(count) || start < 0 || count < 1 || start + count > this.count)
-            throw new NovaError("NV-GEOMETRY-0001", `markUpdated expects an item range inside [0, ${this.count}), got start=${start} count=${count}`);
-        this.publish([{ start, end: start + count }]);
+    markUpdated(start: number, count = 1, step = 1): void {
+        const end = start + (count - 1) * step + 1;
+        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(count) || !Number.isSafeInteger(step) ||
+            start < 0 || count < 1 || step < 1 || end > this.count)
+            throw new NovaError("NV-GEOMETRY-0001", `markUpdated expects an item range inside [0, ${this.count}), got start=${start} count=${count} step=${step}`);
+        const history = this.nextRevision();
+        history.start = start; history.end = end; history.step = count === 1 ? 1 : step;
+        if (start === 0 && step === 1 && end === this.count) {
+            history.whole = history.version;
+            history.pages = [];
+        } else stamp(history, start, end, step);
+        this.invalidate();
     }
-    private publish(edits: Edit[]): void {
-        if (!edits.length) return;
+    private nextRevision(): History {
         let history = changes.get(this);
         if (!history || history.version !== this.version)
-            changes.set(this, history = { base: this.version, version: this.version, root: this.version });
+            changes.set(this, history = { base: this.version, version: this.version, whole: this.version, pages: [], start: 0, end: 0, step: 0 });
         history.version++;
-        for (const edit of edits) history.root = stamp(history.root, 0, this.count, edit, history.version);
-        this.invalidate();
+        return history;
     }
     /** Compare and copy incoming items into this attribute (差异更新、局部上传). Use for a new array
      * whose changed regions are unknown, including GPU readback. For edits already made in place use
@@ -145,13 +202,13 @@ export class BufferAttribute {
         if (!ArrayBuffer.isView(source) || source.constructor !== array.constructor || source.length % itemSize)
             throw new NovaError("NV-GEOMETRY-0001", `copyChanged needs matching ${array.constructor.name} items of width ${itemSize}`);
         const items = source.length / itemSize;
-        const edits: Edit[] = [], result: { start: number; count: number }[] = [];
+        const result: { start: number; count: number }[] = [];
         const copy = (data: TypedArray, first: number) => {
             const offset = first * itemSize;
             const bounds = native.geometryCopyChanged(data, array.subarray(offset, offset + data.length), itemSize * array.BYTES_PER_ELEMENT);
             for (let i = 0; i < bounds.length; i += 2) {
                 const start = first + bounds[i]!, end = first + bounds[i+1]!;
-                edits.push({start, end}); result.push({ start, count: end - start });
+                result.push({ start, count: end - start });
             }
         };
         if (typeof start === "number") {
@@ -174,7 +231,12 @@ export class BufferAttribute {
                 copy(source.subarray(offset, next), r.start); offset = next;
             }
         }
-        this.publish(edits);
+        if (result.length) {
+            const history = this.nextRevision();
+            history.step = 0;
+            for (const edit of result) stamp(history, edit.start, edit.start + edit.count);
+            this.invalidate();
+        }
         return result;
     }
     private invalidate(): void {

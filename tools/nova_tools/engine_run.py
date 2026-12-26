@@ -31,43 +31,58 @@ def default_seed(args):
     return [] if any(a.startswith(("input=", "seed=")) for a in args) else ["seed=1"]
 
 
-def _run_capture(command, log_path, timeout):
-    """Watch actual simulation, completed file and sheet progress. Unrelated log traffic cannot reset the timer."""
+def _capture_advanced(events, frames):
+    advanced = False
+    for line in events:
+        for prefix in (b'[info] app: stats: frame ', b'[info] image: contact sheet: frame ',
+                       b'[info] gpu: screenshot written: '):
+            if line.startswith(prefix):
+                value = line[len(prefix):].split(b' ', 1)[0] if b'frame ' in prefix else line.strip()
+                if frames.get(prefix) != value:
+                    advanced = True
+                    frames[prefix] = value
+                break
+    return advanced
+
+
+def _run_observed(command, log_path, timeout, test_progress=None):
+    """A test advances by completed cases only. Frame and file messages belong to capture only."""
     with log_path.open('wb') as sink, log_path.open('rb') as events, subprocess.Popen(
             command, stdout=subprocess.PIPE, stderr=sink, encoding='utf-8', errors='replace') as proc:
         last = time.monotonic()
         frames = {}
+        completed = -1
+        interval = min(10, timeout / 4 if test_progress is not None else timeout)
         try:
             while True:
                 try:
-                    stdout, _ = proc.communicate(timeout=min(10, timeout))
+                    stdout, _ = proc.communicate(timeout=interval)
                     return proc.returncode, last_json(stdout), log_path.read_text(encoding='utf-8', errors='replace')
                 except subprocess.TimeoutExpired:
-                    for line in events:
-                        for prefix in (b'[info] app: stats: frame ', b'[info] image: contact sheet: frame ',
-                                       b'[info] gpu: screenshot written: '):
-                            if line.startswith(prefix):
-                                value = line[len(prefix):].split(b' ', 1)[0] if b'frame ' in prefix else line.strip()
-                                if frames.get(prefix) != value:
-                                    last = time.monotonic()
-                                    frames[prefix] = value
-                                break
+                    if test_progress is not None:
+                        count = test_progress()
+                        if count > completed:
+                            completed = count
+                            last = time.monotonic()
+                    elif _capture_advanced(events, frames):
+                        last = time.monotonic()
                     if time.monotonic() - last >= timeout:
                         proc.kill()
                         proc.communicate()
                         text = log_path.read_text(encoding='utf-8', errors='replace')
-                        return 124, None, f'timeout after {timeout}s without observed capture progress\n{text}'
+                        kind = 'test' if test_progress is not None else 'capture'
+                        return 124, None, f'timeout after {timeout}s without observed {kind} progress\n{text}'
         except BaseException:
             proc.kill()
             proc.communicate()
             raise
 
 
-def run_engine(project, args, root=REPO, config="dev", timeout=300, *, capture_log=None):
+def run_engine(project, args, root=REPO, config="dev", timeout=300, *, capture_log=None, test_progress=None):
     """Runs `nova run` to completion. Returns (exit code, summary dict or None, stderr text)."""
     command = [str(exe_path(root, config)), "run", str(project), *args]
     if capture_log is not None and timeout is not None:
-        return _run_capture(command, capture_log, timeout)
+        return _run_observed(command, capture_log, timeout, test_progress)
     try:
         proc = subprocess.run(command, capture_output=True,
                               encoding="utf-8", errors="replace", timeout=timeout)

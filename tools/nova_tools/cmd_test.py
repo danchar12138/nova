@@ -5,7 +5,7 @@
     nova test <project> --golden           compare the project's golden screenshot with FLIP (exit 2 on a difference)
     nova test <project> --update-golden    write the reference image
     --test-upscaler taa|off               explicit startup override for headless project tests only, never golden images
-    --timeout SECONDS                    TS process budget including startup and shader compilation (default 180)
+    --timeout SECONDS                    total TS process budget, replacing the default per-test progress timeout
     options: --config dev|debug|...  (default dev)
 
 Golden images: nova.json has  "golden": {"frame": 30, "flip_max": 0.01}  and the reference is <project>/golden/default.png.
@@ -25,15 +25,17 @@ from .engine_run import default_seed, exe_path, flip_compare, flip_path, run_eng
 
 EXIT_FAILED = 2
 LIB_TESTS = "tests/projects/lib-tests"
+TEST_IDLE_SECONDS = 180
 
 
 def command_parser():
     from .contracts import Parser
-    p = Parser(prog='nova test', description='Without PROJECT in a checkout, run engine tests. Timeout covers the TS process.')
+    p = Parser(prog='nova test', description='Without PROJECT in a checkout, run engine tests. '
+               f'Default TS timeout is {TEST_IDLE_SECONDS}s without starting or completing a test.')
     p.add_argument('project', nargs='?')
     p.add_argument('--filter', default='')
     p.add_argument('--test-upscaler', dest='upscaler', choices=['taa', 'off'])
-    p.add_argument('--timeout', type=float, default=180, help='positive seconds')
+    p.add_argument('--timeout', type=float, help='total TS process seconds including startup, replaces the progress timeout')
     p.add_argument('--config', choices=CONFIGS, default='dev')
     p.add_argument('--golden', action='store_true')
     p.add_argument('--update-golden', dest='update', action='store_true')
@@ -42,12 +44,12 @@ def command_parser():
 
 def parse(rest):
     opts = vars(command_parser().parse_args(rest))
-    if not math.isfinite(opts['timeout']) or opts['timeout'] <= 0:
+    if opts['timeout'] is not None and (not math.isfinite(opts['timeout']) or opts['timeout'] <= 0):
         raise ValueError('--timeout requires finite positive seconds')
     opts['golden'] |= opts['update']
     if opts["upscaler"] and (opts["golden"] or not opts["project"]):
         raise ValueError("--test-upscaler is only for project TS tests, never golden images")
-    if opts["golden"] and "--timeout" in rest:
+    if opts["golden"] and opts["timeout"] is not None:
         raise ValueError("--timeout applies to TS tests")
     if opts["filter"] and opts["golden"]:
         raise ValueError("--filter only selects TS tests, not golden images")
@@ -59,9 +61,12 @@ def find_tests(project):
     return sorted(tests.rglob("*.test.ts")) if tests.is_dir() else []
 
 
-def run_ts_tests(project, root=REPO, config="dev", text_filter="", timeout=180, *, upscaler=None):
+def run_ts_tests(project, root=REPO, config="dev", text_filter="", timeout=None, *, upscaler=None):
     """Runs the project's TS tests in the engine. Returns {"passed","failed","skipped","tests":[...]} or {"error": ...}."""
     project = Path(project).resolve()
+    idle = timeout is None
+    if idle:
+        timeout = TEST_IDLE_SECONDS
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("expected finite positive test timeout")
     if upscaler not in (None, "taa", "off"):
@@ -92,19 +97,38 @@ def run_ts_tests(project, root=REPO, config="dev", text_filter="", timeout=180, 
 
         def last_progress():
             try:
-                return json.loads((folder / "progress.json").read_bytes())
+                state = json.loads((folder / "progress.json").read_bytes())
+                return state if isinstance(state, dict) else None
             except (OSError, ValueError):
                 return None
 
+        def completed():
+            state = last_progress() or {}
+            counts = [state.get(k) for k in ("passed", "failed", "skipped")]
+            return sum(counts) if all(type(n) is int and n >= 0 for n in counts) else -1
+
+        engine_log = folder / "engine.stderr.log"
+
         def describe():
             state = last_progress() or {}
-            return (f"{state.get('passed', 0)} passed, {state.get('failed', 0)} failed, "
-                    f"current {state.get('current', 'starting')}")
+            detail = (f"{state.get('passed', 0)} passed, {state.get('failed', 0)} failed, "
+                      f"current {state.get('current', 'starting')}")
+            try:
+                with engine_log.open('rb') as stream:
+                    stream.seek(max(0, engine_log.stat().st_size - 1024))
+                    lines = stream.read(1024).splitlines()
+                if lines and lines[-1].startswith(b'[info] shader:'):
+                    detail += ', last shader log ' + lines[-1][14:174].decode('utf-8', errors='replace').strip()
+            except OSError:
+                pass
+            return detail
 
-        log(f"test: {project.name}, {config} process budget {timeout:g}s")
+        budget = "progress timeout" if idle else "process budget"
+        log(f"test: {project.name}, {config} {budget} {timeout:g}s")
+        watch = {"capture_log": engine_log, "test_progress": completed} if idle else {}
         try:
             with progress(f"test: {project.name}", describe):
-                code, final, err = run_engine(project, flags, root, config, timeout=timeout)
+                code, final, err = run_engine(project, flags, root, config, timeout=timeout, **watch)
         except OSError as exc:
             return {"error": f"the engine did not start ({exc})", "phase": "startup"}
         (base / "run.stderr.txt").write_text(err, encoding="utf-8")
@@ -117,7 +141,8 @@ def run_ts_tests(project, root=REPO, config="dev", text_filter="", timeout=180, 
             if not upscaler and (final or {}).get("error") == "NV-UPSCALE-0003" and "upscaler=dlss" in diagnostic:
                 diagnostic += "\nFor logic tests only, explicitly retry with --test-upscaler taa. This does not verify DLSS."
             return {"error": f"the engine did not finish the tests (exit {code}): {(final or {}).get('message', '')}\n{diagnostic}",
-                    "phase": phase, "engine_exit": code, "engine": final, "timeout_seconds": timeout, "progress": last_progress()}
+                    "phase": phase, "engine_exit": code, "engine": final, "timeout_seconds": timeout,
+                    "timeout_scope": "progress" if idle else "process", "progress": last_progress()}
         try:
             report = json.loads(path.read_bytes())
             if (not isinstance(report, dict) or report.get('done') is not True or not isinstance(report.get('tests'), list)

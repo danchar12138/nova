@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from .engine_run import _run_capture, run_engine
+from .engine_run import _run_observed, run_engine
 
 
 class EngineTimeout(unittest.TestCase):
@@ -26,6 +26,21 @@ class EngineTimeout(unittest.TestCase):
             self.assertEqual(run_engine("project", [], timeout=None), (0, {"exit": 0}, ""))
             self.assertIsNone(mock.call_args.kwargs["timeout"])
 
+    def test_test_budget_advances_only_on_new_completions(self):
+        with TemporaryDirectory() as folder:
+            log = Path(folder) / "engine.stderr.log"
+            script = ("import time, sys\nfor n in range(20):\n"
+                      " print('[info] app: stats: frame', n, file=sys.stderr, flush=True); time.sleep(0.05)\n"
+                      "print('{\"exit\":0}')")
+            command = [sys.executable, '-c', script]
+            code, result, text = _run_observed(command, log, 0.4, iter(range(100)).__next__)
+            self.assertEqual((code, result), (0, {'exit': 0}), text)
+            counts = iter([0, 1, -1, 1, 0])
+            code, result, text = _run_observed(command, log, 0.3, lambda: next(counts, 1))
+            self.assertEqual((code, result), (124, None))
+            self.assertIn('without observed test progress', text)
+            self.assertIn('stats: frame', text)
+
     def test_capture_extends_for_progress_but_not_repeated_stats_or_unrelated_logs(self):
         with TemporaryDirectory() as folder:
             log = Path(folder) / "engine.stderr.log"
@@ -34,12 +49,12 @@ class EngineTimeout(unittest.TestCase):
                       "'image: contact sheet: frame 1 of 2', 'image: contact sheet: frame 2 of 2']:\n"
                       " print('[info]', line, file=sys.stderr, flush=True); time.sleep(0.18)\n"
                       "print('{\"exit\":0}')")
-            code, result, text = _run_capture([sys.executable, '-c', script], log, 0.45)
+            code, result, text = _run_observed([sys.executable, '-c', script], log, 0.45)
             self.assertEqual((code, result), (0, {'exit': 0}), text)
             script = ("import time, sys\nfor n in range(50):\n"
                       " print('[info] app: stats: frame 10 private_mb', n, file=sys.stderr, flush=True)\n"
                       " print('noise', n, file=sys.stderr, flush=True); time.sleep(0.06)")
-            code, result, text = _run_capture([sys.executable, '-c', script], log, 0.3)
+            code, result, text = _run_observed([sys.executable, '-c', script], log, 0.3)
             self.assertEqual((code, result), (124, None))
             self.assertIn('without observed capture progress', text)
             self.assertIn('noise', text)

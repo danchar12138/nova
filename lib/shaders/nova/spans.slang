@@ -1,7 +1,7 @@
 // Map a compact item index back to its original stream. Single runs need no table.
-uint spanIndex(DescriptorHandle<ByteAddressBuffer> table, uint first, uint count, uint i)
+uint spanIndex(DescriptorHandle<ByteAddressBuffer> table, uint first, uint count, uint i, uint step = 1u)
 {
-    if (count <= 1u) return first + i;
+    if (count <= 1u) return first + i * step;
     uint lo = 0u, hi = count;
     while (lo + 1u < hi)
     {
