@@ -143,6 +143,7 @@ export class Atmosphere {
     private envKey = "";
     private readonly envSun = new Vector3(0, -1, 0);
     private aerialEffect: AerialPerspective | null = null;
+    private aerialFrame = -1;
     private disposed = false;
 
     constructor() {
@@ -324,6 +325,7 @@ export class Atmosphere {
      * height in meters.
      */
     update(cache: EnvironmentCache, observerHeight: number): EnvironmentGpu | null {
+        this.aerialFrame = -1;
         this.createTextures();
         this.pack();
         const key = this.lutKey();
@@ -383,6 +385,16 @@ export class Atmosphere {
             atm: this.data, frame: ctx.frameBuffer, scatterOut: this.aerialScatter!.uav, transOut: this.aerialTransmittance!.uav,
             lutT: this.transmittance, lutMs: this.multiScatter, samp: this.sampler, focal: [ctx.focal[0], ctx.focal[1]],
         }, [AERIAL_SIZE, AERIAL_SIZE]);
+        this.aerialFrame = ctx.frame;
+        return this.compositeAerialPerspective(ctx, input);
+    }
+
+    /** Apply an already built aerial volume to another depth projection of the same view.
+     * Call {@link Atmosphere.applyAerialPerspective} first for each new view. */
+    compositeAerialPerspective(ctx: PostContext, input: GpuTexture): GpuTexture {
+        if (!this.enabled || !this.transmittance || !ctx.perspective) return input;
+        if (this.aerialFrame !== ctx.frame)
+            throw new NovaError("NV-RENDER-0001", "call Atmosphere.applyAerialPerspective for this view before reusing the aerial volume");
         const output = ctx.acquire(input.width, input.height);
         this.pipeline("nova/atmo_apply.slang", "main").dispatchThreads({
             frame: ctx.frameBuffer, linearDepth: ctx.linearDepth(), input, output: output.uav, scatter: this.aerialScatter, trans: this.aerialTransmittance,
@@ -441,5 +453,10 @@ export class AerialPerspective extends PostEffect {
 
     apply(ctx: PostContext, input: GpuTexture): GpuTexture {
         return this.atmosphere.applyAerialPerspective(ctx, input);
+    }
+
+    /** Reuse the current view's volume at the new projection depth. */
+    applyAdditionalSample(ctx: PostContext, input: GpuTexture): GpuTexture {
+        return this.atmosphere.compositeAerialPerspective(ctx, input);
     }
 }

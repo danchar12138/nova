@@ -188,6 +188,54 @@ it("exact graphics > coverage keeps sky behind moving fine geometry at every pro
     } finally { fast.dispose(); full.dispose(); }
 });
 
+it("exact graphics > spatial haze reuses volumes across independently occluded projections and moving frames", async () => {
+    const scene = new Scene(), camera = new PerspectiveCamera(90,1,.01,100);
+    const back = new Mesh(new PlaneGeometry(48,48), new MeshBasicMaterial({color:new Color(1,0,.2)}));
+    const edge = new Mesh(new PlaneGeometry(.24,6), new MeshBasicMaterial({color:new Color(0,1,0)}));
+    const glass = new Mesh(new PlaneGeometry(9,9), new MeshBasicMaterial({color:new Color(0,0,1), transparent:true, opacity:.4}));
+    back.position.z = -18; edge.position.z = -5; glass.position.z = -8; scene.add(back,edge,glass);
+    const shifts = SpatialResolve.rotated4();
+    const fast = view(), full = view(), singles = shifts.map(() => view()), all = [fast,full,...singles];
+    try {
+        for (const [index,r] of all.entries()) {
+            r.antialiasing = index === 0 ? {coverage:shifts} : index === 1 ? shifts : [shifts[index-2]!];
+            r.ssr.enabled = false;
+            const fog = r.fog;
+            fog.enabled = true; fog.rayTracedSun = false; fog.resolution = [12,12,24];
+            fog.density = .08; fog.heightFalloff = .35; fog.albedo = [0,0,0];
+        }
+        for (const x of [0,.06,.17,-.09]) {
+            edge.position.x = x; camera.position.y = x;
+            for (const r of all) r.render(scene,camera);
+            const images = await Promise.all(all.map(r => linearSceneRgb(r)));
+            for (const [index,r] of [fast,full].entries()) {
+                const reference = images.slice(2);
+                const error = images[index]!.map((v,k) => Math.abs(v - reference.reduce((a,b) => a+b[k]!,0)/4));
+                expect(Math.max(...error)).toBeLessThan(.002);
+                expect(r.graphicsSnapshot()!.hazePasses).toBe(4);
+            }
+            expect(fast.graphicsSnapshot()!.spatialScratchBytes).toBe(32*32*3*16);
+        }
+        const calls: number[] = [], motion = new Set<GpuTexture>();
+        fast.effects.add(new class extends PostEffect {
+            readonly name = "prefix";
+            apply(ctx: PostContext, input: GpuTexture) { calls.push(-1); motion.add(ctx.motion); return input; }
+            applyAdditionalSample(ctx: PostContext, input: GpuTexture) { calls.push(ctx.sample!.index); motion.add(ctx.motion); return input; }
+        },"fog");
+        fast.render(scene,camera);
+        expect(calls).toEqual([-1,1,2,3]); expect(motion.size).toBe(4);
+        expect(fast.graphicsSnapshot()!.spatialScratchBytes).toBe(32*32*3*20);
+        fast.effects.remove("prefix");
+        glass.visible = false; fast.render(scene,camera);
+        expect(fast.graphicsSnapshot()!.hazePasses).toBe(0);
+        glass.visible = true; fast.effects.add(new class extends PostEffect {
+            readonly name = "once";
+            apply(_: PostContext, input: GpuTexture) { return input; }
+        },"fog");
+        expect(() => fast.render(scene,camera)).toThrow("applyAdditionalSample");
+    } finally { for (const r of all) r.dispose(); }
+});
+
 it("exact graphics > atmospheric coverage switches between direct sky and layered forward with moving HDR edges", async () => {
     const fast = view(), full = view(), scene = new Scene(), camera = new PerspectiveCamera(60, 1, .01, 1000);
     const panel = new Mesh(new PlaneGeometry(2, 6), new MeshBasicMaterial({color: new Color(6,.5,2)}));
@@ -197,7 +245,7 @@ it("exact graphics > atmospheric coverage switches between direct sky and layere
     const sky = [new Atmosphere(),new Atmosphere()];
     try {
         for (const [i,r] of [fast,full].entries()) {
-            const a = sky[i]!; a.aerialPerspective = a.lightScene = false; a.sunAngularDiameter = .12;
+            const a = sky[i]!; a.lightScene = false; a.sunAngularDiameter = .12;
             r.atmosphere = a;
         }
         const base = SpatialResolve.rotated4();
@@ -207,6 +255,7 @@ it("exact graphics > atmospheric coverage switches between direct sky and layere
             const shifts = Array.from({length:n},(_,i) => base[i%4]!);
             fast.antialiasing = {coverage:shifts,perSample:[panel.material]}; full.antialiasing = shifts;
             const layers = step%2 === 1;
+            for (const a of sky) a.aerialPerspective = step === 3 || step === 5;
             camera.position.set(.03*step, step*.23, .11);
             for (const a of sky) a.setSunElevation(4+step, -4+step);
             panel.position.set(.95, camera.position.y, -12);

@@ -367,8 +367,6 @@ export class VolumetricFog extends PostEffect {
         const range = `${this.historyKey(ctx, near, far, volumes.key)},${this.localShadowRays},${this.localShadows},${this.rayTracedSun}`;
         // The history only helps when it is of the previous frame and of the same grid and range (focal changes with the field of view).
         const useHistory = !recreated && this.lastFrame === ctx.frame - 1 && range === this.lastRange;
-        this.lastRange = range;
-        this.lastFrame = ctx.frame;
         const inputs = this.inputs;
         this.packParams(ctx, volumes.count, grid, near, far, useHistory ? Math.min(1, Math.max(0.02, this.temporalWeight)) : 1, 0, 0);
 
@@ -383,12 +381,26 @@ export class VolumetricFog extends PostEffect {
             output: cur.uav, history, samp: this.sampler,
         }, grid);
         integrate.dispatchThreads({ fog: this.params, volume: cur, output: this.integrated!.uav }, [grid[0], grid[1]]);
+        this.current = 1 - this.current;
+        this.lastRange = range;
+        this.lastFrame = ctx.frame;
+        return this.composite(ctx, input);
+    }
+
+    /** Composite another projection of this frame using its own depth and the already integrated volume.
+     * Reuses the first projection's lighting. Does not advance the temporal filter. */
+    applyAdditionalSample(ctx: PostContext, input: GpuTexture): GpuTexture {
+        return this.composite(ctx, input);
+    }
+
+    private composite(ctx: PostContext, input: GpuTexture): GpuTexture {
+        if (this.lastFrame !== ctx.frame || !this.integrated || !this.applyPipeline || this.reference)
+            throw new NovaError("NV-RENDER-0001", "fog requires an integrated volume from this frame before additional samples");
         const output = ctx.acquire(input.width, input.height);
         this.applyPipeline.dispatchThreads({
             frame: ctx.frameBuffer, fog: this.params, linearDepth: ctx.linearDepth(), input, output: output.uav, integrated: this.integrated,
             exposureState: ctx.exposure, samp: this.sampler, size: [input.width, input.height],
         }, [input.width, input.height]);
-        this.current = 1 - this.current;
         return output;
     }
 

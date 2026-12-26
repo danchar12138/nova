@@ -44,7 +44,7 @@ import { RefractionSource } from "./refraction";
 import { ScreenSpaceReflections } from "./ssr";
 import { Decal } from "../scene/decal";
 import { AmbientOcclusion } from "./ao";
-import { Atmosphere, type ReferenceAtmosphereInputs } from "./atmosphere";
+import { AerialPerspective, Atmosphere, type ReferenceAtmosphereInputs } from "./atmosphere";
 import { VolumetricFog } from "./fog";
 import { PostResources, PostStack, type PhysicalCameraSettings, type PostContext, type PostEffect } from "./post";
 import { ForwardHaze } from "./haze";
@@ -308,7 +308,9 @@ export class Renderer {
      * Both paths share shadows, GI and animation. Last projection supplies depth, picking and motion (opaque
      * centroid if shared). For depth or motion dependent effects before averaging see {@link sampleEffects}.
      * Incompatible with vendor upscaling, frame generation, look data, virtual geometry,
-     * accumulated hair/skin or haze before transparency. See {@link CoverageSamples} and {@link SpatialResolve}.
+     * accumulated hair/skin or reference fog before transparency. For transparent surfaces, volumetric fog
+     * and aerial perspective (体积雾、透明物体) share one volume per view and composite per projection.
+     * Earlier effects must support {@link PostEffect.applyAdditionalSample}. See {@link CoverageSamples}.
      * @example renderer.antialiasing = { jitter: [dx, dy], temporalBlend: weight };
      * @example renderer.mode = "raster"; renderer.antialiasing = {coverage: SpatialResolve.rotated4(), perSample: [mesh.material]};
      * @example renderer.mode = "raster"; renderer.antialiasing = {samples: SpatialResolve.rotated4(), temporalBlend: 0.6};
@@ -439,7 +441,9 @@ export class Renderer {
     private sampleEffectPasses = 0;
     private depthRevision = 0;
     /** Once on the HDR scene at render resolution after spatial averaging, before TAA and upscaling.
-     * Fog and aerial perspective can precede transparency. For all projected depths use {@link sampleEffects}. */
+     * With transparent surfaces, the prefix through fog and aerial perspective runs before blending on
+     * each projection. Custom effects in that prefix require {@link PostEffect.applyAdditionalSample} for
+     * multisampling and retain 4 more bytes/pixel per extra shared layer for motion. See {@link sampleEffects}. */
     readonly effects = new PostStack();
     /** Once on the anti-aliased HDR image at output resolution before tone mapping. Spatial depth and motion
      * belong to the last projection. For aligned color and depth on each projection use {@link sampleEffects}. */
@@ -641,6 +645,8 @@ export class Renderer {
     private readonly forwardPipelines = new Map<string, GraphicsPipeline>();
     /** Fog and aerial perspective for blended surfaces (see haze.ts): the effects that run before them this frame, null when the frame has none. */
     private hazePrefix: Set<PostEffect> | null = null;
+    private hazePasses = 0;
+    private hazeMotion = false;
     private haze: ForwardHaze | null = null;
     private forwardList: Array<{ params?: Record<string, unknown>; index: number; indexCount: number; material: Material; distance: number }> = [];
     private shadows!: CascadedShadows;
@@ -1011,7 +1017,7 @@ export class Renderer {
     private prepareLayers(count: number, needed: boolean): void {
         const previous = this.layers ?? this.idleLayers;
         const retain = count > 0 && !needed && this.layers?.color.length === count;
-        const motions = this.sampleEffectsActive ? count : 0;
+        const motions = needed && (this.sampleEffectsActive || this.hazeMotion) ? count : 0;
         if (previous) while (previous.motion.length > motions) previous.motion.pop()!.dispose();
         this.idleLayers = retain ? previous : undefined;
         this.layers = undefined;
@@ -1344,6 +1350,8 @@ export class Renderer {
             spatialSkySamples: this.integrateSky ? this.shifts!.length : null,
             /** Projections processed by the enabled sampleEffects stack, including single-point draws. */
             sampleEffectPasses: this.sampleEffectPasses,
+            /** Projections processed by effects before blending. Fog and aerial volumes are built only once. */
+            hazePasses: this.hazePasses,
             /** Number of composited layers. */
             spatialLayers: this.layers ? this.layers.color.length + 1 : 0,
             /** Extra color and depth held for one render after forward draws disappear at the same sample count. */
@@ -1622,7 +1630,7 @@ export class Renderer {
         if (this.disposed) return;   // a requestAnimationFrame loop may outlive the renderer; like Three.js after dispose, nothing happens
         this.lastGraphics = null;
         this.ssr.validate();
-        this.ssrPasses = 0;
+        this.ssrPasses = this.hazePasses = 0;
         this.autoExposureRequested = this.autoExposure;
         if (this.metering) {
             checkMetering(this.autoExposureRange, this.autoExposureSpeed);
@@ -2456,7 +2464,17 @@ export class Renderer {
         }
         new Uint32Array(this.envData.buffer)[25] = this.lightGridActive ? this.lightGrid.reserve([this.renderWidth, this.renderHeight], lightCount) : 0xffffffff;
         this.hazePrefix = this.hazeEffects();
-        if (this.shifts && this.hazePrefix) throw new NovaError("NV-RENDER-0001", "spatial samples cannot repeat fog or aerial perspective before transparent surfaces");
+        this.hazeMotion = false;
+        if (this.shifts && this.shifts.length > 1 && this.hazePrefix) {
+            for (const effect of this.hazePrefix) {
+                if (!effect.enabled) continue;
+                if (effect === this.fogState && this.fogState.reference)
+                    throw new NovaError("NV-RENDER-0001", "reference fog cannot accumulate multiple spatial projections before transparency");
+                if (!effect.applyAdditionalSample)
+                    throw new NovaError("NV-RENDER-0001", `effect '${effect.name}' before transparency needs PostEffect.applyAdditionalSample or placement after fog and aerial perspective`);
+                if (effect !== this.fogState && !(effect instanceof AerialPerspective)) this.hazeMotion = true;
+            }
+        }
         new Uint32Array(this.envData.buffer)[24] = this.hazePrefix ? (this.haze ??= new ForwardHaze()).tableIndex : 0xffffffff;
         this.envBuffer!.write(this.envData);
         const bg = scene.background;
@@ -3141,7 +3159,7 @@ export class Renderer {
             let hazeBit = 0;
             if (this.hazePrefix && blended(m)) {
                 // The opaque scene is complete: fog and haze it, then the blended surfaces apply their own at their own depth (haze.ts).
-                if (!hazed) { this.runHaze(); hazed = true; }
+                if (!hazed) { this.runHaze(i, target); hazed = true; }
                 hazeBit = HAZE_FLAG;
             }
             if (!captured && this.refractsInForward(m)) {
@@ -3358,16 +3376,18 @@ export class Renderer {
     }
 
     /** Runs the fog part of the effect stack on the opaque scene and hands its volumes to the forward shader (before the first blended draw). */
-    private runHaze(): void {
+    private runHaze(index: number, target: GpuTexture): void {
         const prefix = this.hazePrefix!;
-        this.bindFog();
-        const ctx = this.postContext(this.renderWidth, this.renderHeight);
-        const result = this.effects.run(ctx, this.hdr, (e) => prefix.has(e));
-        if (result !== this.hdr) {
-            this.postResources.copy(result, this.hdr);
+        if (!index) this.bindFog();
+        this.depthRevision++;
+        const ctx = this.postContext(this.renderWidth, this.renderHeight, this.shifts ? index : undefined);
+        const result = this.effects.run(ctx, target, (e) => prefix.has(e));
+        if (result !== target) {
+            this.postResources.copy(result, target);
             this.postResources.release(result);
         }
-        (this.haze ??= new ForwardHaze()).update(this.fogState, this.perspective ? this.atmosphereState : null, this.projFocal);
+        this.hazePasses++;
+        if (!index) (this.haze ??= new ForwardHaze()).update(this.fogState, this.perspective ? this.atmosphereState : null, this.projFocal);
     }
 
     private runPost(): void {

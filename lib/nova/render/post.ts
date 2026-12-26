@@ -13,8 +13,8 @@ export interface PostContext {
     readonly renderWidth: number;
     readonly renderHeight: number;
     readonly frame: number;
-    /** Only in {@link Renderer.sampleEffects}. Zero-based projection index, count and render-pixel shift
-     * (+right,+down). Depth, motion and FrameData belong to this projection. Outside this stack spatial
+    /** In {@link Renderer.sampleEffects} and spatial effects before transparency. Projection index (zero based), count and shift
+     * (+right,+down). Depth, motion and FrameData belong to this projection. After averaging, spatial
      * color is integrated while depth and motion represent the last projection. Do not retain borrowed
      * textures or buffers past apply. Use index and frame separately for per-projection histories. */
     readonly sample?: { readonly index: number; readonly count: number; readonly shiftPx: readonly [number, number] };
@@ -86,6 +86,11 @@ export abstract class PostEffect {
      * itself when nothing changed. Never write into `input`.
      */
     abstract apply(ctx: PostContext, input: GpuTexture): GpuTexture;
+    /** For subsequent projections of the same frame, reuse work done by apply on projection zero.
+     * Required for custom effects placed before fog or aerial perspective when spatially sampling
+     * transparent geometry. For a stateless effect, delegate to apply. In {@link Renderer.sampleEffects}
+     * the default is to call apply for every projection. See {@link PostContext.sample}. */
+    applyAdditionalSample?(ctx: PostContext, input: GpuTexture): GpuTexture;
     /** Frees GPU objects. */
     dispose(): void {}
 }
@@ -144,7 +149,8 @@ export class PostStack {
         let current = input;
         for (const effect of this.list) {
             if (!effect.enabled || (filter && !filter(effect))) continue;
-            const next = effect.apply(ctx, current);
+            const next = ctx.sample?.index && effect.applyAdditionalSample
+                ? effect.applyAdditionalSample(ctx, current) : effect.apply(ctx, current);
             if (next !== current && current !== input) ctx.release(current);
             current = next;
         }
