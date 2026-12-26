@@ -128,12 +128,13 @@ export class HybridTargets {
         nativePass("nrd.denoise", [motion, this.normalRoughness, this.viewZ, this.diffuseSignal, this.specularSignal, this.diffuseOut, this.specularOut], v);
     }
 
-    /** Writes diffuse * factor + specular * factor + emission over the noisy pixels of `hdr`. */
-    combine(hdr: GpuTexture, width: number, height: number): void {
+    /** Apply current exposure (default 1) to denoised linear diffuse and specular, then add already exposed emission. */
+    combine(hdr: GpuTexture, width: number, height: number, exposure?: { frame: GpuBuffer; state: GpuBuffer }): void {
         this.composite ??= createComputePipeline({ file: "nova/hybrid_composite.slang", entry: "main", name: "nova hybrid composite" });
         this.composite.dispatchThreads({
             diffuse: this.diffuseOut, specular: this.specularOut, diffuseFactor: this.diffuseFactor, specularFactor: this.specularFactor,
             emission: this.emission, viewZ: this.viewZ, output: hdr.uav, size: [width, height],
+            ...(exposure ? { applyExposure: 1, frame: exposure.frame, exposureState: exposure.state } : {}),
         }, [width, height]);
     }
 

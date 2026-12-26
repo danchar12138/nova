@@ -680,6 +680,8 @@ export class Renderer {
     /**
      * Hybrid/pt denoiser policy. "auto" always means NRD. Explicit "rr" needs an active DLSS backend and RR support;
      * otherwise assignment throws NV-RENDER-0004 without changing the previous selection.
+     * NRD keeps separate GPU history per view, released with the output textures on resize or disposal.
+     * Demodulated scene radiance above 65000 bypasses filtering for the excess. Exposure follows denoising.
      * @example
      * renderer.denoiser = "nrd";
      */
@@ -1397,6 +1399,8 @@ export class Renderer {
             rayTracedTransmission: reference ? null : this.transmissionActive,
             rayTracedReflections: reference ? null : this.reflectionsActive, rayTracedGi: reference ? null : this.rtGiActive,
             restir: !reference && this.restirDI.ran, ssr: !reference && this.ssrActive,
+            /** Previous exposed image bound for screen-space reflection queries. Zero exposure and missed rays yield no hit. */
+            ssrHistoryBound: this.ssrActive && this.ssr.historyBound,
             volumetricFog: reference || this.lookData ? null : !!this.fogState?.enabled,
             rayTracedFog: reference || this.lookData ? null : this.fogRayActive,
             fogSunRays: reference || this.lookData ? null : this.fogRayActive && this.fogSunRt && !!(this.fogState?.reference || this.fogState?.rayTracedSun),
@@ -1446,6 +1450,7 @@ export class Renderer {
         if (this.pathState.length && value !== "pt" && value !== "reference") this.pathState = new Uint32Array(0);
         if (value !== "pt" && value !== "hybrid") { this.radianceCache.dispose(); this.restirGi.dispose(); }
         this.hybridReset = true;
+        this.ssr.reset();
         this.applyScale(scale);
         this.taaReset = true;
     }
@@ -2695,7 +2700,10 @@ export class Renderer {
         this.transmissionActive = rt && this.hybridLike && !!(primary & CAMERA_GLASS);
         this.traceActive = this.reflectionsActive || this.sunRayActive || this.rtaoActive || this.rtGiActive || this.transmissionActive
             || (rt && (this.localShadowCasters || (this.hybridLike && this.restirDI.active)));
-        this.ssrActive = this.modeName !== "reference" && this.ssr.enabled && !this.reflectionsActive && this.perspective && this.hasGeometry;
+        const ssr = screen && !this.debugView && this.ssr.enabled && !this.reflectionsActive && this.perspective && this.hasGeometry;
+        if (ssr !== this.ssrActive) this.hybridReset = this.taaReset = true;
+        this.ssrActive = ssr;
+        if (!this.ssrActive) this.ssr.reset();
         this.traceModels = screen && this.reflectionsActive
             ? primary & ((this.hairTracing.enabled ? TRACE_HAIR : 0) | (this.hairTracing.skin ? TRACE_SKIN_EYE : 0)) : 0;
     }
@@ -2962,7 +2970,7 @@ export class Renderer {
         this.restirGi.run({
             frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer, env: this.envBuffer,
             linearClamp: this.linearClamp, tlas: this.accel.tlas,
-        }, { ...this.hybridTargets.giTargets, motion: this.motion, output: this.hdr }, [this.renderWidth, this.renderHeight], this.taaReset || this.hybridReset);
+        }, { ...this.hybridTargets.giTargets, exposureState: this.exposureState, motion: this.motion, output: this.hdr }, [this.renderWidth, this.renderHeight], this.taaReset || this.hybridReset);
     }
 
     /** Path tracing mode: the view stood still long enough that the average of the accumulated frames is what is shown. */
@@ -2996,7 +3004,7 @@ export class Renderer {
             worldToView: this.hybridView, worldToViewPrev: this.hybridViewPrev, viewToClip: this.hybridProj, viewToClipPrev: this.hybridProjPrev,
             jitter: this.jitter, jitterPrev: this.prevJitter, frameIndex: this.frameIndex, reset: this.taaReset || this.hybridReset, frameMs: Math.max(1, time.delta * 1000),
         }, w, h);
-        this.hybridTargets.combine(this.hdr, w, h);
+        this.hybridTargets.combine(this.hdr, w, h, { frame: this.frameBuffer!, state: this.exposureState });
         this.hybridReset = false;
     }
 
@@ -3078,7 +3086,7 @@ export class Renderer {
             if (this.layers) this.spatial.combine([...this.layers.color, this.hdr], this.hdr);
             else this.spatial.resolve(this.hdr);
         } else if (this.sampleEffectsActive) this.finishProjection(0, false);
-        if (this.ssrActive) this.ssr.capture(this.hdr, this.linearClamp);
+        if (this.ssrActive) this.ssr.capture(this.hdr, this.linearClamp, { frame: this.frameBuffer!, state: this.exposureState });
     }
 
     private drawForward(i = 0): void {
@@ -3208,8 +3216,8 @@ export class Renderer {
     private get temporal(): boolean { return !this.lookData && this.temporalWeight !== undefined && this.modeName !== "reference"; }
     private get needsResolve(): boolean { return this.modeName !== "reference" && (this.temporal || this.upscaling || this.reducing); }
 
-    /** Discards the temporal history (TAA); call after a camera cut or teleport. */
-    resetTemporal(): void { this.taaReset = true; }
+    /** Discards TAA and screen-space reflection history after a camera cut or teleport. */
+    resetTemporal(): void { this.taaReset = true; this.ssr.reset(); }
 
     /** Scene radiance after resolve, forward and anti-aliasing, before tone mapping. Linear Rec.709, rgba16float
      * (1.0 = diffuse white under exposure 1). See {@link GpuTexture.readFloats} and {@link encodeExrFloat}. */

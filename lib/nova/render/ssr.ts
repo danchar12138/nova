@@ -4,6 +4,8 @@ import { renderConfig } from "../app";
 import { BufferUsage, ComputePipeline, GpuBuffer, GpuSampler, GpuTexture, TextureUsage, createBuffer, createComputePipeline, createTexture } from "../gpu";
 
 const MAX_LEVELS = 8;
+// The header is refreshed for every projection. The capture pass owns the following float32.
+const HEADER_WORDS = MAX_LEVELS + 4;
 
 /**
  * Settings of the screen space reflections (`renderer.ssr`).
@@ -29,6 +31,12 @@ export class ScreenSpaceReflections {
     private key = "";
     private haveColor = false;
     private levelCount = 0;
+    private bound = false;
+    /** Whether the most recent build supplied a previous image. */
+    get historyBound(): boolean { return this.bound; }
+
+    /** Discard previous reflections on cuts or gaps without reallocating the pyramid. */
+    reset(): void { this.haveColor = false; }
 
     constructor() {
         // nova.json: "render": { "ssr": { "maxDistance": 100, "enabled": false, ... } } sets any of the settings above.
@@ -53,7 +61,7 @@ export class ScreenSpaceReflections {
         }
         this.color = createTexture({ width, height, format: "rgba16float", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova ssr previous color" });
         this.table ??= createBuffer({ size: 64, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova ssr table" });
-        this.haveColor = false;
+        this.haveColor = this.bound = false;
         this.key = key;
     }
 
@@ -68,22 +76,29 @@ export class ScreenSpaceReflections {
             src = level;
         }
         for (const level of this.levels) this.touch.dispatch({ buffer: level }, [1]);
-        const table = new Uint32Array(16).fill(0xffffffff);
+        const table = new Uint32Array(HEADER_WORDS).fill(0xffffffff);
         table[0] = depth.srvIndex;
         this.levels.forEach((l, i) => { table[i + 1] = l.srvIndex; });
         table[MAX_LEVELS] = this.levelCount;
+        this.bound = this.haveColor;
         table[MAX_LEVELS + 1] = this.haveColor ? this.color!.srvIndex : 0xffffffff;
         table[MAX_LEVELS + 2] = Math.max(8, Math.min(128, Math.round(this.maxSteps)));
         new Float32Array(table.buffer)[MAX_LEVELS + 3] = this.maxDistance;
         this.table!.write(table);
+        this.touch.dispatch({ buffer: this.table }, [1]);
     }
 
-    /** Keeps the finished frame (`scene`, rgba16float) for the next frame's reflections. Call after the forward pass. */
-    capture(scene: GpuTexture, sampler: GpuSampler): void {
+    /** Capture rgba16float after the forward pass. Supply the frame and metering state used to expose it,
+     * before updating the meter. Omit exposure for unexposed linear radiance. */
+    capture(scene: GpuTexture, sampler: GpuSampler, exposure?: { frame: GpuBuffer; state: GpuBuffer }): void {
         if (!this.color) return;
         this.copy ??= createComputePipeline({ file: "nova/refract_chain.slang", entry: "main", name: "nova ssr copy" });
         this.touch ??= createComputePipeline({ file: "nova/touch.slang", entry: "main", name: "nova touch" });
-        this.copy.dispatchThreads({ source: scene, output: this.color.uav, linearClamp: sampler, size: [this.color.width, this.color.height], copy: 1 }, [this.color.width, this.color.height]);
+        const size = [this.color.width, this.color.height] as const;
+        this.copy.dispatchThreads({ source: scene, output: this.color.uav, linearClamp: sampler, size, copy: 1,
+            ...(exposure ? { frame: exposure.frame, exposureState: exposure.state, metadata: this.table!.uav, exposureOffset: HEADER_WORDS * 4 } : {}),
+        }, size);
+        if (!exposure) this.table!.write(new Float32Array([1]), HEADER_WORDS * 4);
         this.touch.dispatch({ buffer: this.color }, [1]);
         this.haveColor = true;
     }
@@ -93,7 +108,7 @@ export class ScreenSpaceReflections {
         this.levels = [];
         this.color?.dispose();
         this.color = null;
-        this.haveColor = false;
+        this.haveColor = this.bound = false;
         this.key = "";
         this.levelCount = 0;
     }

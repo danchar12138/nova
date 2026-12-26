@@ -11,7 +11,7 @@ static const uint kHybridNormalRoughness = 2;   // uav rgba16f: NRD packed norma
 static const uint kHybridViewZ = 3;             // uav r32f: view space z of the surface, 1e30 where nothing is denoised (sky, unlit)
 static const uint kHybridDiffuseFactor = 4;     // uav rgba16f: what the diffuse signal is multiplied by after denoising (rgb), diffuse albedo
 static const uint kHybridSpecularFactor = 5;    // uav rgba16f: same for the specular signal (rgb), specular albedo (for DLSS RR)
-static const uint kHybridEmission = 6;          // uav rgba16f: light that is not denoised (emission, sky)
+static const uint kHybridEmission = 6;          // uav rgba16f: exposed light that bypasses the denoiser
 static const uint kHybridLights = 7;            // srv rgba16f: diffuse radiance of the sampled local lights (ReSTIR DI), kInvalid: none
 static const uint kHybridLightsSpecular = 8;    // srv rgba16f: specular radiance of the sampled local lights
 static const uint kHybridAo = 9;                // srv r16f: ray traced ambient occlusion (x) and hit distance (y), kInvalid: none
@@ -69,9 +69,17 @@ float nrdNormHitDist(float hitDist, float viewZ, float roughness)
     return saturate(hitDist / ((3.0 + abs(viewZ) * 0.1) * lerp(20.0, 1.0, f)));
 }
 
+// Keep history independent of exposure. Route energy beyond the half-float signal range
+// through the existing unfiltered lighting channel rather than clipping a dimmed highlight.
+static const float kNrdLimit = 65000.0;
+float3 nrdExcess(float3 radiance, float3 factor)
+{
+    return max(radiance - kNrdLimit * factor, 0.0);
+}
+
 float4 nrdPackSignal(float3 radianceOverFactor, float normHitDist)
 {
-    float3 r = any(isnan(radianceOverFactor)) || any(isinf(radianceOverFactor)) ? float3(0, 0, 0) : clamp(radianceOverFactor, 0.0, 65000.0);
+    float3 r = any(isnan(radianceOverFactor)) || any(isinf(radianceOverFactor)) ? float3(0, 0, 0) : clamp(radianceOverFactor, 0.0, kNrdLimit);
     return float4(nrdLinearToYCoCg(r), saturate(normHitDist));
 }
 

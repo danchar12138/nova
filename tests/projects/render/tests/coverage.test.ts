@@ -1,4 +1,4 @@
-import { Atmosphere, BufferAttribute, BufferUsage, Color, CoverageSamples, DataTexture, HairMaterial, InstancedMesh, MeshPhysicalMaterial, SceneAccel, SkinMaterial, Mesh, MeshBasicMaterial, MeshStandardMaterial, PointLight,
+import { AmbientLight, Atmosphere, BufferAttribute, BufferUsage, Color, CoverageSamples, DataTexture, HairMaterial, InstancedMesh, MeshPhysicalMaterial, SceneAccel, SkinMaterial, Mesh, MeshBasicMaterial, MeshStandardMaterial, PointLight,
     type GpuTexture, type PostContext, PostEffect, OrthographicCamera, PerspectiveCamera, PlaneGeometry, Renderer, Scene, SpatialResolve, TextureUsage,
     createBuffer, createComputePipeline, createTexture } from "nova";
 import { expect, it } from "nova/test";
@@ -460,6 +460,71 @@ it("exact graphics > camera transmission switches between forward and ray hits w
         expect((proxy.resolveDefines as string[]).includes("NOVA_RT")).toBe(false);
         expect(Math.max(...await linearSceneRgb(r))).toBe(0);
     } finally { r.dispose(); }
+});
+
+it("exact graphics > screen reflections follow fixed and automatic exposure and discard interrupted history", async () => {
+    const scene = new Scene(), camera = new PerspectiveCamera(60,1,.01,100);
+    camera.position.set(0,1.5,4); camera.lookAt(0,1,0);
+    const floor = new Mesh(new PlaneGeometry(12,12), new MeshStandardMaterial({color:0xffffff,metalness:1,roughness:0}));
+    const wall = new Mesh(new PlaneGeometry(2,2), new MeshBasicMaterial({color:0xff0000}));
+    floor.rotation.x = -Math.PI/2; wall.position.set(0,1,-1); scene.add(floor,wall);
+    for (const mode of ["raster","hybrid"] as const) {
+        const r = view(); r.resize(128,128); r.mode = mode;
+        r.antialiasing = {jitter:[0,0],temporalBlend:1};
+        r.rayTracedReflections = r.rayTracedShadows = r.rayTracedGi = false;
+        const draw = async (fixed: number, bound = true) => {
+            r.toneMappingExposure = fixed; r.render(scene,camera);
+            expect(r.graphicsSnapshot()?.ssrHistoryBound).toBe(bound);
+            const rgb = await linearSceneRgb(r);
+            return rgb[3*(96*128+64)]!;
+        };
+        try {
+            expect(await draw(1,false)).toBe(0);
+            for (let i=0;i<5;i++) await draw(1);
+            const base = await draw(1);
+            expect(base).toBeGreaterThan(.75);
+            for (const fixed of [4,.25]) expect(Math.abs(await draw(fixed)/fixed-base)).toBeLessThan(.02);
+            r.autoExposure = true; r.autoExposureRange = [4,4];
+            expect(Math.abs(await draw(1)-base)).toBeLessThan(.02);
+            expect(Math.abs(await draw(1)/4-base)).toBeLessThan(.02);
+            expect(await draw(0)).toBe(0);
+            r.ssr.enabled = r.autoExposure = false; expect(await draw(1,false)).toBe(0);
+            r.ssr.enabled = true; expect(await draw(1,false)).toBe(0);
+            expect(await draw(1)).toBeGreaterThan(.1);
+            r.resetTemporal(); expect(await draw(1,false)).toBe(0);
+        } finally { r.dispose(); }
+    }
+});
+
+it("exact graphics > denoising isolates alternating views and retains very bright diffuse and specular energy", async () => {
+    const camera = new PerspectiveCamera(10,1,.01,100); camera.position.z = 2;
+    const views = [0xff0000,0x00ff00].map(color => {
+        const r = view(), scene = new Scene(), light = new AmbientLight(color, Math.PI);
+        r.mode = "hybrid"; r.antialiasing = {jitter:[0,0],temporalBlend:1};
+        r.rayTracedReflections = r.rayTracedShadows = r.rayTracedGi = r.ssr.enabled = false;
+        const material = new MeshStandardMaterial({color:0xffffff,roughness:.04});
+        scene.add(new Mesh(new PlaneGeometry(4,4),material),light);
+        return {r,scene,material,light};
+    });
+    const draw = async (i: number, power = 1) => {
+        const {r,scene,light} = views[i]!;
+        light.intensity = Math.PI*power; r.toneMappingExposure = 1/power;
+        r.render(scene,camera);
+        const rgb = await linearSceneRgb(r), k = 3*(r.width+1)*r.width/2;
+        expect(Math.abs(rgb[k+i]!-1)).toBeLessThan(.02);
+        expect(Math.abs(rgb[k+1-i]!)).toBeLessThan(.005);
+    };
+    try {
+        for (const i of [0,0,0,1,1,1,0,1,0,1]) await draw(i);
+        for (const size of [48,32]) {
+            views[0]!.r.resize(size,size);
+            await draw(0); await draw(1);
+        }
+        for (const [i,v] of views.entries()) {
+            v.material.metalness = i; v.material.needsUpdate = true; v.r.resetTemporal();
+            await draw(i,1e6);
+        }
+    } finally { for (const v of views) v.r.dispose(); }
 });
 
 it("accumulation view > traced hair and skin retain radiance across exposure, blackouts and skipped blocks", async () => {

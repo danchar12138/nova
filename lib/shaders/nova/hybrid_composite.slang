@@ -1,5 +1,6 @@
 // Hybrid renderer, after the denoiser: radiance = denoised diffuse * diffuse factor + denoised specular * specular factor + emission,
 // written over the noisy image the resolve pass left in the HDR target. Pixels the denoiser skipped (sky, unlit, debug views) keep what the resolve wrote.
+import nova.common;
 import nova.hybrid;
 
 struct Params
@@ -12,6 +13,9 @@ struct Params
     DescriptorHandle<Texture2D<float4>> viewZ;
     DescriptorHandle<RWTexture2D<float4>> output;
     uint2 size;
+    uint applyExposure;
+    DescriptorHandle<StructuredBuffer<FrameData>> frame;
+    DescriptorHandle<StructuredBuffer<float4>> exposureState;
 };
 ConstantBuffer<Params> p : register(b0);
 
@@ -25,5 +29,6 @@ void main(uint3 id : SV_DispatchThreadID)
         return;
     float3 d = nrdYCoCgToLinear(p.diffuse.Load(int3(id.xy, 0)).xyz) * p.diffuseFactor.Load(int3(id.xy, 0)).rgb;
     float3 s = nrdYCoCgToLinear(p.specular.Load(int3(id.xy, 0)).xyz) * p.specularFactor.Load(int3(id.xy, 0)).rgb;
-    p.output[id.xy] = float4(d + s + p.emission.Load(int3(id.xy, 0)).rgb, 1.0);
+    float exposure = p.applyExposure != 0 ? sceneExposure(p.frame[0], p.exposureState) : 1.0;
+    p.output[id.xy] = float4((d + s) * exposure + p.emission.Load(int3(id.xy, 0)).rgb, 1.0);
 }

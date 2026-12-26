@@ -1,12 +1,12 @@
 #include "nova/app/upscaling.h"
 
-#include <nlohmann/json.hpp>
-
 #include <algorithm>
 #include <format>
+#include <nlohmann/json.hpp>
 
 #include "nova/core/log.h"
 #include "nova/platform/system.h"
+#include "nova/render/nrd.h"
 
 namespace nova::app {
 namespace {
@@ -268,14 +268,18 @@ void Upscaling::registerWith(gpu::Gpu& gpu) {
         // A Streamline call can be tagging only or a no-op during shutdown. Do not claim output from its return code.
         call.result.status = gpu::NativeResult::Status::ReturnedOk;
     });
-    gpu.registerNative("nrd.denoise", [this, report, &gpu](const gpu::NativeCall& call) {
+    gpu.registerNative("nrd.denoise", [report, &gpu](const gpu::NativeCall& call) {
         // textures: motion, normal+roughness, view z, diffuse in, specular in, diffuse out, specular out.
         // values: width, height, frame index, reset, frame ms, jitter (2), previous jitter (2), world->view, previous world->view, view->clip, previous view->clip.
         if (!call.values || call.values->size() < 73 || call.textures.size() < 7 ||
             std::any_of(call.textures.begin(), call.textures.begin() + 7, [](const auto& t) { return !t; })) {
             return report("nrd", call, makeError(err::RENDER_4, "incomplete denoiser inputs"));
         }
-        if (!nrd_) {
+        // The diffuse output lives for exactly one view and resolution, including queued frames.
+        auto* history = call.textureState(5);
+        if (!history)
+            return report("nrd", call, makeError(err::RENDER_4, "missing denoiser output"));
+        if (!*history) {
             if (!gpu.rhiDevice())
                 return report("nrd", call, makeError(err::RENDER_4, "missing RHI device"));
             auto created = render::Nrd::create(*gpu.rhiDevice());
@@ -283,7 +287,7 @@ void Upscaling::registerWith(gpu::Gpu& gpu) {
                 report("nrd", call, created.error());
                 return;
             }
-            nrd_ = created.takeValue();
+            *history = created.takeValue();
         }
         const std::vector<double>& v = *call.values;
         render::NrdFrame in;
@@ -310,7 +314,7 @@ void Upscaling::registerWith(gpu::Gpu& gpu) {
             in.viewToClipPrev[i] = static_cast<float>(v[57 + i]);
         }
         call.declareOutputs({5, 6});
-        if (auto r = nrd_->denoise(call.cmd, in); !r)
+        if (auto r = std::static_pointer_cast<render::Nrd>(*history)->denoise(call.cmd, in); !r)
             return report("nrd", call, r.error());
         call.result.status = gpu::NativeResult::Status::ReturnedOk;
         call.result.outputs = {5, 6};

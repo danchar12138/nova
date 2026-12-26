@@ -3,7 +3,7 @@
 // its 2x2 texels), skipping empty cells at coarse levels and descending to level 0 near surfaces. The color found is read from the
 // previous frame's image, reprojected, so the lighting of the hit point needs no extra shading. Table layout (ByteAddressBuffer):
 // uint level texture indices [0 .. 7] (level 0 is the depth buffer itself), uint level count, uint previous color texture, uint steps,
-// float ray length.
+// float ray length, float exposure multiplier captured with previous color.
 import nova.common;
 import nova.pbr;
 import nova.sampling;
@@ -32,6 +32,9 @@ SsrResult traceSsr(uint tableIndex, FrameData f, float3 position, float3 geometr
     uint maxSteps = table.Load((kSsrMaxLevels + 2) * 4);
     float maxDistance = asfloat(table.Load((kSsrMaxLevels + 3) * 4));
     if (levels == 0 || prevColor == kInvalid)
+        return r;
+    float capturedExposure = asfloat(table.Load((kSsrMaxLevels + 4) * 4));
+    if (!(capturedExposure > 0.0))
         return r;
     float3 origin = position + geometricNormal * (2e-3 + 1e-4 * length(position - f.cameraPosition.xyz));
     float4 c0 = mul(f.viewProj, float4(origin, 1.0));
@@ -107,7 +110,7 @@ SsrResult traceSsr(uint tableIndex, FrameData f, float3 position, float3 geometr
     float2 puv = (pc.xy / pc.w) * float2(0.5, -0.5) + 0.5;
     if (any(puv < 0.0) || any(puv > 1.0))
         return r;
-    float3 color = texture2D(prevColor).SampleLevel(samp, puv, 0).rgb;
+    float3 color = texture2D(prevColor).SampleLevel(samp, puv, 0).rgb / capturedExposure;
     // Confidence: fades near the screen border and for rays that travelled far.
     float2 edge = saturate((0.5 - abs(puv - 0.5)) * 8.0);
     float travel = saturate(1.0 - t / max(span, 1.0) * 0.5);

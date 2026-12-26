@@ -23,7 +23,7 @@ struct GiReservoir
 };
 
 /// The receiver side of a pixel: the surface point and its shading normal; `init` and `scale` are the initial radiance estimate that the resolve pass
-/// already added to the lighting and the factor (albedo, occlusion, exposure) it was multiplied with.
+/// already added to the lighting and the pre-exposure factor (albedo, occlusion) it was multiplied with.
 struct GiGeo
 {
     float3 pos;

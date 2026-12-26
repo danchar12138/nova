@@ -285,6 +285,9 @@ struct NativeCall {
             for (size_t slot : slots) observeOutput(slot);
     }
     std::function<void(size_t)> observeOutput;
+    /// Per-handler state owned by a texture until its final recorded use retires. Render thread only.
+    /// The returned slot is borrowed for this call. Destructors must not reenter Gpu.
+    std::function<std::shared_ptr<void>*(size_t)> textureState;
 };
 using NativeHandler = std::function<void(const NativeCall&)>;
 /// Synchronous request from scripts (game thread): JSON in, JSON out.

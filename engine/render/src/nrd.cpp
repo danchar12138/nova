@@ -180,9 +180,10 @@ Result<void> Nrd::denoise(nvrhi::ICommandList* cmd, const NrdFrame& in) {
     if (!in.motion || !in.normalRoughness || !in.viewZ || !in.diffuseIn || !in.specularIn || !in.diffuseOut || !in.specularOut || in.width == 0 || in.height == 0) {
         return makeError(err::RENDER_4, "NRD needs motion, normal/roughness, view z, the noisy diffuse and specular signals and their outputs");
     }
-    bool reset = in.reset;
+    bool reset = in.reset || in.frameIndex != d.lastFrameIndex + 1u;
     if (d.poolWidth != in.width || d.poolHeight != in.height) {
-        d.device->waitIdle();
+        if (d.poolWidth)
+            d.device->waitIdle();
         d.createPools(in.width, in.height);
         reset = true;
     }
@@ -203,7 +204,7 @@ Result<void> Nrd::denoise(nvrhi::ICommandList* cmd, const NrdFrame& in) {
     common.timeDeltaBetweenFrames = in.frameMs;
     common.denoisingRange = 1.0e6f;
     common.frameIndex = in.frameIndex;
-    common.accumulationMode = reset ? nrd::AccumulationMode::RESTART : nrd::AccumulationMode::CONTINUE;
+    common.accumulationMode = reset ? nrd::AccumulationMode::CLEAR_AND_RESTART : nrd::AccumulationMode::CONTINUE;
     common.isMotionVectorInWorldSpace = false;
     if (nrd::Result r = nrd::SetCommonSettings(*d.instance, common); r != nrd::Result::SUCCESS) {
         return makeError(err::RENDER_4, std::format("nrd::SetCommonSettings failed ({})", static_cast<int>(r)));
@@ -265,6 +266,7 @@ Result<void> Nrd::denoise(nvrhi::ICommandList* cmd, const NrdFrame& in) {
         cmd->setComputeState(state);
         cmd->dispatch(dd.gridWidth, dd.gridHeight, 1);
     }
+    d.lastFrameIndex = in.frameIndex;
     return {};
 }
 

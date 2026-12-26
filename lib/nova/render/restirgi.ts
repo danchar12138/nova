@@ -66,7 +66,7 @@ export class RestirGi {
     }
 
     /** @internal Temporal and spatial reuse after the resolve pass; `cameraCut` drops the history. */
-    run(inputs: Record<string, unknown>, targets: { diffuseSignal: GpuTexture; diffuseFactor: GpuTexture; viewZ: GpuTexture; motion: GpuTexture; output: GpuTexture },
+    run(inputs: Record<string, unknown>, targets: { exposureState: GpuBuffer; diffuseSignal: GpuTexture; diffuseFactor: GpuTexture; viewZ: GpuTexture; motion: GpuTexture; output: GpuTexture },
         size: readonly [number, number], cameraCut: boolean): void {
         const pl = this.pipelines;
         if (!pl) return;
@@ -78,7 +78,7 @@ export class RestirGi {
         }, [size[0], size[1]]);
         pl.spatial.dispatchThreads({
             ...common, resCur: this.res[cur]!.uav, geoCur: this.geo[cur]!.uav, diffuseSignal: targets.diffuseSignal.uav, diffuseFactor: targets.diffuseFactor.uav,
-            viewZ: targets.viewZ.uav, output: targets.output.uav, neighbors: Math.max(0, Math.min(8, Math.round(this.spatialNeighbors))), radius: Math.max(1, this.spatialRadius),
+            viewZ: targets.viewZ.uav, output: targets.output.uav, exposureState: targets.exposureState, neighbors: Math.max(0, Math.min(8, Math.round(this.spatialNeighbors))), radius: Math.max(1, this.spatialRadius),
         }, [size[0], size[1]]);
         this.parity = prev;
         this.fresh = false;

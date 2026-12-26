@@ -25,6 +25,7 @@ struct Params
     DescriptorHandle<RWTexture2D<float4>> diffuseFactor;
     DescriptorHandle<RWTexture2D<float4>> viewZ;
     DescriptorHandle<RWTexture2D<float4>> output;
+    DescriptorHandle<StructuredBuffer<float4>> exposureState;
     uint2 size;
     uint neighbors;   // spatial candidates (0: none)
     float radius;     // pixels
@@ -132,7 +133,7 @@ void main(uint3 id : SV_DispatchThreadID)
     float3 delta = (gi - gq.init) * gq.scale;
     RWTexture2D<float4> outTex = p.output;
     float4 c0 = outTex[id.xy];
-    outTex[id.xy] = float4(max(c0.rgb + delta, 0.0), c0.a);
+    outTex[id.xy] = float4(max(c0.rgb + delta * sceneExposure(f, p.exposureState), 0.0), c0.a);
     RWTexture2D<float4> sig = p.diffuseSignal, fac = p.diffuseFactor, vz = p.viewZ;
     float4 s0 = sig[id.xy];
     float3 factor = max(fac[id.xy].rgb, 1e-3);

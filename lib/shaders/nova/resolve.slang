@@ -523,16 +523,16 @@ void resolveSample(uint3 id, FrameData f, uint2 vis, float2 pixelNdc, out float4
         if (hybridSlot(hy, kHybridGiReservoirs) != kInvalid)
             giWriteEmpty(hy, id.xy);
         float viewZ = mul(f.view, float4(position, 1.0)).z;
-        float3 specular = glassRadiance * exposure;
+        float3 specular = glassRadiance;
         hybridUav(hy, kHybridDiffuseSignal)[id.xy] = nrdPackSignal(float3(0), 0.05);
         hybridUav(hy, kHybridSpecularSignal)[id.xy] = nrdPackSignal(specular, nrdNormHitDist(1e4, viewZ, s.roughness));
         hybridUav(hy, kHybridNormalRoughness)[id.xy] = nrdPackNormalRoughness(s.normal, s.roughness);
         hybridUav(hy, kHybridViewZ)[id.xy] = float4(viewZ, 0, 0, 0);
         hybridUav(hy, kHybridDiffuseFactor)[id.xy] = float4(1, 1, 1, 0);
         hybridUav(hy, kHybridSpecularFactor)[id.xy] = float4(1, 1, 1, 0);
-        hybridUav(hy, kHybridEmission)[id.xy] = float4(0);
+        hybridUav(hy, kHybridEmission)[id.xy] = float4(nrdExcess(specular, float3(1)) * exposure, 0);
         hybridUav(hy, kHybridGuideNormal)[id.xy] = float4(s.normal, s.roughness);
-        radiance = float4(specular, 1);
+        radiance = float4(specular * exposure, 1);
         return;
     }
 #endif
@@ -618,7 +618,7 @@ void resolveSample(uint3 id, FrameData f, uint2 vis, float2 pixelNdc, out float4
     {
         SamplerState ssrSampler = p.linearClamp;
         SsrResult hit = ssrReflection(p.env[0].ssr, f, position, geometricNormal, s.normal, viewDir, s.roughness, id.xy, ssrSampler);
-        reflection = float4(hit.color.rgb / max(exposure, 1e-9) * 1.0, hit.color.a);
+        reflection = hit.color;
         reflection.a *= 1.0 - smoothstep(0.5, 0.65, s.roughness);
     }
     LightingResources res;
@@ -694,7 +694,7 @@ void resolveSample(uint3 id, FrameData f, uint2 vis, float2 pixelNdc, out float4
                 r.W = kPi / max(dot(s.normal, giDir), 1e-3);
                 r.flags = kGiValid | (giSky ? kGiSky : 0u);
                 GiGeo g;
-                g.pos = position; g.n = s.normal; g.init = giSample.rgb; g.scale = hs.diffuseAlbedo * s.occlusion * exposure; g.valid = 1u;
+                g.pos = position; g.n = s.normal; g.init = giSample.rgb; g.scale = hs.diffuseAlbedo * s.occlusion; g.valid = 1u;
                 RWStructuredBuffer<uint4> resB = DescriptorHandle<RWStructuredBuffer<uint4>>(uint2(hybridSlot(hy, kHybridGiReservoirs), 0));
                 RWStructuredBuffer<uint4> geoB = DescriptorHandle<RWStructuredBuffer<uint4>>(uint2(hybridSlot(hy, kHybridGiReceivers), 0));
                 giStore(resB, id.y * p.size.x + id.x, r);
@@ -722,7 +722,7 @@ void resolveSample(uint3 id, FrameData f, uint2 vis, float2 pixelNdc, out float4
         float3 diffuseFactor = hybridFactor(hs.diffuseAlbedo);
         float3 specularFactor = hybridFactor(hs.specularAlbedo);
         float viewZ = mul(f.view, float4(position, 1.0)).z;
-        float3 diffuse = hs.diffuse * exposure, specular = hs.specular * exposure;
+        float3 diffuse = hs.diffuse, specular = hs.specular;
 #ifdef NOVA_HAIR_TRACE
         if (hairTraceThis)
         {
@@ -732,6 +732,9 @@ void resolveSample(uint3 id, FrameData f, uint2 vis, float2 pixelNdc, out float4
             specular = float3(0, 0, 0);
         }
 #endif
+        float3 excess = nrdExcess(diffuse, diffuseFactor);
+        diffuse -= excess;
+        hs.emission += excess;
         if (sssWeight > 0.0)
         {
             // The scattered share of the demodulated signal goes through the blur (nova/sss), which adds it back to the signal before the denoiser.
@@ -745,9 +748,9 @@ void resolveSample(uint3 id, FrameData f, uint2 vis, float2 pixelNdc, out float4
         hybridUav(hy, kHybridViewZ)[id.xy] = float4(viewZ, 0, 0, 0);
         hybridUav(hy, kHybridDiffuseFactor)[id.xy] = float4(diffuseFactor, 0);
         hybridUav(hy, kHybridSpecularFactor)[id.xy] = float4(specularFactor, 0);
-        hybridUav(hy, kHybridEmission)[id.xy] = float4(hs.emission * exposure, 0);
+        hybridUav(hy, kHybridEmission)[id.xy] = float4((hs.emission + nrdExcess(specular, specularFactor)) * exposure, 0);
         hybridUav(hy, kHybridGuideNormal)[id.xy] = float4(s.normal, guideRoughness);
-        radiance = float4((diffuse + specular + hs.emission * exposure), 1.0);
+        radiance = float4((diffuse + specular + hs.emission) * exposure, 1.0);
         return;
     }
 #endif

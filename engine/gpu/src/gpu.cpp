@@ -64,6 +64,8 @@ struct TextureRes {
     uint32_t srv = kInvalidIndex;
     uint32_t uav = kInvalidIndex;
     uint32_t srgb = kInvalidIndex;
+    using NativeState = std::unordered_map<std::string, std::shared_ptr<void>>;
+    std::unique_ptr<NativeState> nativeState;
 };
 
 struct AccelRes {
@@ -2194,6 +2196,18 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
             call.cmd = cmd;
             call.frame = frame.frame;
             call.values = &c.values;
+            call.textureState = [&](size_t slot) -> std::shared_ptr<void>* {
+                if (slot >= c.textures.size())
+                    return nullptr;
+                std::lock_guard lock(d.mutex);
+                auto* texture = d.recorded<TextureRes>(c.textures[slot]);
+                if (!texture)
+                    return nullptr;
+                // A game-thread dispose can move TextureRes while the handler is recording.
+                if (!texture->nativeState)
+                    texture->nativeState = std::make_unique<TextureRes::NativeState>();
+                return &(*texture->nativeState)[c.name];
+            };
             for (Id id : c.textures) {
                 auto* texture = id ? textureOf(id) : nullptr;
                 if (id && !texture) {
