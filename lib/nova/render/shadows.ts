@@ -7,7 +7,7 @@ import {
 } from "../gpu";
 import { Vector3 } from "../math";
 import type { PerspectiveCamera } from "../scene/camera";
-import { SHADOW_ROTATION, type DirectionalLight } from "../scene/light";
+import type { DirectionalLight } from "../scene/light";
 import { NovaError } from "../errors";
 
 /** One directional shadow projection in world units, ready to upload or inspect on the CPU. */
@@ -35,8 +35,9 @@ export interface ShadowCascade {
  * including off-camera geometry. Without bounds only the receiver volume is guaranteed. Cost is linear in
  * maps times spheres. `transition` reserves the last fraction [0,1] of each non-final interval for a
  * smooth blend. The smallest rotation-invariant sphere covers the slice including its overlap, plus room for
- * texel snapping. `rotation` turns the right axis toward up in radians before snapping (default π/8).
- * Zero aligns the grid with projected world Y (X near the poles). Rotation changes which thin edges alias,
+ * texel snapping. `rotation` turns the right axis toward up in radians before snapping.
+ * Default 0 aligns the grid with projected world Y (X near the poles) for precise aligned edges.
+ * Pass `sun.shadow.rotation` to match {@link DirectionalLight} (π/8). Rotation changes which thin edges alias,
  * with no extra texture or draw. Keep it constant across frames to preserve snapping.
  * Features narrower than texelWorld can miss the depth raster. Pass results to {@link DirectionalShadowMaps}
  * or use the matrices and planes directly. NV-RENDER-0001 reports invalid geometry or projections.
@@ -48,7 +49,7 @@ export interface ShadowCascade {
  */
 export function fitShadowCascades(camera: { matrixWorld: { elements: ArrayLike<number> }; fov: number; aspect: number; near: number },
                                   direction: { x: number; y: number; z: number }, splits: ArrayLike<number>, size: number,
-                                  casters: Float32Array | Float64Array = new Float32Array(), transition = 0, rotation = SHADOW_ROTATION): ShadowCascade[] {
+                                  casters: Float32Array | Float64Array = new Float32Array(), transition = 0, rotation = 0): ShadowCascade[] {
     const fail = (message: string): never => { throw new NovaError("NV-RENDER-0001", "fitShadowCascades: " + message); };
     if (!(transition >= 0 && transition <= 1 && Number.isFinite(transition))) return fail("transition must be in [0,1]");
     const e = camera.matrixWorld.elements;

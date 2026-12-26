@@ -26,11 +26,11 @@ describe("directional shadow fit", () => {
         }
     });
     it("fits narrow and wide perspective slices including the full cascade overlap", () => {
-        for (const fov of [15, 45, 90]) {
+        for (const fov of [15, 45, 90]) for (const rotation of [0, Math.PI/8, -1.2]) {
             const camera = new PerspectiveCamera(fov, 1.5, 0.2, 2000);
             const tangent = Math.tan(fov * Math.PI / 360);
             camera.position.set(2, 1, 7); camera.lookAt(-2, 3, -1); camera.updateMatrixWorld();
-            const maps = fitShadowCascades(camera, new Vector3(-3, 1, -2), [4, 21, 160], 512, undefined, 0.6);
+            const maps = fitShadowCascades(camera, new Vector3(-3, 1, -2), [4, 21, 160], 512, undefined, 0.6, rotation);
             for (const [i, fit] of maps.entries()) {
                 const near = i ? maps[i-1]!.blendStart : camera.near;
                 const radius = fit.texelWorld * 511 / 2;
