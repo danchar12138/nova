@@ -17,6 +17,9 @@ struct Params
     uint autoExposure;
     DescriptorHandle<StructuredBuffer<float4>> exposureState;
     uint reset;      // 1: no valid history
+    uint hasHistoryDepth;
+    DescriptorHandle<Texture2D<float>> historyDepth;
+    float2 historyJitter;
 };
 ConstantBuffer<Params> p : register(b0);
 
@@ -90,6 +93,23 @@ float3 thinContrast(int2 base, int2 step, float foreground, float3 mean, float3 
     if (isolated == 0) return 0;
     int2 r = base + (int(firstbitlow(isolated))+3)*step;
     return (toYCoCg(p.current.Load(int3(r,0)).rgb) - mean) * direction;
+}
+
+// Require two complete adjacent rows or columns of similar depth in a 3x3 grid.
+// The wide foreground test avoids treating sparse foliage as a moving solid.
+bool supportedPatch(Texture2D<float> depth, int2 center, float z, int radius)
+{
+    uint mask = 0;
+    [unroll] for (int y = -1; y <= 1; y++)
+    [unroll] for (int x = -1; x <= 1; x++)
+    {
+        int2 r = clamp(center + radius * int2(x, y), int2(0, 0), int2(p.renderSize) - 1);
+        if (abs(depth.Load(int3(r, 0)) - z) <= 0.025 * z) mask |= 1u << (3 * y + x + 4);
+    }
+    uint pairs = mask & (mask >> 3);
+    uint columns = mask & (mask >> 1);
+    return (pairs & 7u) == 7u || (pairs & 56u) == 56u ||
+           (columns & 73u) == 73u || (columns & 146u) == 146u;
 }
 
 [shader("compute")]
@@ -181,6 +201,32 @@ void main(uint3 id : SV_DispatchThreadID)
     float3 extent = 1.5 * sqrt(variance);
 
     float2 mv = p.motion.Load(int3(motionPixel, 0));
+    if (p.hasHistoryDepth != 0 && centerDepth > 0.0)
+    {
+        // A neighbour's dilated velocity can drag the hidden background with the foreground.
+        // Test the center's unjittered reprojection against the actual previous depth sample.
+        float2 own = p.motion.Load(int3(base, 0));
+        float2 prev = uv + own;
+        float limit = centerDepth * 1.125;
+        bool distinct = closest > limit && any(abs((mv - own) * float2(p.renderSize)) > 0.125);
+        if (all(prev > 0.0) && all(prev < 1.0) && (closest <= limit || distinct))
+        {
+            int2 hi = int2(p.renderSize) - 1;
+            int2 r = clamp(int2(floor(prev * float2(p.renderSize) + p.historyJitter)), int2(0, 0), hi);
+            float old = p.historyDepth.Load(int3(r, 0));
+            if ((old > limit || distinct) && supportedPatch(p.depth, base, centerDepth, 1))
+            {
+                if (old > limit && supportedPatch(p.historyDepth, r, old, 3))
+                {
+                    // Avoid filtering the occluder back into a newly uncovered native texel.
+                    float3 fresh = distinct && all(p.size == p.renderSize) ? cur.Load(int3(base, 0)).rgb : current;
+                    p.output[id.xy] = float4(clamp(fresh, 0.0, 65504.0), 1.0);
+                    return;
+                }
+                if (distinct && supportedPatch(p.depth, motionPixel, closest, 3)) mv = own;
+            }
+        }
+    }
     float2 huv = uv + mv;
     float3 result = current;
     if (all(huv > 0.0) && all(huv < 1.0))

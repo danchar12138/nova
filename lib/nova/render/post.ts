@@ -3,6 +3,7 @@
 import {
     GpuBuffer, GpuTexture, TextureUsage, copyTexture, createComputePipeline, createTexture, type ComputePipeline, type GpuAccelStruct, type GpuSampler,
 } from "../gpu";
+import type { TemporalInputs } from "./temporal";
 
 /** What an effect can read besides its input image. */
 export interface PostContext {
@@ -28,6 +29,10 @@ export interface PostContext {
     /** Reversed z of depth-writing surfaces at render size. Spatial averages retain the last projection.
      * For depth aligned with each color input use {@link Renderer.sampleEffects}. */
     readonly depth: GpuTexture;
+    /** Previous point depth and shift when retained by {@link Renderer.taaDepthRejection}.
+     * Borrow only during apply. Use with matching color history in {@link TemporalResolve.dispatch}.
+     * Independent effects must still handle their own cuts, exposure and history validity. */
+    readonly depthHistory?: TemporalInputs["depthHistory"];
     /** Motion in UV units at render size. Previous UV = current UV + motion. Spatial averages retain
      * the last projection's motion. Use {@link Renderer.sampleEffects} to access each projection. */
     readonly motion: GpuTexture;

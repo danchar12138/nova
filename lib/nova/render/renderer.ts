@@ -288,6 +288,7 @@ export class Renderer {
      * Optional temporalBlend sets the current weight at rest (default 0.1). Lower weights can reduce static
      * shimmer but delay changes and dim sparse details. See {@link TemporalResolve}. Custom TAA needs the built-in
      * resolve, without reference mode, look data, vendor upscaling or frame generation.
+     * See {@link Renderer.taaDepthRejection} for moving occluders over detailed backgrounds.
      * A nonempty array shades every sample, with virtual texture feedback from the first projection.
      * {coverage: shifts} rasterizes 1..32 projections, shading each distinct opaque (instance, triangle) once
      * per pixel at its covered sample centroid. Screen AO, light culling and feedback use the last projection.
@@ -321,6 +322,15 @@ export class Renderer {
     antialiasing: "taa" | "none" | { jitter: "halton" | readonly [number, number]; temporalBlend?: number }
         | ProjectionShifts | { coverage: ProjectionShifts; perSample?: readonly Material[]; temporalBlend?: number }
         | { samples: ProjectionShifts; temporalBlend: number } = "taa";
+    /** Reject old point TAA samples behind moving occluders (遮挡解除、运动拖影). Off by default.
+     * Rotates one extra depth32float attachment (4 bytes/render pixel) without an extra pass.
+     * Reduces trails over detailed backgrounds. Can increase shimmer on foliage, angled surfaces or rapid
+     * camera motion. Does not apply to spatial averages, vendor upscalers or reference tracing.
+     * Inspect taaDepthBound and taaDepthBytes in {@link Renderer.graphicsSnapshot}. Compare live via
+     * `render.taaDepthRejection`. See {@link TemporalInputs.depthHistory} for custom resolves.
+     * @example renderer.taaDepthRejection = true;
+     */
+    taaDepthRejection = false;
     /**
      * Adapts the exposure to the scene brightness (off by default, like Three.js). When on, `toneMappingExposure` becomes an
      * exposure compensation and the scene's average luminance is moved toward mid grey over about 1 / `autoExposureSpeed` seconds.
@@ -603,6 +613,10 @@ export class Renderer {
     private areaReduction?: AreaDownsample;
     private largeHistory?: GpuTexture[];
     private taaHistoryBound: boolean | null = null;
+    private depthHistory: PostContext["depthHistory"];
+    private readonly historyDepthMapping = [0, 0, 0, 0];
+    private taaDepthBound = false;
+    private depthRequested = false;
     private historyExposure = 0;
     private historyAuto = false;
     private historyDebug = "";
@@ -887,6 +901,7 @@ export class Renderer {
             flag("render.radianceCache", () => this.radianceCache.enabled, (v) => { this.radianceCache.enabled = v; }, "path tracer radiance cache (paths end in a world-space cache instead of being cut off)"),
             flag("render.pt.accumulate", () => this.pt.accumulate, (v) => { this.pt.accumulate = v; }, "path tracer static accumulation"),
             flag("render.frustumCulling", () => this.frustumCulling, (v) => { this.frustumCulling = v; }, "camera frustum culling for visibility and forward draws"),
+            flag("render.taaDepthRejection", () => this.taaDepthRejection, (v) => { this.taaDepthRejection = v; }, "point TAA disocclusion test, 4 extra bytes per render pixel"),
             flag("render.taa", () => this.antialiasing === "taa" || (typeof this.antialiasing === "object" && "jitter" in this.antialiasing), (v) => { this.antialiasing = v ? "taa" : "none"; }, "standalone TAA, setting replaces spatial sampling. See Renderer.antialiasing to combine them"),
         ];
         for (const effect of this.post.effects) {
@@ -1416,6 +1431,11 @@ export class Renderer {
             jitterYPx: this.jitter[1],
             /** Whether {@link TemporalResolve} received a previous frame, null for other paths. Pixels may reject history. */
             taaHistoryBound: this.taaHistoryBound,
+            /** Previous depth supplied to point TAA for disocclusion detection. */
+            taaDepthBound: this.taaDepthBound,
+            taaDepthRequested: this.depthRequested,
+            /** Extra depth payload in bytes, excluding resource alignment and driver metadata. */
+            taaDepthBytes: this.depthHistory ? this.depthHistory.depth.width * this.depthHistory.depth.height * 4 : 0,
             /** The ordered pre-resolve effect instances changed. This rejects the old color history for this frame. */
             temporalEffectsChanged: reference || this.lookData ? null : this.temporalEffectsChanged,
             /** Fixed exposure ratio applied to bound TAA history, null when unused. */
@@ -1647,6 +1667,7 @@ export class Renderer {
     private disposeRenderTargets(): void {
         this.releaseCoverage();
         this.disposeLargeHistory();
+        this.depthHistory?.depth.dispose(); this.depthHistory = undefined;
         this.visibility.dispose(); this.depth.dispose(); this.hdr.dispose(); this.motion.dispose();
     }
 
@@ -1686,6 +1707,8 @@ export class Renderer {
         }
         this.resolveDefines = this.resolveCreateMs = this.resolvePrepared = null;
         this.depthRevision++;
+        if (typeof this.taaDepthRejection !== "boolean") throw new NovaError("NV-RENDER-0001", "taaDepthRejection expects a boolean");
+        this.depthRequested = this.taaDepthRejection;
         this.beginSamples();
         this.frameAttachedUi();
         if (this.modeName !== "reference" && this.upscalerName === "dlss" && this.qualityName !== renderConfig.quality) {
@@ -1759,7 +1782,7 @@ export class Renderer {
         this.shadows.dispose();
         this.fullSunMaps?.dispose();
         this.shadowReset?.dispose();
-        for (const t of [this.visibility, this.depth, this.hdr, this.canvas, this.canvasHdr, this.hudless, this.hudlessHdr, this.dfg, this.motion, ...this.taaTextures]) t?.dispose();
+        for (const t of [this.visibility, this.depth, this.depthHistory?.depth, this.hdr, this.canvas, this.canvasHdr, this.hudless, this.hudlessHdr, this.dfg, this.motion, ...this.taaTextures]) t?.dispose();
         this.temporalResolve?.dispose();
         this.areaReduction?.dispose();
         this.disposeLargeHistory();
@@ -2657,6 +2680,20 @@ export class Renderer {
     }
 
     private drawVisibilitySamples(): void {
+        // Rotate the existing depth attachment before drawing. No copy, no private state in TemporalResolve.
+        this.taaDepthBound = false;
+        const e = this.depthProjection.elements, mapping = this.historyDepthMapping;
+        if (this.depthRequested && this.temporal && !this.shifts && this.upscalerName !== "dlss" && this.upscalerName !== "fsr" &&
+            this.temporalWeight !== 1 && this.historyInput === "point" && !this.taaReset && this.pixelsReady &&
+            !this.temporalEffectsChanged && mapping[0] === e[10] && mapping[1] === e[11] && mapping[2] === e[14] && mapping[3] === e[15]) {
+            const next = this.depthHistory?.depth ?? this.createDepth();
+            this.depthHistory = Object.freeze({ depth: this.depth, jitter: Object.freeze([...this.prevJitter] as const) });
+            this.depth = next;
+        } else if (this.depthHistory) {
+            this.depthHistory.depth.dispose(); this.depthHistory = undefined;
+        }
+        this.pixelsReady = false;
+        mapping[0] = e[10]!; mapping[1] = e[11]!; mapping[2] = e[14]!; mapping[3] = e[15]!;
         if (this.shareShading) {
             const shifts = this.shifts!, extra = this.extraVisibility;
             this.prepareLayers(shifts.length - 1, this.forwardList.length > 0 || this.sampleEffectsActive || this.hazeMotion);
@@ -3337,8 +3374,10 @@ export class Renderer {
             const history = this.temporal && this.temporalWeight !== 1 && !this.taaReset && this.historyInput === source && compatible
                 ? pair[1 - this.taaIndex] : undefined;
             resolved = pair[this.taaIndex];
+            this.taaDepthBound = !!history && !!this.depthHistory;
             (this.temporalResolve ??= new TemporalResolve()).dispatch({
                 current: this.hdr, history, depth: this.depth, motion: this.motion, output: resolved,
+                depthHistory: history ? this.depthHistory : undefined,
                 historyScale: history ? ratio : 1, exposureState: history && auto ? this.exposureState : undefined,
                 jitter: source === "integrated" ? source : this.jitter, blend: this.temporalWeight,
             });
@@ -3417,6 +3456,7 @@ export class Renderer {
         return {
             width, height, renderWidth: this.renderWidth, renderHeight: this.renderHeight, frame, time: time.elapsed, deltaTime: time.delta,
             frameBuffer: this.frameBuffer!, env: this.envBuffer!, depth, motion, exposure: this.exposureState,
+            depthHistory: this.depthHistory,
             sample: index === undefined ? undefined : { index, count: this.shifts?.length ?? 1, shiftPx: [this.jitter[0], this.jitter[1]] },
             focal: this.projFocal, perspective: this.perspective, camera: this.physicalCamera,
             acquire: (w = width, h = height) => res.acquire(w, h),

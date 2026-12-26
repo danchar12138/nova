@@ -1,4 +1,4 @@
-import { BufferAttribute, BufferUsage, Color, createBuffer, createTexture, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial, NovaError, PerspectiveCamera, PlaneGeometry,
+import { BufferAttribute, BufferUsage, Color, createBuffer, createTexture, DataTexture, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial, NovaError, PerspectiveCamera, PlaneGeometry,
     PostEffect, Renderer, Scene, SpatialResolve, TemporalResolve, TextureUsage, type GpuTexture, type PostContext } from "nova";
 import { expect, it } from "nova/test";
 import { linearSceneRgb } from "./linear-scene-rgb";
@@ -9,8 +9,12 @@ it("exact graphics > temporal resolve preserves linear HDR and caller ownership"
     const current = texture("rgba16float"), output = texture("rgba16float"), history = texture("rgba16float");
     const depth = texture("r32float"), motion = texture("rg32float");
     const args = { current, output, motion, depth, jitter: [0, 0] as const };
+    const previous = texture("r32float"), depthHistory = { depth: previous, jitter: args.jitter };
     try {
         for (const invalid of [{ historyScale: 0 }, { historyScale: 1e-60 }, { historyScale: 1e50 }, { historyScale: NaN },
+            { depthHistory }, { history, depthHistory, jitter: "integrated" as const },
+            { history, depthHistory: { ...depthHistory, depth } }, { history, depthHistory: { ...depthHistory, depth: motion } },
+            { history, depthHistory: { ...depthHistory, jitter: [0, NaN] as const } },
             { history: output }, { output: current }, { motion: depth }, { blend: NaN }, { jitter: [1, 0] as const }]) {
             let code = "";
             try { taa.dispatch({ ...args, ...invalid }); } catch (error) {
@@ -24,8 +28,9 @@ it("exact graphics > temporal resolve preserves linear HDR and caller ownership"
         for (let i = 0; i < 64; ++i) hdr.set([0x6c00, 0x6800, 0x3c00, 0x3c00], i * 4);
         current.write(hdr); history.write(hdr);
         motion.write(new Float32Array(128).fill(0.5 / 8)); depth.write(new Float32Array(64));
-        for (const previous of [undefined, history]) {
-            taa.dispatch({ ...args, history: previous });
+        previous.write(new Float32Array(64));
+        for (const color of [undefined, history]) {
+            taa.dispatch({ ...args, history: color, depthHistory: color ? depthHistory : undefined });
             const image = await output.read(), view = new DataView(image.data);
             for (let c = 0; c < 3; c++) {
                 const actual = view.getUint16(3 * image.rowPitch + 3 * 8 + c * 2, true);
@@ -33,10 +38,10 @@ it("exact graphics > temporal resolve preserves linear HDR and caller ownership"
             }
         }
         taa.dispose();
-        expect([current, output, depth, motion, history].every(t => !t.disposed)).toBe(true);
+        expect([current, output, depth, motion, history, previous].every(t => !t.disposed)).toBe(true);
     } finally {
         taa.dispose();
-        for (const t of [current, output, depth, motion, history]) t.dispose();
+        for (const t of [current, output, depth, motion, history, previous]) t.dispose();
     }
 });
 
@@ -240,6 +245,7 @@ it("exact graphics > temporal reconstruction matches independent dispatch across
     scene.add(strip); scene.background = new Color(0);
     r.gi.enabled = r.ao.enabled = r.caustics.enabled = false;
     r.mode = "raster";
+    r.taaDepthRejection = true;
     let frame = 0, useHistory = false;
     class Compare extends PostEffect {
         readonly name = "compare";
@@ -250,7 +256,7 @@ it("exact graphics > temporal reconstruction matches independent dispatch across
                 : aa === "none" ? [0, 0] as const : point && aa.jitter !== "halton" ? aa.jitter : "integrated";
             const blend = typeof aa === "object" && "temporalBlend" in aa ? aa.temporalBlend : undefined;
             pass.dispatch({ current, motion: ctx.motion, depth: ctx.depth, jitter, blend, output: targets[frame % 2]!,
-                history: useHistory ? targets[1 - frame % 2] : undefined });
+                history: useHistory ? targets[1 - frame % 2] : undefined, depthHistory: useHistory ? ctx.depthHistory : undefined });
             return current;
         }
     }
@@ -281,6 +287,9 @@ it("exact graphics > temporal reconstruction matches independent dispatch across
             r.render(scene, camera);
             const snapshot = r.graphicsSnapshot()!;
             expect(snapshot.taaHistoryBound).toBe(useHistory);
+            const bound = useHistory && snapshot.pointTemporalBlend !== null;
+            expect(snapshot.taaDepthBound).toBe(bound);
+            expect(snapshot.taaDepthBytes).toBe(bound ? 4 * snapshot.renderWidth * snapshot.renderHeight : 0);
             if (frame >= 19) {
                 expect(snapshot.pointTemporalBlend).toBe([null,null,.3,.2,1,.1][frame-19]);
                 if (frame >= 21) expect([snapshot.jitterXPx,snapshot.jitterYPx]).toEqual(frame === 21 ? [-.375,.25] :
@@ -298,6 +307,58 @@ it("exact graphics > temporal reconstruction matches independent dispatch across
             expect(energy > 0).toBe(strip.visible);
         }
     } finally { pass.dispose(); r.dispose(); targets.forEach(t => t.dispose()); }
+});
+
+it("exact graphics > depth rejection recovers newly visible stripes without blurring the background", async () => {
+    const r = new Renderer({ width: 96, height: 64, present: false, upscaler: "off" });
+    const scene = new Scene(), camera = new PerspectiveCamera(90, 1.5, .01, 100);
+    r.mode = "raster"; r.gi.enabled = r.ao.enabled = r.caustics.enabled = false;
+    // At z=-32 one texel spans a pixel. The nearer gray panel spans exactly 12 pixels.
+    const pixels = new Uint8Array(192 * 4).fill(255);
+    for (let i = 0; i < 192; i++) if (i % 4 >= 2) pixels.fill(0, 4 * i, 4 * i + 3);
+    const map = new DataTexture(pixels, 192, 1);
+    map.magFilter = map.minFilter = "nearest"; map.generateMipmaps = false;
+    const back = new Mesh(new PlaneGeometry(192, 100), new MeshBasicMaterial({ map }));
+    const panel = new Mesh(new PlaneGeometry(6, 32), new MeshBasicMaterial({ color: new Color(.5, .5, .5) }));
+    back.position.z = -32; panel.position.z = -16; scene.add(back); scene.add(panel);
+    try {
+        r.render(scene, camera); r.render(scene, camera);
+        expect(r.graphicsSnapshot()!.taaDepthBytes).toBe(0);
+        r.taaDepthRejection = true;
+        for (const speed of [2, -3]) {
+            r.resetTemporal();
+            r.antialiasing = speed > 0 ? "taa" : { jitter: [0, 0] };
+            let last = 0, error = 0, count = 0, revealed = 0;
+            for (let n = 0; n <= 25; n++) {
+                const center = 48 + (Math.max(8, n) - 16) * speed;
+                panel.position.x = (center - 48) / 2; panel.visible = n < 25;
+                // Isolate retention from the new frame's reconstruction filter on abrupt removal.
+                if (!panel.visible) r.antialiasing = { jitter: [0, 0] };
+                r.render(scene, camera);
+                expect(r.graphicsSnapshot()!.taaDepthBound).toBe(n > 0);
+                const rgb = await linearSceneRgb(r);
+                for (let x = 9; x < 87; x++) {
+                    const covered = panel.visible && Math.abs(x + .5 - center) < 6;
+                    const expected = covered ? .5 : x % 4 < 2 ? 1 : 0;
+                    const delta = Math.abs(rgb[3 * (32 * 96 + x)]! - expected);
+                    if (n >= 8) { error += delta; count++; }
+                    if (!covered && Math.abs(x + .5 - last) < 6) {
+                        expect(delta).toBeLessThan(.02); revealed++;
+                    }
+                }
+                last = center;
+            }
+            expect(revealed).toBe(16 * Math.abs(speed) + 12);
+            expect(error / count).toBeLessThan(.04);
+        }
+        camera.near = .02; camera.updateProjectionMatrix();
+        r.render(scene, camera); expect(r.graphicsSnapshot()!.taaDepthBytes).toBe(0);
+        r.render(scene, camera); expect(r.graphicsSnapshot()!.taaDepthBound).toBe(true);
+        r.taaDepthRejection = false;
+        r.render(scene, camera); expect(r.graphicsSnapshot()!.taaDepthBytes).toBe(0);
+        r.taaDepthRejection = 1 as unknown as boolean;
+        expect(() => r.render(scene, camera)).toThrow("taaDepthRejection");
+    } finally { r.dispose(); }
 });
 
 it("exact graphics > moving subpixel strips retain analytic coverage and limit frame residual", async () => {

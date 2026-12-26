@@ -40,6 +40,10 @@ export interface TemporalInputs {
     jitter: readonly [number, number] | "integrated";
     /** Previous sampled rgba16float output. Requires depth and motion. Omit on first frame, discontinuity, camera cut or output resize. */
     history?: GpuTexture;
+    /** Optional previous reversed depth and its projection jitter for point TAA (遮挡解除、拖影).
+     * Same render size as depth, sampled depth32float or r32float. Supply both with history.
+     * Omit when projection depth ranges change or the previous guide is unavailable. */
+    depthHistory?: { readonly depth: GpuTexture; readonly jitter: readonly [number, number] };
     /** Fixed exposure ratio (曝光校正), current divided by previous. Default 1. Omit history across blackouts. */
     historyScale?: number;
     /** Optional GPU automatic exposure, in addition to historyScale. Borrowed Storage float4 buffer from
@@ -54,7 +58,7 @@ export interface TemporalInputs {
 /** Temporal anti-aliasing and upscaling (TAA / TAAU, 自绘时域抗锯齿与超分辨率). Same pass as {@link Renderer.antialiasing}.
  * One GPU dispatch. No hidden frame state. Alternate two output textures per view, before UI and tone mapping.
  * For distant shimmer (远景闪烁) compare current to output before final scaling. See {@link AreaDownsample} for minification.
- * Whole-pixel motion fetches the exact history texel. Matching colors pass through unchanged. History is clipped
+ * Whole-pixel motion fetches the exact history texel. Matching colors pass through unless depth rejects history. History is clipped
  * along the segment from the measured color in YCoCg and mixed in linear RGB to preserve isolated HDR detail.
  * Foreground depth guides edge motion. For integrated inputs, four extra bilinear history reads compare the
  * local mean and first moments to the current 3x3 neighbourhood. When both the pixel and its surroundings
@@ -64,7 +68,11 @@ export interface TemporalInputs {
  * may shimmer more. For jittered points,
  * when history would be clipped, up to 28 additional depth reads and four
  * color reads look for isolated nearer samples on opposite sides (3–8 render pixels). They only bound history.
- * Sparse lines may still vanish. For same-frame coverage see {@link SpatialResolve}. Transparent layers and newly visible surfaces can retain history.
+ * Optional depthHistory compares the previous reversed depth at the center's own motion. A nearer
+ * patch (>12.5% depth increase) can reject history. At a moving edge with a coherent foreground
+ * the center can keep its own motion. This assumes comparable projections and modest axial motion.
+ * Sparse lines may still vanish. For same-frame coverage see {@link SpatialResolve}. Transparent layers,
+ * sky and thin surfaces can retain history. See {@link Renderer.taaDepthRejection} for the tradeoff.
  * @example
  * const taa = new TemporalResolve();
  * // Use the actual projection jitter. Omit history on a cut.
@@ -88,7 +96,7 @@ export class TemporalResolve {
      * See {@link TemporalInputs}. Validates all supplied textures, even on a cut.
      * @example taa.dispatch({ current, output, jitter: [0, 0] });
      */
-    dispatch({ current, depth, motion, output, history, historyScale = 1, exposureState, jitter, blend = DEFAULT_TEMPORAL_BLEND }: TemporalInputs): void {
+    dispatch({ current, depth, motion, output, history, depthHistory, historyScale = 1, exposureState, jitter, blend = DEFAULT_TEMPORAL_BLEND }: TemporalInputs): void {
         const fail = (reason: string): never => { throw new NovaError("NV-RENDER-0001", `TemporalResolve: ${reason}`); };
         if (this.pipeline.disposed) fail("pass disposed");
         const offset = jitter === "integrated" ? [0, 0] as const : jitter;
@@ -112,6 +120,12 @@ export class TemporalResolve {
         if (depth !== undefined) check("depth", depth, current, "depth32float", "r32float");
         if (motion !== undefined) check("motion", motion, current, "rg16float", "rg32float");
         if (history !== undefined) check("history", history, output, "rgba16float");
+        if (depthHistory !== undefined) {
+            if (!depthHistory || !history || jitter === "integrated") fail("depthHistory needs point samples and color history");
+            if (depthHistory.depth === depth) fail("depthHistory aliases current depth");
+            checkTemporalJitter(depthHistory.jitter);
+            check("depthHistory.depth", depthHistory.depth, current, "depth32float", "r32float");
+        }
         const { width, height } = output;
         if (width < current.width || height < current.height) fail("output smaller than current. See AreaDownsample for reduction");
         // The reset path exits before reading any history or guides. Reuse one descriptor so those
@@ -122,6 +136,7 @@ export class TemporalResolve {
             output: output.uav, linearClamp: this.sampler,
             size: [width, height], renderSize: [current.width, current.height],
             jitter: offset, integrated: jitter === "integrated" ? 1 : 0,
+            ...(reuse && depthHistory ? { hasHistoryDepth: 1, historyDepth: depthHistory.depth, historyJitter: depthHistory.jitter } : {}),
             ...(reuse && historyScale !== 1 ? { historyScale } : {}),
             ...(reuse && exposureState ? { autoExposure: 1, exposureState } : {}),
             blend, reset: reuse ? 0 : 1,
