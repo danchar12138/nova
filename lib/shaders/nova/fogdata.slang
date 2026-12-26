@@ -1,6 +1,7 @@
 // nova/fogdata: layout and helpers of the volumetric fog (lib/nova/render/fog.ts). The volume is a grid in the camera frustum (froxels):
 // x, y cover the screen, z slices the view depth exponentially from `near` to `far`.
 import nova.common;
+import nova.sampling;
 
 struct FogParams
 {
@@ -300,8 +301,81 @@ float fogRectAngle(LightData l, float3 delta)
                 + atan2(det, ac * D + dot(a, d) * C + dot(d, c) * A));
 }
 
-/// Light scattered toward the viewer (direction `V`: from the camera to the point) from a local light: color x attenuation x phase x transmittance
-/// toward the light, without its visibility. `toLight` and `dist` describe the way to the light's center.
+// Sample the apparent horizontal angle, then the sine of elevation. The
+// product of the two intervals is the inverse density in solid angle.
+// A narrow scattering peak can miss almost all emitter samples. In that
+// case mix in a phase draw and evaluate BOTH densities on the same ray.
+float3 fogRectSample(FogParams fp, StructuredBuffer<float4> volumes, LightData l, float3 world, float3 V, float g,
+                     bool mixPhase, inout Rng rng, out float3 dir, out float dist)
+{
+    dir = 0.0;
+    dist = 0.0;
+    float3 delta = l.position - world;
+    float signedH = -dot(delta, l.direction);
+    if (signedH <= 0.0 && (l.flags & 1u) == 0u) return 0.0;
+    float h = abs(signedH);
+    if (h == 0.0 || l.halfWidth <= 0.0 || l.halfHeight <= 0.0) return 0.0;
+    float2 center = float2(dot(delta, l.right), dot(delta, l.up));
+    float2 halfSize = float2(l.halfWidth, l.halfHeight);
+    float2 outside = abs(center) - halfSize;
+    bool swapAxes = outside.y > outside.x;
+    if (swapAxes) { center = center.yx; halfSize = halfSize.yx; }
+    float2 lo = center - halfSize, hi = center + halfSize;
+    float3 d = delta;
+    float3 axis = g < 0.0 ? -V : V;
+    float axial = dot(delta, axis);
+    float radius2 = dot(halfSize, halfSize), spread = 1.0 - abs(g);
+    float3 lateral = delta - axis * axial;
+    bool mixture = mixPhase && abs(g) > 0.5 && axial > 0.0 && dot(lateral, lateral) <= radius2
+                && radius2 > spread * spread * dot(delta, delta);
+    bool fromPhase = false;
+    if (mixture) fromPhase = nextFloat(rng) < 0.5;
+    if (fromPhase)
+    {
+        float c = sampleHenyeyGreensteinCosine(g, 2.0 * nextFloat(rng) - 1.0);
+        float phi = 2.0 * kFogPi * nextFloat(rng);
+        float3 t, bt;
+        orthonormalBasis(V, t, bt);
+        float3 wi = c * V + sqrt(max(0.0, 1.0 - c * c)) * (cos(phi) * t + sin(phi) * bt);
+        float facing = -dot(wi, l.direction);
+        if (facing * signedH <= 0.0) return 0.0;
+        d = wi * (signedH / facing);
+        float2 xy = float2(dot(d, l.right), dot(d, l.up));
+        if (any(abs((swapAxes ? xy.yx : xy) - center) > halfSize)) return 0.0;
+    }
+    float weight;
+    if (max(outside.x, outside.y) > max(halfSize.x, halfSize.y) || h > 4.0 * max(halfSize.x, halfSize.y))
+    {
+        // For a small angular footprint use uniform area to avoid loss of
+        // precision in the difference between the angular endpoints.
+        if (!fromPhase)
+            d = delta + l.right * ((nextFloat(rng) * 2.0 - 1.0) * l.halfWidth)
+                      + l.up * ((nextFloat(rng) * 2.0 - 1.0) * l.halfHeight);
+        weight = 4.0 * l.halfWidth * l.halfHeight * h / (dot(d, d) * length(d));
+    }
+    else
+    {
+        float a = atan2(lo.x, h), b = atan2(hi.x, h);
+        float x = dot(d, swapAxes ? l.up : l.right);
+        if (!fromPhase) x = clamp(h * tan(lerp(a, b, nextFloat(rng))), lo.x, hi.x);
+        float r2 = h * h + x * x;
+        float s0 = lo.y * rsqrt(r2 + lo.y * lo.y), s1 = hi.y * rsqrt(r2 + hi.y * hi.y);
+        if (!fromPhase)
+        {
+            float s = lerp(s0, s1, nextFloat(rng));
+            float y = clamp(s * sqrt(r2 / max(1.0 - s * s, 1e-15)), lo.y, hi.y);
+            d = -signedH * l.direction + l.right * (swapAxes ? y : x) + l.up * (swapAxes ? x : y);
+        }
+        weight = (b - a) * (s1 - s0);
+    }
+    dist = length(d);
+    dir = d / dist;
+    float ratio = weight * hgPhase(g, dot(dir, V));
+    if (mixture) ratio = 2.0 * ratio / (1.0 + ratio);
+    return l.color * ratio * fogIncidentTransmittance(fp, volumes, world, dir, dist, false);
+}
+
+/// Non-rectangular lights, excluding visibility. V points from the camera to the scattering point.
 float3 fogLocalLight(FogParams fp, StructuredBuffer<float4> volumes, LightData l, float3 world, float3 V, float g, out float3 toLight, out float dist)
 {
     toLight = l.direction;   // directional: toward the light
@@ -313,10 +387,7 @@ float3 fogLocalLight(FogParams fp, StructuredBuffer<float4> volumes, LightData l
         float dist2 = max(dot(d3, d3), 1e-4);
         dist = length(d3);
         toLight = dist > 0.0 ? d3 / dist : float3(0, 0, 0);
-        // Froxels use the center for phase and extinction. The diagnostic march
-        // samples the direction, attenuation and visibility together instead.
-        if (l.type == 3) atten = fogRectAngle(l, d3);
-        else atten = fogRangeWindow(dist, l.range) / dist2;
+        atten = fogRangeWindow(dist, l.range) / dist2;
         if (l.type == 1)
             atten *= smoothstep(l.spotCosOuter, l.spotCosInner, dot(-toLight, l.direction));
     }

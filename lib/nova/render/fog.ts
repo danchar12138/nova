@@ -123,9 +123,10 @@ export interface FogInputs {
 }
 
 /**
- * Volumetric fog and light shafts (体积雾、光柱). Rectangle lights integrate solid angle with phase and extinction toward the center.
- * The reference march samples phase, extinction and shadowing toward the same point on the emitter. Disabled until `enabled = true`. Units: densities are extinction per meter, distances are meters, light is
- * in scene units (the sun's illuminance, radiance before exposure).
+ * Volumetric fog and light shafts (体积雾、光柱). Rectangle lights sample a common direction for scattering, extinction and visibility.
+ * One draw per froxel and light per frame can show noise, especially with low resolution or little temporal filtering.
+ * Isotropic scattering without incident extinction or shadows uses the exact solid angle in the grid.
+ * Disabled until `enabled = true`. Densities are extinction per meter, distances are meters, light is in scene units before exposure.
  *
  * @example
  * const fog = renderer.fog;
@@ -145,19 +146,19 @@ export class VolumetricFog extends PostEffect {
     baseHeight = 0;
     /** Scattering albedo of the global fog (linear RGB 0..1; 1 = no absorption). */
     albedo: [number, number, number] = [1, 1, 1];
-    /** Anisotropy g of the phase function (-1 to 1): 0 scatters evenly, 0.7 scatters mostly forward, toward the viewer when facing the light. */
+    /** Anisotropy g of the phase function (clamped to -0.99..0.99): 0 scatters evenly, 0.7 scatters mostly forward, toward the viewer when facing the light. */
     anisotropy = 0.6;
     /** Multiplier of the sun's scattered light (the shafts). */
     sunScale = 1;
     /** Multiplier of the sky ambient light the fog scatters. */
     ambientScale = 1;
-    /** Distance of the nearest froxel slice, meters. Positive, less than far. */
+    /** Start of view integration for both grid and reference, in axial meters. Positive, less than far. */
     near = 0.3;
     /** Distance of the farthest froxel slice, meters; beyond it the fog keeps the value at this distance. */
     far = 160;
     /** Whether the fog covers the sky (the camera looks through the whole volume). */
     coverSky = true;
-    /** Weight of the new sample in the temporal filter (0.05 to 1; smaller is smoother and reacts slower). */
+    /** Weight of the new sample in the temporal filter (0.02 to 1; smaller is smoother and reacts slower). */
     temporalWeight = 0.1;
     /** Froxel grid size (x, y over the screen, z over the depth, x/y 1..2048, z 2..2048); changing it recreates the volume. */
     resolution: [number, number, number] = [160, 90, 64];
@@ -193,6 +194,7 @@ export class VolumetricFog extends PostEffect {
     /**
      * Static diagnostic: replaces the froxel volume by a brute force march per pixel with sampled ray traced visibility for every sample, averaged
      * over the frames of a static camera (`referenceSteps` samples per pixel and frame). Needs ray queries.
+     * Samples every shadow caster independently of the grid's localShadows, localShadowRays and rayTracedSun options.
      */
     reference = false;
     /** Samples per pixel and frame of the per-pixel march (integer 1..8388608, default 48). */

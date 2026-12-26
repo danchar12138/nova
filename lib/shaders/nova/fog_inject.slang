@@ -61,12 +61,12 @@ float fogSunRay(float3 world, FrameData f, inout Rng rng)
 }
 
 /// Visibility of a local light from `world` by one ray toward a random point of its emitter.
-float fogLightRay(LightData l, float3 world, inout Rng rng)
+float fogLightRay(LightData l, float3 world, float3 dir, float distance, inout Rng rng)
 {
-    float3 target = l.position;
     if (l.type == 3)
-        target += l.right * ((nextFloat(rng) * 2.0 - 1.0) * l.halfWidth) + l.up * ((nextFloat(rng) * 2.0 - 1.0) * l.halfHeight);
-    else if (l.radius > 0.0)
+        return distance > 2e-2 && occludedMask(fogScene(), world, dir, distance - 2e-2, 2u, rng) ? 0.0 : 1.0;
+    float3 target = l.position;
+    if (l.radius > 0.0)
     {
         float3 d = float3(nextFloat(rng), nextFloat(rng), nextFloat(rng)) * 2.0 - 1.0;
         target += (dot(d, d) > 1.0 ? normalize(d) : d) * l.radius;
@@ -78,6 +78,23 @@ float fogLightRay(LightData l, float3 world, inout Rng rng)
     return occludedMask(fogScene(), world, toLight / dist, dist - 2e-2, 2u, rng) ? 0.0 : 1.0;
 }
 #endif
+
+// The budget pass and the visibility pass must replay exactly the same
+// emitter sample, independent of how many other lights cast shadow rays.
+float3 fogLightTerm(FogParams fp, LightData l, float3 world, float3 V, float g, uint seed, uint index,
+                    bool shadow, out float3 dir, out float dist)
+{
+    if (l.type != 3) return fogLocalLight(fp, p.volumes, l, world, V, g, dir, dist);
+    if (g == 0.0 && !shadow && (uint(fp.rt.x) & kFogExtinction) == 0u)
+    {
+        dir = 0.0;
+        dist = 0.0;
+        return l.color * (fogRectAngle(l, l.position - world) / (4.0 * kFogPi));
+    }
+    Rng emitter;
+    emitter.state = pcgHash(seed ^ (index + 0x85ebca6bu));
+    return fogRectSample(fp, p.volumes, l, world, V, g, true, emitter, dir, dist);
+}
 
 [shader("compute")]
 [numthreads(8, 8, 4)]
@@ -143,6 +160,7 @@ void main(uint3 id : SV_DispatchThreadID)
         float2 pixel = pj.xy * f.screen.xy;
         uint listWord;
         uint visited = lightListLookup(env.lightGrid, f, uint2(pixel), world, f.lightCount, listWord);
+        uint emitterSeed = rng.state;
         uint casters = 0;
         float casterSum = 0.0;
         bool traceLocal = false;
@@ -151,13 +169,15 @@ void main(uint3 id : SV_DispatchThreadID)
 #endif
         for (uint k = 0; k < visited; k++)
         {
-            LightData l = p.lights[lightListIndex(env.lightGrid, listWord, k)];
+            uint index = lightListIndex(env.lightGrid, listWord, k);
+            LightData l = p.lights[index];
             float3 toLight;
             float dist;
-            float3 term = fogLocalLight(fp, p.volumes, l, world, V, g, toLight, dist);
+            bool shadow = traceLocal && l.type != 2 && (l.flags & 2u) != 0u;
+            float3 term = fogLightTerm(fp, l, world, V, g, emitterSeed, index, shadow, toLight, dist);
             if (!any(term > 0.0))
                 continue;
-            if (traceLocal && l.type != 2 && (l.flags & 2u) != 0u)
+            if (shadow)
             {
                 casters++;
                 casterSum += max(term.x + term.y + term.z, 1e-8);
@@ -177,18 +197,19 @@ void main(uint3 id : SV_DispatchThreadID)
                 target = (float(slot) + nextFloat(rng)) / float(rays) * casterSum;
             for (uint k = 0; k < visited && slot < rays; k++)
             {
-                LightData l = p.lights[lightListIndex(env.lightGrid, listWord, k)];
+                uint index = lightListIndex(env.lightGrid, listWord, k);
+                LightData l = p.lights[index];
                 if (l.type == 2 || (l.flags & 2u) == 0u)
                     continue;
                 float3 toLight;
                 float dist;
-                float3 term = fogLocalLight(fp, p.volumes, l, world, V, g, toLight, dist);
+                float3 term = fogLightTerm(fp, l, world, V, g, emitterSeed, index, true, toLight, dist);
                 if (!any(term > 0.0))
                     continue;
                 float w = max(term.x + term.y + term.z, 1e-8);
                 if (all)
                 {
-                    light += term * fogLightRay(l, world, rng);
+                    light += term * fogLightRay(l, world, toLight, dist, rng);
                     slot++;
                 }
                 else
@@ -197,7 +218,7 @@ void main(uint3 id : SV_DispatchThreadID)
                     // A light can take several consecutive slots when its share is large.
                     while (slot < rays && cum >= target)
                     {
-                        light += term * fogLightRay(l, world, rng) * (casterSum / (w * float(rays)));
+                        light += term * fogLightRay(l, world, toLight, dist, rng) * (casterSum / (w * float(rays)));
                         slot++;
                         target = (float(slot) + nextFloat(rng)) / float(rays) * casterSum;
                     }

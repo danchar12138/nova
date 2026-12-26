@@ -93,6 +93,16 @@ it("fog camera > shifted, parallel and empty views retain the selected integrato
         // Far used to be silently extended to twice the near distance; the requested interval is only 0.25 m.
         fog.near = 1; fog.far = 1.25;
         await check("short volume", parallel, x => x < 12 ? Math.exp(-0.25) : 1);
+        // Both integrators must exclude [0, near) even with participating media at the camera.
+        slab.enabled = false; fog.density = 1; fog.heightFalloff = 0; fog.albedo = [0, 0, 0];
+        for (const march of [false, true]) {
+            fog.reference = march;
+            back.position.z = -2;
+            await check("global clipped perspective", perspective, () => Math.exp(-0.25));
+            await check("global clipped parallel", parallel, () => Math.exp(-0.25));
+            back.position.z = 1.5;
+            await check("before fog starts", perspective, () => 1);
+        }
         if (effects !== rows.length) failures.push(`project effect ran ${effects} times`);
         for (const prop of ["localShadowRays", "referenceSteps"] as const) {
             fog[prop] = 32;

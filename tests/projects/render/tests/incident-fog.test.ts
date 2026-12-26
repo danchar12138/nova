@@ -13,7 +13,8 @@ it("incident fog > a layer outside the view attenuates incident light only betwe
     const back = new Mesh(new PlaneGeometry(4, 4), new MeshBasicMaterial({ color: 0 }));
     back.position.z = -1; scene.add(back);
     const fog = renderer.fog; fog.enabled = true; fog.density = fog.ambientScale = fog.anisotropy = 0;
-    fog.resolution = [12, 12, 256]; fog.referenceSteps = 512; fog.near = 0.125; fog.far = 2;
+    // Both hard boundaries can straddle steps. At most two uncertain cells times 1/4 radiance over [0.125, 2].
+    fog.resolution = [12, 12, 256]; fog.referenceSteps = 1024; fog.near = 0.125; fog.far = 2;
     const column = fog.add(new FogVolume({ size: [0.2, 2, 1], density: 1, edge: 0 }));
     const slab = fog.add(new FogVolume({ position: [1, 0, 0], size: [0.5, 4, 4], density: 2, edge: 0, color: [0, 0, 0] }));
     const second = fog.add(new FogVolume({ position: [1, 0, 0], size: [0.5, 4, 4], density: 0.5, edge: 0, color: [0, 0, 0] }));
@@ -100,8 +101,8 @@ it("exact graphics > incident fog > rectangular radiance follows projected area 
     fog.add(new FogVolume({ size: [2, 2, 1], density: 1, edge: 0 }));
     // Independent midpoint integration over the emitting surface and the 1 m camera segment.
     // 4 pi radiance cancels the isotropic phase. Depth t inside the medium gives exp(-t).
-    function integral(x: number, z: number, width: number, height: number) {
-        const n = 64;
+    function integral(x: number, z: number, width: number, height: number, g = 0, extinction = false, blocked = false) {
+        const n = g === 0 && !extinction ? 64 : 112;
         let sum = 0;
         for (let k = 0; k < n; k++) {
             const t = (k + 0.5) / n, h = z - 0.5 + t, weight = Math.exp(-t) * h;
@@ -109,7 +110,11 @@ it("exact graphics > incident fog > rectangular radiance follows projected area 
                 const u = x + width * ((i + 0.5) / n - 0.5);
                 for (let j = 0; j < n; j++) {
                     const v = height * ((j + 0.5) / n - 0.5), d2 = u * u + v * v + h * h;
-                    sum += weight / (d2 * Math.sqrt(d2));
+                    // The blocker at z=0.6 covers x >= 0.15. The ray may exit through a side of the box.
+                    if (blocked && u * (0.1 + t) >= 0.15 * h) continue;
+                    const d = Math.sqrt(d2), length = d * Math.min(t / h, 1 / Math.max(Math.abs(u), Math.abs(v)));
+                    const phase = (1 - g * g) / (1 + g * g + 2 * g * h / d) ** 1.5;
+                    sum += weight * phase * (extinction ? Math.exp(-length) : 1) / (d2 * d);
                 }
             }
         }
@@ -127,8 +132,32 @@ it("exact graphics > incident fog > rectangular radiance follows projected area 
                 const image = await linearSceneRgb(renderer), mean = image.reduce((a, b) => a + b, 0) / image.length;
                 const expected = face === "back" ? 0 : front;
                 rows.push({ x, z, width, height, reference, face, expected, mean });
-                if (Math.abs(mean - expected) > Math.max(0.00001, expected * 0.035)) failures.push(`${z}:${reference}:${face}`);
+                if (!(Math.abs(mean - expected) <= Math.max(0.00001, expected * 0.035))) failures.push(`${z}:${reference}:${face}`);
             }
+        }
+        lamp.rotation.y = 0; lamp.twoSided = false; lamp.castShadow = true;
+        const blocker = new Mesh(new PlaneGeometry(4, 4), back.material);
+        blocker.position.set(2.15, 0, 0.6); blocker.castShadow = blocker.rayOnly = true;
+        const second = new RectAreaLight(0xffffff, Math.PI, 2, 1);
+        second.position.set(0.85, 0, 0.65); second.castShadow = true;
+        fog.reference = false;
+        for (const [x, g, extinction, budget] of [
+            [0, -0.85, false, 0], [0, 0.6, true, 0], [0.85, 0, true, 0], [0.85, -0.85, true, 0],
+            [0.85, -0.6, true, 1], [0.85, -0.6, true, 2],
+        ] as const) {
+            if (budget === 1) scene.add(blocker, second);
+            lamp.position.set(x, 0, 0.65); lamp.width = 2; lamp.height = 1;
+            fog.anisotropy = g; fog.lightExtinction = extinction;
+            fog.localShadows = budget > 0; fog.localShadowRays = Math.max(1, budget);
+            const expected = integral(x, 0.65, 2, 1, g, extinction, budget > 0) * (budget ? 1.25 : 1);
+            let mean = 0;
+            for (let frame = 0; frame < 6; frame++) {
+                renderer.render(scene, camera);
+                const image = await linearSceneRgb(renderer);
+                mean += image.reduce((a, b) => a + b, 0) / (image.length * 6);
+            }
+            rows.push({ x, g, extinction, budget, expected, mean });
+            if (!(Math.abs(mean / expected - 1) < 0.035)) failures.push(`${x}:${g}:${extinction}:${budget}`);
         }
         writeFile(".nova/incident-rect.json", JSON.stringify({ rows, failures }));
         expect(failures).toEqual([]);
