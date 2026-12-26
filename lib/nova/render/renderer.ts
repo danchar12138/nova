@@ -529,9 +529,13 @@ export class Renderer {
     }
     private readonly decalSystem = new DecalSystem();
     private readonly refraction = new RefractionSource();
-    /** Screen space reflections: the fallback when the ray traced reflections are off or unavailable (Hi-Z march, previous frame color). */
+    /** Screen space reflections (屏幕反射) when ray traced reflections are off or unavailable. Reprojects
+     * the hit triangle including tracked vertex motion. No previous radiance on cuts or newly visible surfaces.
+     * See {@link ScreenSpaceReflections.source} for current-frame shading and the extra pass cost. */
     readonly ssr = new ScreenSpaceReflections();
     private ssrActive = false;
+    private currentSsr = false;
+    private ssrPasses = 0;
     private refractive = false;
     private decalIndex = 0xffffffff;
     private readonly graph: RenderGraph;
@@ -743,6 +747,17 @@ export class Renderer {
             throw new NovaError("NV-UPSCALE-0003", `upscaler=${requested} was not initialized at startup (active: ${renderConfig.upscaler})`);
         }
         this.upscalerName = requested;
+        const ssr = renderConfig.extra.ssr;
+        if (ssr !== undefined) {
+            if (!ssr || typeof ssr !== "object" || Array.isArray(ssr)) throw new NovaError("NV-RENDER-0001", "render.ssr needs an object");
+            for (const [key, value] of Object.entries(ssr)) {
+                if (key === "enabled" && typeof value === "boolean") this.ssr.enabled = value;
+                else if (key === "source" && (value === "previous" || value === "current")) this.ssr.source = value;
+                else if ((key === "maxDistance" || key === "maxSteps") && typeof value === "number") this.ssr[key] = value;
+                else throw new NovaError("NV-RENDER-0001", `invalid render.ssr.${key}, use enabled, source, maxDistance or maxSteps`);
+            }
+            this.ssr.validate();
+        }
         this.denoiser = (renderConfig.extra.denoiser as "auto" | "rr" | "nrd" | undefined) ?? "auto";
         if (this.upscalerName === "off") this.antialiasing = "none";
         this.qualityName = options.quality === undefined ? renderConfig.quality : options.quality;
@@ -1400,7 +1415,13 @@ export class Renderer {
             rayTracedReflections: reference ? null : this.reflectionsActive, rayTracedGi: reference ? null : this.rtGiActive,
             restir: !reference && this.restirDI.ran, ssr: !reference && this.ssrActive,
             /** Previous exposed image bound for screen-space reflection queries. Zero exposure and missed rays yield no hit. */
-            ssrHistoryBound: this.ssrActive && this.ssr.historyBound,
+            ssrHistoryBound: this.ssrActive && !this.currentSsr && this.ssr.historyBound,
+            /** Requested source. A disabled or inapplicable feature submits no source pass. */
+            ssrRequestedSource: this.ssr.source,
+            /** Actual bound source, null on disabled or missing capture. Does not imply a successful ray hit. */
+            ssrSource: this.ssrActive && this.ssr.historyBound ? (this.currentSsr ? "current" : "previous") : null,
+            /** Additional opaque shading dispatches submitted to obtain current-frame screen reflections. */
+            ssrSourcePasses: this.ssrPasses,
             volumetricFog: reference || this.lookData ? null : !!this.fogState?.enabled,
             rayTracedFog: reference || this.lookData ? null : this.fogRayActive,
             fogSunRays: reference || this.lookData ? null : this.fogRayActive && this.fogSunRt && !!(this.fogState?.reference || this.fogState?.rayTracedSun),
@@ -1608,6 +1629,8 @@ export class Renderer {
     render(scene: Scene, camera: Camera): void {
         if (this.disposed) return;   // a requestAnimationFrame loop may outlive the renderer; like Three.js after dispose, nothing happens
         this.lastGraphics = null;
+        this.ssr.validate();
+        this.ssrPasses = 0;
         this.autoExposureRequested = this.autoExposure;
         if (this.metering) {
             checkMetering(this.autoExposureRange, this.autoExposureSpeed);
@@ -2403,7 +2426,6 @@ export class Renderer {
         const contactOn = this.receiverMaps.active && this.receiverMaps.contactShadows && this.modeName !== "reference" && this.perspective && this.hasGeometry;
         new Uint32Array(this.envData.buffer)[15] = contactOn ? this.ao.prepare([this.renderWidth, this.renderHeight]) : 0xffffffff;
         new Uint32Array(this.envData.buffer)[16] = this.decalIndex;
-        new Uint32Array(this.envData.buffer)[18] = this.ssr.tableIndex;
         new Uint32Array(this.envData.buffer)[19] = this.virtualGeometry.tableIndex;
         this.envData[21] = this.ao.radius;  // EnvData.aoRadius is float, unlike the adjacent descriptor indices.
         new Uint32Array(this.envData.buffer)[22] = Math.max(1, Math.floor(this.pt.bounces));
@@ -2412,6 +2434,7 @@ export class Renderer {
         new Uint32Array(this.envData.buffer)[27] = Math.max(0, Math.min(16, Math.floor(this.reflectionBounces)));
         new Uint32Array(this.envData.buffer)[20] = this.hybridLike && this.hasGeometry ? (this.hybridTargets ??= new HybridTargets()).ensure(this.renderWidth, this.renderHeight) : 0xffffffff;
         this.prepareRayPasses(primary);
+        new Uint32Array(this.envData.buffer)[18] = this.ssrActive ? this.ssr.reserve() : 0xffffffff;
         if (this.shareShading && this.sssOn)
             throw new NovaError("NV-RENDER-0001", "coverage cannot share screen subsurface scattering. Set antialiasing to the shifts array for full per-sample shading");
         this.sssTargets = this.sssOn ? this.subsurface.ensure(this.renderWidth, this.renderHeight) : null;
@@ -2678,7 +2701,7 @@ export class Renderer {
 
     private runAo(): void {
         this.aoActive = false;
-        if (this.ssrActive && this.modeName !== "reference") this.ssr.build(this.depth, [this.renderWidth, this.renderHeight]);
+        if (this.ssrActive && !this.currentSsr) this.ssr.build(this.depth);
         if (this.modeName === "reference" || !this.hasGeometry || !this.perspective) return;
         const contact = this.receiverMaps.active && this.receiverMaps.contactShadows;
         const screenAo = this.ao.enabled && !this.rtaoActive;
@@ -2701,9 +2724,15 @@ export class Renderer {
         this.traceActive = this.reflectionsActive || this.sunRayActive || this.rtaoActive || this.rtGiActive || this.transmissionActive
             || (rt && (this.localShadowCasters || (this.hybridLike && this.restirDI.active)));
         const ssr = screen && !this.debugView && this.ssr.enabled && !this.reflectionsActive && this.perspective && this.hasGeometry;
-        if (ssr !== this.ssrActive) this.hybridReset = this.taaReset = true;
+        const current = ssr && this.ssr.source === "current";
+        if (current && this.modeName !== "raster")
+            throw new NovaError("NV-RENDER-0001", "ssr.source=current requires raster when screen reflections are active");
+        if (ssr !== this.ssrActive || current !== this.currentSsr) {
+            this.hybridReset = this.taaReset = true;
+            this.ssr.reset();
+        }
+        this.currentSsr = current;
         this.ssrActive = ssr;
-        if (!this.ssrActive) this.ssr.reset();
         this.traceModels = screen && this.reflectionsActive
             ? primary & ((this.hairTracing.enabled ? TRACE_HAIR : 0) | (this.hairTracing.skin ? TRACE_SKIN_EYE : 0)) : 0;
     }
@@ -2936,15 +2965,26 @@ export class Renderer {
         const layerChannels = !this.layers ? 0 : this.layers.motion.length ? 2 : 1;
         if (this.layers) this.layers.table.writeTextureIndices([...this.layers.color, this.hdr, ...this.layers.motion], "storage");
         this.visibilityTable = this.shareShading ? this.coverage.bind([...this.extraVisibility, this.visibility], this.shifts!, this.visibilityBits) : undefined;
-        this.resolvePipelineFor(this.modeName).dispatchThreads({
+        const pipeline = this.resolvePipelineFor(this.modeName);
+        const size = [this.renderWidth, this.renderHeight] as const;
+        const params = {
             frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer,
             ...(this.visibilityTable ? { coverage: this.visibilityTable } : { visibility: this.visibility }),
             output: this.layers?.table ?? this.hdr.uav,
             motion: this.motion.uav, dfg: this.dfg, linearClamp: this.linearClamp, env: this.envBuffer, exposureState: this.exposureState, shadow: this.shadows.dataBuffer,
-            ao: this.aoActive ? this.ao.texture : this.dfg, flags: (layerChannels << 28) | (this.integrateSky ? 16384 : 0) | (this.sampleMaterialIds.size ? 8192 : 0) | (this.aoActive ? 1 : 0) | (this.reflectionsActive ? 2 : 0) | (this.traceActive && this.localShadowCasters ? 4 : 0) | (this.sunRayActive ? 8 : 0) | (this.ssrActive ? 16 : 0) | (this.rtaoActive ? 32 : 0) | (this.rtGiActive ? 64 : 0) | (this.modeName === "pt" ? 128 : 0) | (sss ? SCREEN_SSS : 0) | (this.traceModels ? this.traceModels | (this.hairTraceHalf ? 1024 : 0) | (this.hairTraceReset ? 2048 : 0) | (Math.max(1, Math.min(255, Math.round(this.hairTracing.frames))) << 16) | ((this.hairTracing.stride - 1) << 24) : 0), aoPower: this.ao.intensity,
+            ao: this.aoActive ? this.ao.texture : this.dfg, flags: (layerChannels << 28) | (this.integrateSky ? 16384 : 0) | (this.sampleMaterialIds.size ? 8192 : 0) | (this.aoActive ? 1 : 0) | (this.reflectionsActive ? 2 : 0) | (this.traceActive && this.localShadowCasters ? 4 : 0) | (this.sunRayActive ? 8 : 0) | (this.ssrActive ? 16 : 0) | (this.currentSsr ? 32768 : 0) | (this.rtaoActive ? 32 : 0) | (this.rtGiActive ? 64 : 0) | (this.modeName === "pt" ? 128 : 0) | (sss ? SCREEN_SSS : 0) | (this.traceModels ? this.traceModels | (this.hairTraceHalf ? 1024 : 0) | (this.hairTraceReset ? 2048 : 0) | (Math.max(1, Math.min(255, Math.round(this.hairTracing.frames))) << 16) | ((this.hairTracing.stride - 1) << 24) : 0), aoPower: this.ao.intensity,
             ...(this.traceActive ? { tlas: this.accel.tlas } : {}),
-            size: [this.renderWidth, this.renderHeight],
-        }, [this.renderWidth, this.renderHeight]);
+            size,
+        };
+        if (this.currentSsr) {
+            // No reflection lookup, no projection advance, no history feedback into the source.
+            pipeline.dispatchThreads({ ...params, flags: params.flags & ~16 }, size);
+            this.ssrPasses++;
+            if (sss) { this.runSss(); this.subsurface.clear(this.renderWidth, this.renderHeight); }
+            this.ssr.capture(this.hdr, { exposure: { frame: this.frameBuffer!, state: this.exposureState } });
+            this.ssr.build(this.depth);
+        }
+        pipeline.dispatchThreads(params, size);
         if (this.layers) {
             this.nextSample(this.shifts![0]!);
         }
@@ -3086,7 +3126,9 @@ export class Renderer {
             if (this.layers) this.spatial.combine([...this.layers.color, this.hdr], this.hdr);
             else this.spatial.resolve(this.hdr);
         } else if (this.sampleEffectsActive) this.finishProjection(0, false);
-        if (this.ssrActive) this.ssr.capture(this.hdr, this.linearClamp, { frame: this.frameBuffer!, state: this.exposureState });
+        if (this.ssrActive && !this.currentSsr) this.ssr.capture(this.hdr, {
+            exposure: { frame: this.frameBuffer!, state: this.exposureState }, depth: this.depth, shifts: this.shifts ?? [this.jitter],
+        });
     }
 
     private drawForward(i = 0): void {

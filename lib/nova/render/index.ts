@@ -13,6 +13,7 @@ export { GlobalIllumination } from "./ddgi";
 export type { DdgiInputs } from "./ddgi";
 export { GpuGeometryCache, type GpuGeometry, type VertexSelection, type VertexReadback } from "./gpuscene";
 export { fitShadowCascades, DirectionalShadowMaps, type ShadowCascade, type ShadowMapOptions, type ShadowPass } from "./shadows";
+export { ScreenSpaceReflections, type ReflectionCapture } from "./ssr";
 export { AmbientOcclusion } from "./ao";
 export { PostEffect, PostStack } from "./post";
 export type { PhysicalCameraSettings, PostContext } from "./post";

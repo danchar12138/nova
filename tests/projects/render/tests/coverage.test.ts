@@ -1,4 +1,4 @@
-import { AmbientLight, Atmosphere, BufferAttribute, BufferUsage, Color, CoverageSamples, DataTexture, HairMaterial, InstancedMesh, MeshPhysicalMaterial, SceneAccel, SkinMaterial, Mesh, MeshBasicMaterial, MeshStandardMaterial, PointLight,
+import { AmbientLight, Atmosphere, BufferAttribute, BufferUsage, Color, CoverageSamples, DataTexture, HairMaterial, InstancedMesh, MeshPhysicalMaterial, SceneAccel, ScreenSpaceReflections, SkinMaterial, Mesh, MeshBasicMaterial, MeshStandardMaterial, PointLight,
     type GpuTexture, type PostContext, PostEffect, OrthographicCamera, PerspectiveCamera, PlaneGeometry, Renderer, Scene, SpatialResolve, TextureUsage,
     createBuffer, createComputePipeline, createTexture } from "nova";
 import { expect, it } from "nova/test";
@@ -459,6 +459,157 @@ it("exact graphics > camera transmission switches between forward and ray hits w
         expect(proxy.rayTracedTransmission).toBe(false);
         expect((proxy.resolveDefines as string[]).includes("NOVA_RT")).toBe(false);
         expect(Math.max(...await linearSceneRgb(r))).toBe(0);
+    } finally { r.dispose(); }
+});
+
+it("exact graphics > independent screen reflections trace without color and sample current depth and exposure", async () => {
+    const ssr = new ScreenSpaceReflections();
+    const desc = {width:32,height:32,usage:TextureUsage.CopyDst|TextureUsage.Sampled};
+    const depth = createTexture({...desc,format:"r32float"}), color = createTexture({...desc,format:"rgba16float"});
+    const smaller = createTexture({...desc,width:16,format:"r32float"});
+    const output = createBuffer({size:56,usage:BufferUsage.Storage|BufferUsage.CopySrc});
+    const pass = createComputePipeline({file:"ssr-query.slang",entry:"main"});
+    const query = async () => {
+        const table = ssr.build(depth);
+        expect(table.sampledTextures.includes(depth)).toBe(true);
+        pass.dispatch({table,output:output.uav},[1]);
+        return new Float32Array(await output.read());
+    };
+    try {
+        depth.write(new Float32Array(1024).fill(.05));
+        color.write(new Uint16Array(4096).fill(0x4000)); // all four channels = 2
+        const ray = await query();
+        expect(ssr.historyBound).toBe(false);
+        expect(Math.abs(ray[0]!-16)).toBeLessThan(.1);
+        expect(Math.abs(ray[13]!-16)).toBeLessThan(.1);
+        expect(Math.abs(ray[2]!-.05)).toBeLessThan(.00001);
+        expect(ray[3]!).toBeGreaterThan(.4);
+        expect(ray[7]).toBe(0);
+        ssr.capture(color,{depth,exposure:4});
+        expect(() => ssr.capture(color,{depth:smaller})).toThrow("NV-RENDER-0001");
+        expect(() => ssr.capture(color,{shifts:[[0,.51]]})).toThrow("NV-RENDER-0001");
+        expect(() => ssr.capture(color,{exposure:-1})).toThrow("NV-RENDER-0001");
+        expect(() => ssr.build(color)).toThrow("NV-RENDER-0001");
+        const current = await query();
+        expect(ssr.historyBound).toBe(true);
+        expect(current[4]).toBe(.5);
+        expect(current[7]).toBeGreaterThan(.4);
+        expect(current[11]).toBe(0);
+        ssr.capture(color);
+        const open = await query();
+        expect(open[8]).toBe(2);
+        ssr.reset();
+        expect((await query())[7]).toBe(0);
+        ssr.capture(color,{depth});
+        ssr.build(smaller);
+        expect(ssr.historyBound).toBe(false);
+        expect((await query())[7]).toBe(0);
+    } finally { ssr.dispose(); pass.dispose(); output.dispose(); color.dispose(); depth.dispose(); smaller.dispose(); }
+});
+
+it("exact graphics > screen reflections follow object and vertex motion and reject a nearby old occluder", async () => {
+    const scene = new Scene(), camera = new PerspectiveCamera(60,1,.01,100);
+    camera.position.set(0,1.5,4); camera.lookAt(0,1,0);
+    const floor = new Mesh(new PlaneGeometry(12,12), new MeshStandardMaterial({color:0xffffff,metalness:1,roughness:0}));
+    const wall = new Mesh(new PlaneGeometry(2,2), new MeshBasicMaterial({color:0xff0000}));
+    const blocker = new Mesh(new PlaneGeometry(1.6,2.5),new MeshBasicMaterial({color:0x00ff00}));
+    floor.rotation.x = -Math.PI/2; wall.position.set(0,1,-1); blocker.position.set(0,1,-.94);
+    scene.add(floor,wall,blocker);
+    const r = view(); r.resize(128,128); r.rayTracedReflections = r.rayTracedShadows = false;
+    const attr = wall.geometry.attributes.position!, original = attr.array.slice();
+    let deform = false;
+    const draw = async (x: number, occluded=false) => {
+        blocker.visible = occluded;
+        wall.position.x = deform ? 0 : x;
+        if (deform) {
+            for (let i=0;i<attr.count;i++) attr.array[i*3] = original[i*3]! + x;
+            attr.markUpdated(0,attr.count);
+        }
+        r.render(scene,camera);
+        const rgb = await linearSceneRgb(r);
+        let red = 0, green = 0, moment = 0;
+        for (let j=86;j<107;j++) for (let i=0;i<128;i++) {
+            const k = 3*(j*128+i);
+            red += rgb[k]!; moment += rgb[k]!*i; green += rgb[k+1]!;
+        }
+        return {red, green, center: moment/red};
+    };
+    try {
+        const points = SpatialResolve.rotated4();
+        for (const aa of ["none",points,{coverage:points}] as const) {
+            r.antialiasing = aa; r.resetTemporal();
+            await draw(-1.15);
+            for (const x of [1.15,.92,-1.15]) {
+                const moving = await draw(x), steady = await draw(x);
+                expect(steady.red).toBeGreaterThan(600);
+                expect(Math.abs(moving.red/steady.red-1)).toBeLessThan(.035);
+                expect(Math.abs(moving.center-steady.center)).toBeLessThan(.65);
+            }
+        }
+        r.antialiasing = "none"; deform = true;
+        await draw(-1.15); await draw(-1.15);
+        const moved = await draw(1.15);
+        expect(moved.red).toBeGreaterThan(700);
+        expect(moved.center).toBeGreaterThan(85);
+        await draw(0); await draw(0,true);
+        expect((await draw(0,true)).green).toBeGreaterThan(500);
+        expect((await draw(0)).green).toBeLessThan(1);
+        expect((await draw(0)).red).toBeGreaterThan(700);
+        deform = false; wall.rotation.y = 1.27;
+        await draw(-1.15); await draw(-1.15);
+        const steep = await draw(1.15), steady = await draw(1.15);
+        expect(steady.red).toBeGreaterThan(45);
+        expect(Math.abs(steep.red/steady.red-1)).toBeLessThan(.08);
+    } finally { r.dispose(); }
+});
+
+it("exact graphics > current screen reflections show first frame, changing radiance and revealed surfaces", async () => {
+    const scene = new Scene(), camera = new PerspectiveCamera(60,1,.01,100);
+    camera.position.set(0,1.5,4); camera.lookAt(0,1,0);
+    const floor = new Mesh(new PlaneGeometry(12,12), new MeshStandardMaterial({color:0xffffff,metalness:1,roughness:0}));
+    const emitter = new MeshStandardMaterial({color:0,emissive:0xff0000,roughness:1});
+    const wall = new Mesh(new PlaneGeometry(2,2),emitter);
+    const blocker = new Mesh(new PlaneGeometry(1.6,2.5),new MeshBasicMaterial({color:0x00ff00}));
+    floor.rotation.x = -Math.PI/2; wall.position.set(0,1,-1); blocker.position.set(0,1,0);
+    scene.add(floor,wall,blocker);
+    const r = view(); r.resize(128,128); r.rayTracedReflections = r.rayTracedShadows = false;
+    r.ssr.source = "current";
+    const draw = async (covered: boolean, channel: number, passes: number, value = 1) => {
+        blocker.visible = covered;
+        r.render(scene,camera);
+        const shot = r.graphicsSnapshot()!;
+        expect(shot.ssrRequestedSource).toBe(r.ssr.source);
+        expect(shot.ssrSource).toBe(passes ? "current" : null);
+        expect(shot.ssrSourcePasses).toBe(passes);
+        expect(shot.ssrHistoryBound).toBe(false);
+        const rgb = await linearSceneRgb(r);
+        for (let c=0;c<3;c++) {
+            const v = rgb[3*(96*128+64)+c]!;
+            if (passes && c===channel && value) expect(v/value).toBeGreaterThan(.7);
+            else expect(v).toBeLessThan(.01);
+        }
+    };
+    try {
+        await draw(false,0,1);
+        await draw(true,1,1);
+        await draw(false,0,1);
+        r.toneMappingExposure = 0; await draw(false,0,1,0);
+        r.toneMappingExposure = 4; await draw(false,0,1,4);
+        emitter.emissive.set(0x0000ff); emitter.needsUpdate = true;
+        r.resetTemporal(); await draw(false,2,1,4);
+        r.toneMappingExposure = 1;
+        r.antialiasing = SpatialResolve.rotated4(); await draw(true,1,4);
+        r.antialiasing = {coverage:SpatialResolve.rotated4()}; await draw(false,2,1);
+        r.antialiasing = "none"; r.ssr.source = "previous";
+        await draw(false,2,0);
+        r.ssr.source = "current"; r.ssr.enabled = false; await draw(false,2,0);
+        r.ssr.enabled = true; r.ssr.maxSteps = 7;
+        expect(() => r.render(scene,camera)).toThrow("NV-RENDER-0001");
+        r.ssr.maxSteps = 48; await draw(false,2,1);
+        if (SceneAccel.supported) {
+            r.mode = "hybrid";
+            expect(() => r.render(scene,camera)).toThrow("NV-RENDER-0001");
+        }
     } finally { r.dispose(); }
 });
 

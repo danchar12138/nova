@@ -108,11 +108,18 @@ bool decalsPossible(uint decalTable)
 #endif
 }
 
-/// Rebuilds the surface of pixel `id` from its visibility value `vis` (non-zero). `decalTable` is EnvData.decals (kInvalid: none).
-SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, StructuredBuffer<InstanceData> instances, StructuredBuffer<MaterialData> materials,
-                          uint virtualGeometryTable, uint decalTable)
+/// Primary motion and secondary visibility hits share the same geometry and perspective weights.
+struct SurfaceTriangle
 {
-    SurfaceSample o;
+    InstanceData inst;
+    Vertex v0, v1, v2;
+    float3 w0, w1, w2;
+    Barycentrics bary;
+    float3 previous0, previous1, previous2; // object space, including tracked CPU edits and GPU deformation
+};
+
+SurfaceTriangle surfaceTriangle(uint2 vis, FrameData f, float2 pixelNdc, StructuredBuffer<InstanceData> instances, uint virtualGeometryTable)
+{
     InstanceData inst;
     Vertex v0, v1, v2;
     uint3 idx = uint3(0, 0, 0);
@@ -140,16 +147,35 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
     float4 c2 = mul(f.viewProj, float4(w2, 1));
     Barycentrics bary = computeBarycentrics(c0, c1, c2, pixelNdc, f.screen.zw * float2(2, -2));
 
-    float3 position = interp3(w0, w1, w2, bary.lambda);
-    // Where this surface point was last frame, in object space. Tracked CPU edits and GPU deformation retain previous positions
-    // so the deformation itself moves the point; everything else only has the world matrix moving.
-    float3 prevObject = interp3(v0.position, v1.position, v2.position, bary.lambda);
+    SurfaceTriangle t = {inst, v0, v1, v2, w0, w1, w2, bary, v0.position, v1.position, v2.position};
     if (inst.prevVertexBuffer != kInvalid)
     {
         ByteAddressBuffer pbuf = rawBuffer(inst.prevVertexBuffer);
-        prevObject = interp3(asfloat(pbuf.Load3(idx.x * 16)), asfloat(pbuf.Load3(idx.y * 16)), asfloat(pbuf.Load3(idx.z * 16)), bary.lambda);
+        t.previous0 = asfloat(pbuf.Load3(idx.x * 16));
+        t.previous1 = asfloat(pbuf.Load3(idx.y * 16));
+        t.previous2 = asfloat(pbuf.Load3(idx.z * 16));
     }
-    o.motion = motionVector(f, pixelNdc, mul(f.prevViewProj, mul(inst.prevWorld, float4(prevObject, 1.0))));
+    return t;
+}
+
+float4 previousClip(SurfaceTriangle t, FrameData f, float3 position)
+{
+    return mul(f.prevViewProj, mul(t.inst.prevWorld, float4(position, 1.0)));
+}
+
+/// Rebuilds the surface of pixel `id` from its visibility value `vis` (non-zero). `decalTable` is EnvData.decals (kInvalid: none).
+SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, StructuredBuffer<InstanceData> instances, StructuredBuffer<MaterialData> materials,
+                          uint virtualGeometryTable, uint decalTable)
+{
+    SurfaceSample o;
+    SurfaceTriangle tri = surfaceTriangle(vis, f, pixelNdc, instances, virtualGeometryTable);
+    InstanceData inst = tri.inst;
+    Vertex v0 = tri.v0, v1 = tri.v1, v2 = tri.v2;
+    float3 w0 = tri.w0, w1 = tri.w1, w2 = tri.w2;
+    Barycentrics bary = tri.bary;
+    float3 prevObject = interp3(tri.previous0, tri.previous1, tri.previous2, bary.lambda);
+    o.motion = motionVector(f, pixelNdc, previousClip(tri, f, prevObject));
+    float3 position = interp3(w0, w1, w2, bary.lambda);
     float3 dpdx = interp3(w0, w1, w2, bary.ddx);
     float3 dpdy = interp3(w0, w1, w2, bary.ddy);
     float2 uv = interp2(v0.uv0, v1.uv0, v2.uv0, bary.lambda);

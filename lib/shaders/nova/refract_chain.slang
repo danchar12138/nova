@@ -1,6 +1,5 @@
 // nova/refract_chain: builds the chain of blurred copies of the opaque scene color that refractive materials sample
 // (level 0 is a copy, every following level is a 4x4 tent of the previous one at half the size).
-import nova.common;
 
 struct Params
 {
@@ -9,10 +8,6 @@ struct Params
     DescriptorHandle<SamplerState> linearClamp;
     uint2 size;      // size of the output level
     uint copy;       // 1: copy the source texel by texel
-    uint exposureOffset; // optional byte offset for capturing the exact multiplier alongside an exposed copy
-    DescriptorHandle<StructuredBuffer<FrameData>> frame;
-    DescriptorHandle<StructuredBuffer<float4>> exposureState;
-    DescriptorHandle<RWByteAddressBuffer> metadata;
 };
 ConstantBuffer<Params> p : register(b0);
 
@@ -25,8 +20,6 @@ void main(uint3 id : SV_DispatchThreadID)
     if (p.copy != 0)
     {
         p.output[id.xy] = p.source.Load(int3(id.xy, 0));
-        if (p.exposureOffset != 0 && all(id.xy == 0))
-            p.metadata.Store(p.exposureOffset, asuint(sceneExposure(p.frame[0], p.exposureState)));
         return;
     }
     float2 uv = (float2(id.xy) + 0.5) / float2(p.size);

@@ -1,9 +1,8 @@
-// nova/ssr: hierarchical screen space reflections for GPUs without ray tracing (and for renderer.rayTracedReflections = false).
+// nova/ssr: hierarchical screen space reflections. Trace without a capture, or sample a current or previous image.
 // The ray is marched through the Hi-Z pyramid of the depth buffer (reverse z: larger = nearer, every level keeps the nearest value of
-// its 2x2 texels), skipping empty cells at coarse levels and descending to level 0 near surfaces. The color found is read from the
-// previous frame's image, reprojected, so the lighting of the hit point needs no extra shading. Table layout (ByteAddressBuffer):
+// its 2x2 texels), skipping empty cells at coarse levels and descending to level 0 near surfaces. Table layout (ByteAddressBuffer):
 // uint level texture indices [0 .. 7] (level 0 is the depth buffer itself), uint level count, uint previous color texture, uint steps,
-// float ray length, float exposure multiplier captured with previous color.
+// float ray length, float2 captured color shift, float2 depth shift in pixels, float exposure multiplier captured with previous color.
 import nova.common;
 import nova.pbr;
 import nova.sampling;
@@ -15,6 +14,13 @@ struct SsrResult
     float4 color;   // rgb: radiance, a: confidence 0..1
 };
 
+struct SsrHit
+{
+    float2 pixel;  // continuous pixel coordinates of the hit, before rounding to a visibility texel
+    float depth;   // current reverse Z
+    float weight;  // zero when the ray missed
+};
+
 float hizLoad(ByteAddressBuffer table, uint level, int2 cell)
 {
     Texture2D<float> t = DescriptorHandle<Texture2D<float>>(uint2(NonUniformResourceIndex(table.Load(level * 4)), 0));
@@ -22,20 +28,13 @@ float hizLoad(ByteAddressBuffer table, uint level, int2 cell)
 }
 
 /// Traces one reflection ray from `position` along `dir` (unit). `size` is the render size in pixels.
-SsrResult traceSsr(uint tableIndex, FrameData f, float3 position, float3 geometricNormal, float3 dir, float2 size, SamplerState samp)
+SsrHit traceSsrHit(ByteAddressBuffer table, FrameData f, float3 position, float3 geometricNormal, float3 dir, float2 size)
 {
-    SsrResult r;
-    r.color = float4(0, 0, 0, 0);
-    ByteAddressBuffer table = rawBuffer(tableIndex);
+    SsrHit r = (SsrHit)0;
     uint levels = min(table.Load(kSsrMaxLevels * 4), kSsrMaxLevels);
-    uint prevColor = table.Load((kSsrMaxLevels + 1) * 4);
     uint maxSteps = table.Load((kSsrMaxLevels + 2) * 4);
     float maxDistance = asfloat(table.Load((kSsrMaxLevels + 3) * 4));
-    if (levels == 0 || prevColor == kInvalid)
-        return r;
-    float capturedExposure = asfloat(table.Load((kSsrMaxLevels + 4) * 4));
-    if (!(capturedExposure > 0.0))
-        return r;
+    if (levels == 0) return r;
     float3 origin = position + geometricNormal * (2e-3 + 1e-4 * length(position - f.cameraPosition.xyz));
     float4 c0 = mul(f.viewProj, float4(origin, 1.0));
     float4 c1 = mul(f.viewProj, float4(origin + dir * maxDistance, 1.0));
@@ -73,8 +72,10 @@ SsrResult traceSsr(uint tableIndex, FrameData f, float3 position, float3 geometr
         {
             // The ray is in front of everything in this cell: move to where it leaves the cell or reaches the nearest depth.
             float2 bound = (float2(cell) + float2(d.x > 0.0 ? 1.0 : 0.0, d.y > 0.0 ? 1.0 : 0.0)) * cellSize;
-            float2 tb = (bound - s0.xy) / float2(abs(d.x) > 1e-6 ? d.x : 1e-6, abs(d.y) > 1e-6 ? d.y : 1e-6);
-            float tExit = min(tb.x, tb.y);
+            // A parallel ray never crosses this pair of cell boundaries, including on integer coordinates.
+            float tx = d.x == 0.0 ? 1e30 : (bound.x - s0.x) / d.x;
+            float ty = d.y == 0.0 ? 1e30 : (bound.y - s0.y) / d.y;
+            float tExit = min(tx, ty);
             float tz = d.z < -1e-9 ? (hz - s0.z) / d.z : 1e30;
             t = max(min(tExit, tz), t) + 1e-3 * cellSize;
             level = min(level + 1, levels - 1);
@@ -99,31 +100,66 @@ SsrResult traceSsr(uint tableIndex, FrameData f, float3 position, float3 geometr
     if (!hit)
         return r;
 
-    // Where the hit was in the previous frame: world position from the current depth, then the previous view projection.
-    float2 hitPixel = (s0 + d * t).xy;
-    float2 ndc = (hitPixel / size) * float2(2, -2) + float2(-1, 1);
-    float4 world = mul(f.invViewProj, float4(ndc, hitDepth, 1.0));
-    float3 w = world.xyz / world.w;
-    float4 pc = mul(f.prevViewProj, float4(w, 1.0));
-    if (pc.w <= 1e-3)
-        return r;
-    float2 puv = (pc.xy / pc.w) * float2(0.5, -0.5) + 0.5;
-    if (any(puv < 0.0) || any(puv > 1.0))
-        return r;
-    float3 color = texture2D(prevColor).SampleLevel(samp, puv, 0).rgb / capturedExposure;
-    // Confidence: fades near the screen border and for rays that travelled far.
+    r.pixel = (s0 + d * t).xy;
+    r.depth = hitDepth;
+    r.weight = saturate(1.0 - t / max(span, 1.0) * 0.5);
+    return r;
+}
+
+float2 ssrNdc(SsrHit hit, float2 size)
+{
+    return hit.pixel / size * float2(2, -2) + float2(-1, 1);
+}
+
+/// Reverse Z is affine in screen coordinates. Solve in homogeneous coordinates so a triangle
+/// may straddle the previous near plane. A degenerate projection has no usable slope.
+float2 ssrDepthSlope(float4 a, float4 b, float4 c, float2 size)
+{
+    float3 ab = b.xyz * a.w - a.xyz * b.w;
+    float3 ac = c.xyz * a.w - a.xyz * c.w;
+    float3 n = cross(ab, ac);
+    return abs(n.z) > 1e-16 ? -n.xy / n.z * float2(2,-2) / size : float2(0,0);
+}
+
+/// Sample a previous clip position supplied by the project or reconstructed from visibility.
+/// Alpha stores sqrt(reverse Z) or -1 for a capture without depth. Reject disoccluded taps individually.
+SsrResult sampleSsr(ByteAddressBuffer table, float2 size, SsrHit hit, float4 pc, float2 depthSlope)
+{
+    SsrResult r = (SsrResult)0;
+    if (!(hit.weight > 0.0 && pc.w > 1e-3 && pc.z > 0.0)) return r;
+    uint prevColor = table.Load((kSsrMaxLevels + 1) * 4);
+    if (prevColor == kInvalid) return r;
+    float4 shift = asfloat(table.Load4((kSsrMaxLevels + 4) * 4));
+    float exposure = asfloat(table.Load((kSsrMaxLevels + 8) * 4));
+    if (!(exposure > 0)) return r;
+    float2 puv = (pc.xy / pc.w) * float2(0.5, -0.5) + 0.5 + shift.xy / size;
+    if (!all(puv >= 0.0 && puv <= 1.0)) return r;
+    float2 grid = puv * size - 0.5;
+    float2 fracPx = frac(grid);
+    float4 sum = 0;
+    [unroll]
+    for (uint i = 0; i < 4; i++)
+    {
+        int2 offset = int2(i & 1, i >> 1);
+        int2 texel = clamp(int2(floor(grid)) + offset, int2(0), int2(size) - 1);
+        float4 tap = texture2D(prevColor).Load(int3(texel, 0));
+        float2 w = lerp(1.0 - fracPx, fracPx, float2(offset));
+        float expected = pc.z / pc.w + dot(float2(texel) - grid + shift.xy - shift.zw, depthSlope);
+        // Squaring a rounded half introduces up to ~0.1% relative error. Allow a little projection error.
+        if (tap.a < 0 || (expected > 0 && abs(tap.a * tap.a - expected) <= 0.002 * expected))
+            sum += float4(tap.rgb, 1) * (w.x * w.y);
+    }
+    if (sum.a <= 1e-4) return r;
     float2 edge = saturate((0.5 - abs(puv - 0.5)) * 8.0);
-    float travel = saturate(1.0 - t / max(span, 1.0) * 0.5);
-    r.color = float4(color, edge.x * edge.y * travel);
+    r.color = float4(sum.rgb / (sum.a * exposure), edge.x * edge.y * hit.weight);
     return r;
 }
 
 /// Reflection of a surface: one ray sampled from the GGX visible normals (like the ray traced reflections), marched in screen space.
-/// a = 0 when the ray left the screen or hit nothing: the lighting then uses the environment and the probes.
-SsrResult ssrReflection(uint tableIndex, FrameData f, float3 position, float3 geometricNormal, float3 normal, float3 viewDir, float roughness, uint2 pixel, SamplerState samp)
+/// Zero weight on miss. The caller chooses the lighting fallback.
+SsrHit ssrReflectionHit(ByteAddressBuffer table, FrameData f, float3 position, float3 geometricNormal, float3 normal, float3 viewDir, float roughness, uint2 pixel)
 {
-    SsrResult none;
-    none.color = float4(0, 0, 0, 0);
+    SsrHit none = (SsrHit)0;
     Rng rng = makeRng(pixel, f.frameIndex);
     float3 dir = reflect(-viewDir, normal);
     if (roughness > 0.04)
@@ -136,5 +172,5 @@ SsrResult ssrReflection(uint tableIndex, FrameData f, float3 position, float3 ge
     }
     if (dot(dir, geometricNormal) <= 0.0)
         return none;
-    return traceSsr(tableIndex, f, position, geometricNormal, dir, f.screen.xy, samp);
+    return traceSsrHit(table, f, position, geometricNormal, dir, f.screen.xy);
 }

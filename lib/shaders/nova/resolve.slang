@@ -616,9 +616,34 @@ void resolveSample(uint3 id, FrameData f, uint2 vis, float2 pixelNdc, out float4
 #endif
     if (ssrPossible() && reflection.a == 0.0 && s.roughness < 0.65 && p.env[0].ssr != kInvalid)
     {
-        SamplerState ssrSampler = p.linearClamp;
-        SsrResult hit = ssrReflection(p.env[0].ssr, f, position, geometricNormal, s.normal, viewDir, s.roughness, id.xy, ssrSampler);
-        reflection = hit.color;
+        ByteAddressBuffer table = rawBuffer(p.env[0].ssr);
+        SsrHit hit = ssrReflectionHit(table, f, position, geometricNormal, s.normal, viewDir, s.roughness, id.xy);
+        if (hit.weight > 0.0 && (p.flags & 32768u) != 0)
+        {
+            // The opaque color and Hi-Z are in the same projection. Use the actual hit texel,
+            // avoiding interpolation across silhouettes and a second application of jitter.
+            float2 uv = (floor(hit.pixel) + 0.5) * f.screen.zw;
+            float4 clip = float4(uv * float2(2,-2) + float2(-1,1), hit.depth, 1.0);
+            reflection = sampleSsr(table, f.screen.xy, hit, clip, float2(0,0)).color;
+        }
+        else if (hit.weight > 0.0)
+        {
+            // Motion is still being written by this dispatch. The immutable visibility layer matches Hi-Z.
+#ifdef NOVA_COVERAGE
+            uint2 key = loadCoverageID(p.coverage[p.coverage[0].count - 1], uint2(hit.pixel));
+#else
+            uint2 key = p.visibility.Load(int3(uint2(hit.pixel), 0));
+#endif
+            if (key.x != 0)
+            {
+                SurfaceTriangle tri = surfaceTriangle(key, f, ssrNdc(hit, f.screen.xy), p.instances, p.env[0].virtualGeometry);
+                float4 c0 = previousClip(tri, f, tri.previous0);
+                float4 c1 = previousClip(tri, f, tri.previous1);
+                float4 c2 = previousClip(tri, f, tri.previous2);
+                float4 pc = c0 * tri.bary.lambda.x + c1 * tri.bary.lambda.y + c2 * tri.bary.lambda.z;
+                reflection = sampleSsr(table, f.screen.xy, hit, pc, ssrDepthSlope(c0, c1, c2, f.screen.xy)).color;
+            }
+        }
         reflection.a *= 1.0 - smoothstep(0.5, 0.65, s.roughness);
     }
     LightingResources res;
