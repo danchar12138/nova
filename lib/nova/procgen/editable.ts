@@ -803,38 +803,81 @@ export class EditableMesh {
         return this.raise(id, width, 0);
     }
 
-    /** Add a raised chamfer (凸起倒角), inset by width and advanced by height (both positive metres).
-     * Returns the sloping face IDs. Requires clearance for the full straight sweep,
-     * and does not trim the original adjacent walls. */
-    bevelFace(id: number, width: number, height: number): number[] {
+    /** Raise a chamfer or rounded rim (倒角、圆角) on the outer loop and holes. Width is the final
+     * inset and height is added along the normal, both in metres. One segment is flat. Multiple segments sample a
+     * quarter ellipse from vertical to horizontal, with smooth profile normals and mitered corners.
+     * Use {@link smoothNormals} with source:"corners" across seams. Returns face IDs in segment then loop/edge order. Needs clearance for the full straight sweep.
+     * Adjacent walls are not trimmed. For a fixed outer height, subtract height from the initial extrusion.
+     * @example const rim = solid.bevelFace(0, 0.01, 0.01, 6);
+     */
+    bevelFace(id: number, width: number, height: number, segments = 1): number[] {
         positive(width, id, "width");
         positive(height, id, "height");
-        return this.raise(id, width, height);
+        if (!Number.isSafeInteger(segments) || segments < 1) invalid(id, "segments must be a positive integer");
+        return this.raise(id, width, height, segments);
     }
 
-    private raise(id: number, width: number, height: number): number[] {
+    private raise(id: number, width: number, height: number, segments = 1): number[] {
         const f = this.getFace(id), vertices = this.vertices.slice();
+        const first = this.faces.length, count = f.uv.length;
+        if (Math.max(first, vertices.length) + count * segments > 0xffffffff) invalid(id, "rim exceeds uint32 topology");
         if (height) checkClearance(this.vertices, this.faces, id, height);
+        // Compute the final miter once. Intermediate rings interpolate from the original
+        // face, avoiding cumulative offsets and any partial edit on a late failure.
         let start = 0;
-        const top = f.rings.map(ring => {
+        const offsets = f.rings.map(ring => {
             const xy = f.uv.slice(start, start + ring.length);
             start += ring.length;
             const shifted = width ? offsetLoop(xy, width, id) : xy;
-            return ring.map((index, i) => {
-                const p = vertices[index].clone().addScaledVector(f.normal, height);
-                p.addScaledVector(f.u, shifted[i][0] - xy[i][0]).addScaledVector(f.v, shifted[i][1] - xy[i][1]);
-                return vertices.push(p) - 1;
-            });
+            return shifted.map(([x,y], i) => f.u.clone().multiplyScalar(x-xy[i][0]).addScaledVector(f.v, y-xy[i][1]));
         });
-        const cap = makeFace(vertices, top, f.normal, id, width ? undefined : f.triangles);
+        const sides: Face[] = [];
+        let bottom = f.rings;
+        for (let step = 1; step <= segments; step++) {
+            const angle = Math.PI * 0.5 * step / segments;
+            const sin = step === segments ? 1 : Math.sin(angle), cos = step === segments ? 0 : Math.cos(angle);
+            const top = f.rings.map((ring,l) => ring.map((index,i) => {
+                const base = vertices[index].clone().addScaledVector(offsets[l][i], 1 - cos);
+                const p = base.clone().addScaledVector(f.normal, height * sin);
+                // A nonzero inset keeps the strip triangles alive even when the entire
+                // rise flattens onto the starting plane in both render and collision data.
+                if (width && height && step === segments && !(rounded(p).sub(rounded(base)).dot(f.normal) > 0))
+                    invalid(id, `height collapses at float32 precision at vertex ${index}`);
+                return vertices.push(p) - 1;
+            }));
+            const strip = walls(vertices, bottom, top, first + sides.length, f);
+            for (const side of strip) {
+                if (segments > 1) {
+                    const prev = sides[sides.length - count];
+                    const outward = side.u.clone().cross(f.normal).normalize();
+                    const lo = prev?.cornerNormals?.[3] ?? outward;
+                    const hi = step === segments ? f.normal : outward.clone().multiplyScalar(height*cos)
+                        .addScaledVector(f.normal, width*sin).normalize();
+                    side.cornerNormals = [lo,lo,hi,hi];
+                    // Unroll each strip in metres. The two corners shared with the
+                    // previous segment reuse its UVs exactly, including at miters.
+                    const base = prev?.texcoords ?? prev?.uv;
+                    if (base) {
+                        const [u,v] = base[3];
+                        side.texcoords = [base[3],base[2],[u+side.uv[2][0],v+side.uv[2][1]],
+                            [u+side.uv[3][0],v+side.uv[3][1]]];
+                    }
+                }
+                sides.push(side);
+            }
+            bottom = top;
+        }
+        const cap = makeFace(vertices, bottom, f.normal, id, width ? undefined : f.triangles);
         inherit(cap, f);
         cap.data = f.data;
         cap.imported = f.imported;
         cap.texcoords = f.texcoords;
         cap.cornerNormals = f.cornerNormals;
         if (!width) cap.tangents = f.tangents;
-        const first = this.faces.length, sides = walls(vertices, f.rings, top, first, f);
-        if (this.skin) for (const [l,ring] of f.rings.entries()) for (const [i,k] of ring.entries()) this.skin[top[l][i]] = this.skin[k];
+        if (this.skin) {
+            const source = f.rings.flat();
+            for (let i = this.vertices.length; i < vertices.length; i++) this.skin[i] = this.skin[source[(i-this.vertices.length)%count]];
+        }
         this.neighbours = undefined;
         this.vertices = vertices;
         this.faces[id] = cap;

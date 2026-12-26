@@ -1,5 +1,5 @@
 import { BakedGeometry, BoxGeometry, BufferGeometry, EditableMesh, MeshSurfaceSampler, PlaneGeometry,
-    displaceGeometry, mergeGeometries, subdivideGeometry, surfaceSkin } from "nova";
+    displaceGeometry, mergeGeometries, smoothNormals, subdivideGeometry, surfaceSkin } from "nova";
 import { expect, it } from "nova/test";
 
 // Affine fields must commute with every geometric stencil, even with permuted slots and repeated joints.
@@ -101,4 +101,24 @@ it("skin field > cold packed meshes enter each modeling operation without a mate
     check(source().toNonIndexed());
     check(EditableMesh.fromGeometry(source(),{allowBoundary:true}).toGeometry());
     check(displaceGeometry(source(),{height:{data:Uint8Array.of(255),width:1,height:1},scale:0.1,maxEdge:0.5}));
+});
+
+it("skin field > rounded strips preserve joint weights across normal and material seams", () => {
+    const solid = EditableMesh.fromGeometry(bind(new BoxGeometry(2,2,2)),{polygons:true});
+    const ring = solid.bevelFace(4,.1,.2,5);
+    solid.setMaterial(ring,3);
+    const mesh = smoothNormals(solid.toGeometry(),{source:"corners",creaseAngle:.8});
+    const skin = mesh.bakedSkin!, id = mesh.attributes.faceId;
+    const weights = (i:number) => {
+        let sum = 0;
+        for(let j=skin.offsets[i]!;j<skin.offsets[i+1]!;j++) if(skin.joints[j]===300) sum+=skin.weights[j]!;
+        return sum;
+    };
+    for (const face of ring) {
+        const i = id.array.indexOf(face);
+        expect(weights(i)).toBeCloseTo(weights(i+3),6);
+        expect(weights(i+1)).toBeCloseTo(weights(i+2),6);
+        expect(mesh.attributes.materialId.getX(i)).toBe(3);
+    }
+    expect(EditableMesh.fromGeometry(mesh,{polygons:true}).isClosed).toBe(true);
 });

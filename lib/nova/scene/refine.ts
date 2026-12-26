@@ -513,7 +513,7 @@ function limitSmoothing(source: BufferGeometry, out: BufferGeometry, edges: numb
 }
 
 // Join normals across UV and label seams. Only split a render vertex if it actually spans different shading fans.
-function shadeSurface(g: BufferGeometry, creases: Creases): void {
+function shadeSurface(g: BufferGeometry, creases: Creases, quad: boolean, authored = false): void {
     const idx = g.index!.array, ids = g.attributes.vertexId.array, p = g.attributes.position.array;
     const sharp = new Set(creases.map(([a,b]) => key(a,b))), ends = new Set(creases.flat());
     const fan = fans(idx.length), first = new Map<number,number>(), paired = new Map<number|string,number>();
@@ -531,7 +531,7 @@ function shadeSurface(g: BufferGeometry, creases: Creases): void {
     const sum = new Float64Array(idx.length*3);
     const a = new Vector3(), u = new Vector3(), v = new Vector3(), normal = new Vector3(), cross = new Vector3();
     // Each child quad is emitted as (A,B,C), (A,C,D). Weight its four corners once, independent of the draw diagonal.
-    const quad = !!g.polygonTriangles, order = quad ? [0,1,2,5] : [0,1,2];
+    const order = quad ? [0,1,2,5] : [0,1,2];
     for (let base = 0; base < idx.length; base += quad ? 6 : 3) {
         const corner = (j: number) => base+order[j%order.length];
         u.fromArray(p,3*idx[corner(2)]).sub(a.fromArray(p,3*idx[base]));
@@ -539,6 +539,10 @@ function shadeSurface(g: BufferGeometry, creases: Creases): void {
         normal.crossVectors(u,v).normalize();
         for (let j = 0; j < order.length; j++) {
             const i = corner(j), k = 3*fan.root(i);
+            if (authored) {
+                normal.fromBufferAttribute(g.attributes.normal,idx[i]).normalize();
+                if (!normal.lengthSq()) invalid(`undefined input normal at vertex ${idx[i]}`);
+            }
             a.fromArray(p,3*idx[i]);
             u.fromArray(p,3*idx[corner(j+1)]).sub(a); v.fromArray(p,3*idx[corner(j+order.length-1)]).sub(a);
             const weight = Math.atan2(cross.crossVectors(u,v).length(),u.dot(v));
@@ -553,7 +557,10 @@ function shadeSurface(g: BufferGeometry, creases: Creases): void {
         if (group[r] === root) continue;
         const k = key(r,count+root);
         if (!extra.has(k)) { extra.set(k,count+copies.length); copies.push(r); }
-        if (count+copies.length > 65536 && remap instanceof Uint16Array) remap = new Uint32Array(remap);
+        if (!(remap instanceof Uint32Array)) {
+            if (count+copies.length > 65536) remap = new Uint32Array(remap);
+            else if (!(remap instanceof Uint16Array)) remap = new Uint16Array(remap);
+        }
         remap[i] = extra.get(k)!;
     }
     if (copies.length) {
@@ -588,6 +595,39 @@ function shadeSurface(g: BufferGeometry, creases: Creases): void {
     g.setAttribute("normal",normals);
 }
 
+/** Rebuild angle-weighted normals across UV and material seams (平滑法线、保留硬边) without moving vertices.
+ * Returns a new mesh. Adjacent triangles share topology by vertexId or index, never by coordinates.
+ * By default use triangle normals. Set source:"corners" to average existing normals instead, preserving
+ * analytic profiles such as {@link EditableMesh.bevelFace}. Crease angles always use geometry.
+ * Split render vertices at explicit crease pairs and angles >= creaseAngle radians. Requires a manifold
+ * triangle fan per vertex. Rebuilds tangents if present. Keeps triangle order and polygon groups.
+ * @example const shaded = smoothNormals(solid.toGeometry(), {creaseAngle:Math.PI/4});
+ */
+export function smoothNormals(source: BufferGeometry, options: Pick<SubdivisionOptions,"creases"|"creaseAngle"> & {
+    source?: "triangles" | "corners";
+} = {}): BufferGeometry {
+    const mode = options.source ?? "triangles";
+    if (mode !== "triangles" && mode !== "corners") invalid("expected triangles or corners as normal source");
+    if (mode === "corners" && !source.getAttribute("normal")) invalid("corner smoothing requires input normals");
+    // The zero-step Loop path already validates the fan, resolves sharp edges and copies all channels.
+    const {creaseAngle, creases} = options;
+    const {mesh, stats} = refine(source, {scheme:"loop", levels:0, creaseAngle, creases,
+        maxTriangles:Math.max(1,source.indexCount/3)});
+    if (!mesh.index || !mesh.attributes.vertexId) {
+        const seq = (n: number) => new BufferAttribute(Uint32Array.from({length:n}, (_,i) => i), 1);
+        if (!mesh.index) {
+            const groups = mesh.polygonTriangles;
+            mesh.setIndex(seq(mesh.vertexCount));
+            mesh.polygonTriangles = groups;
+        }
+        if (!mesh.attributes.vertexId) mesh.setAttribute("vertexId",seq(mesh.vertexCount));
+    }
+    // Input polygons can have holes or arbitrary triangulations. Do not assume a quad diagonal.
+    shadeSurface(mesh, stats.creases, false, mode === "corners");
+    if (mesh.attributes.tangent) mesh.computeTangents();
+    return mesh;
+}
+
 /** Triangle subdivision (网格细分, 自适应细分, 平滑细分, 折痕). Linear by default. Choose scheme:"loop" for
  * triangle cages or scheme:"catmull-clark" for polygon subdivision (多边形细分). The latter follows
  * {@link BufferGeometry.polygonTriangles}, keeps quad groups across levels and requires simple faces without holes.
@@ -607,6 +647,11 @@ function shadeSurface(g: BufferGeometry, creases: Creases): void {
  * @example const finer = subdivideGeometry(mesh.geometry, {maxEdge:0.05, maxTriangles:200000});
  */
 export function subdivideGeometry(source: BufferGeometry, options: SubdivisionOptions = {}): BufferGeometry & { subdivisionStats: SubdivisionStats } {
+    const {mesh, stats} = refine(source, options);
+    return Object.assign(mesh,{subdivisionStats:stats});
+}
+
+function refine(source: BufferGeometry, options: SubdivisionOptions) {
     validate(source);
     const {maxEdge, levels, maxTriangles = 8000000, interpolate} = options;
     const {scheme = "linear", creaseAngle, strength = 1} = options;
@@ -737,11 +782,11 @@ export function subdivideGeometry(source: BufferGeometry, options: SubdivisionOp
         if (source.bakedSkin) mesh.bindInfluences(source.bakedSkin.words.slice(),false);
     }
     if (smooth && passes) {
-        shadeSurface(mesh,creases);
+        shadeSurface(mesh,creases,polygons);
         if (tangent) mesh.computeTangents();
     }
     mesh.name = source.name;
     const stats: SubdivisionStats = {scheme, creases, sourceTriangles, triangles:mesh.indexCount/3, vertices:mesh.vertexCount, passes, longestEdge:Math.sqrt(longest), limited:nextTriangles !== undefined, nextTriangles};
     if (ratio !== undefined) stats.smoothing = smoothing;
-    return Object.assign(mesh,{subdivisionStats:stats});
+    return {mesh, stats};
 }

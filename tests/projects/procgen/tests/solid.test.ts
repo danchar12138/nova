@@ -1,4 +1,4 @@
-import { EditableMesh, Mesh, Physics, Raycaster, Vector3 } from "nova";
+import { EditableMesh, Mesh, Physics, Raycaster, smoothNormals, Vector3 } from "nova";
 import { describe, expect, it } from "nova/test";
 
 function box(x: number, y: number, w: number, h = w): [number, number][] {
@@ -7,7 +7,7 @@ function box(x: number, y: number, w: number, h = w): [number, number][] {
 
 // Check directed incidence by shared ID (never weld positions), and compare each render
 // triangle against the exact collider triangle, including orientation and corner attributes.
-function volume(mesh: EditableMesh): number {
+function volume(mesh: EditableMesh, flat = true): number {
     const { vertices, indices } = mesh.toStaticMesh(), geometry = mesh.toGeometry();
     const pos = geometry.getAttribute("position")!, normal = geometry.getAttribute("normal")!;
     const render = geometry.index!.array, edges = new Set<string>();
@@ -26,7 +26,9 @@ function volume(mesh: EditableMesh): number {
             expect(geometry.getAttribute("vertexId")!.getX(k)).toBe(id);
             edges.add(`${id}:${next}`);
             expect(point(id).distanceTo(new Vector3(pos.getX(k), pos.getY(k), pos.getZ(k)))).toBe(0);
-            expect(cross.distanceTo(new Vector3(normal.getX(k), normal.getY(k), normal.getZ(k)))).toBeCloseTo(0, 4);
+            const n = new Vector3(normal.getX(k),normal.getY(k),normal.getZ(k));
+            if (flat) expect(cross.distanceTo(n)).toBeCloseTo(0, 4);
+            else { expect(n.length()).toBeCloseTo(1,5); expect(n.dot(cross) > 0).toBe(true); }
         }
     }
     expect(edges.size).toBe(indices.length);
@@ -207,6 +209,56 @@ describe("editable solids", () => {
             mesh.extrudeFace(rim[0], 0.05*s);
             expect(volume(mesh) / s ** 3 > 88).toBe(true);
         }
+    });
+
+    it("rounds perforated rims to an ellipse, retaining metric seams and editable faces", () => {
+        // Every z slice has area (6-2d)^2 - (2+2d)^2 = 32-32d. Integrating the
+        // elliptical inset d gives mean inset width*(1-pi/4) above the original cap.
+        const exact = 64 + 32 * (1 - 0.5*(1-Math.PI/4));
+        for (const scale of [0.001,1,1000]) {
+            const solid = EditableMesh.extrude(box(-3*scale,-3*scale,6*scale),2*scale,{holes:[box(-scale,-scale,2*scale)]});
+            solid.setMaterial([0],7);
+            const ids = solid.bevelFace(0,0.5*scale,scale,16);
+            expect(ids.length).toBe(128);
+            expect(solid.isClosed).toBe(true);
+            expect(Math.abs(volume(solid,false)/scale**3 - exact) < 0.021).toBe(true);
+            const g = solid.toGeometry({requireUvArea:true}), {uv,normal,faceId} = g.attributes;
+            for (let i=0; i<ids.length; i++) {
+                const face = solid.face(ids[i]);
+                expect(face.materialId).toBe(7);
+                expect(face.sourceFaceId).toBe(0);
+                const base = faceId.array.indexOf(ids[i]);
+                if (i >= 8) for (const j of [0,1]) {
+                    const prev = base - 32 + 3 - j;
+                    for (const attr of [uv,normal]) {
+                        const row = (v:number) => Array.from(attr.array.subarray(v*attr.itemSize,(v+1)*attr.itemSize));
+                        expect(row(base+j)).toEqual(row(prev));
+                    }
+                }
+            }
+            const smooth = smoothNormals(g,{source:"corners",creaseAngle:Math.PI/4});
+            expect(smooth.attributes.position.array).toEqual(g.attributes.position.array);
+            expect(smooth.attributes.uv.array).toEqual(uv.array);
+            expect(smooth.polygonTriangles).toEqual(g.polygonTriangles);
+            for (let i=0;i<8;i++) expect(smooth.attributes.normal.getZ(i)).toBeCloseTo(1,6);
+            const again = EditableMesh.fromGeometry(smooth,{polygons:true});
+            expect(again.isClosed).toBe(true);
+            again.extrudeFace(0,scale*.25);
+            expect(volume(again,false)>volume(solid,false)).toBe(true);
+        }
+    });
+
+    it("keeps a failed rounded edit atomic and allows later Boolean cuts", () => {
+        const solid = EditableMesh.extrude(box(-2,-2,4),1);
+        const before = solid.toStaticMesh();
+        for (const n of [-1,0,0.2,Infinity,NaN]) expect(()=>solid.bevelFace(0,.25,.25,n)).toThrow("segments");
+        expect(()=>solid.bevelFace(0,2,.25,6)).toThrow("collapses");
+        expect(()=>solid.bevelFace(0,.25,1e-12,6)).toThrow("float32");
+        expect(solid.toStaticMesh()).toEqual(before);
+        solid.bevelFace(0,.25,.25,6);
+        const cut = solid.boolean(EditableMesh.extrude(box(-.5,-.5,1),3),"subtract");
+        expect(cut.isClosed).toBe(true);
+        expect(volume(solid,false)-volume(cut,false)).toBeCloseTo(1.25,5);
     });
 
     it("rejects invalid loops, touching, overlapping, nested holes and float collapse", () => {

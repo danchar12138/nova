@@ -1,6 +1,6 @@
 import { BoxGeometry, CapsuleGeometry, CircleGeometry, ConeGeometry, CylinderGeometry, RingGeometry, SphereGeometry, TorusGeometry, TorusKnotGeometry,
     auditGeometry, BufferAttribute, BufferGeometry, displaceGeometry, EditableMesh, extrude, loft, mergeGeometries,
-    Mesh, MeshBasicMaterial, OrthographicCamera, Physics, PlaneGeometry, Raycaster, Renderer, Scene, subdivideGeometry, tube, Vector3 } from "nova";
+    Mesh, MeshBasicMaterial, OrthographicCamera, Physics, PlaneGeometry, Raycaster, Renderer, Scene, smoothNormals, subdivideGeometry, tube, Vector3 } from "nova";
 import { describe, expect, it } from "nova/test";
 
 const square = [[-1,-1],[1,-1],[1,1],[-1,1]] as const;
@@ -283,5 +283,33 @@ describe("refinement", () => {
             expect(n.dot(t)).toBeCloseTo(0,6);
             expect(n.distanceTo(new Vector3(-1,0,2).normalize())).toBeCloseTo(0,5);
         }
+    });
+});
+
+describe("smooth normals", () => {
+    it("splits only the requested crease and preserves vertex ownership, labels and source", () => {
+        const g = new BufferGeometry().setAttribute("position",new BufferAttribute(
+            new Float32Array([0,0,0,1,0,0,0,1,0,0,0,1]),3)).setIndex([0,1,2,1,0,3]);
+        g.setAttribute("label", new BufferAttribute(new Uint8Array([20,30,40,50]),1));
+        g.polygonTriangles = new Uint32Array([1,1]);
+        const rounded = smoothNormals(g);
+        expect(rounded.vertexCount).toBe(4);
+        expect(rounded.attributes.normal.getY(0)).toBeCloseTo(Math.SQRT1_2,6);
+        expect(rounded.attributes.normal.getZ(0)).toBeCloseTo(Math.SQRT1_2,6);
+        for (const sharp of [smoothNormals(g,{creases:[[0,1]]}), smoothNormals(g,{creaseAngle:1})]) {
+            expect(sharp.vertexCount).toBe(6);
+            expect(sharp.polygonTriangles).toEqual(g.polygonTriangles);
+            for(let i=0;i<6;i++) {
+                const k=sharp.index!.array[i];
+                expect(sharp.attributes.normal.getZ(k)).toBe(i<3?1:0);
+                expect(sharp.attributes.vertexId.getX(k)).toBe(g.index!.array[i]);
+                expect(sharp.attributes.label.getX(k)).toBe(g.attributes.label.getX(g.index!.array[i]));
+            }
+        }
+        expect(g.attributes.normal).toBe(undefined);
+        expect(g.vertexCount).toBe(4);
+        expect(()=>smoothNormals(g,{source:"corners"})).toThrow("input normals");
+        expect(()=>smoothNormals(g,{creases:[[0,8]]})).toThrow("missing crease");
+        expect(smoothNormals(triangle()).attributes.normal.getZ(0)).toBe(1);
     });
 });
