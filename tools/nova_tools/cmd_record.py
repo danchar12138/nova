@@ -973,21 +973,11 @@ def capture(rest, destination):
         png_bytes = sum(frames_written.values())
         usage = result.get('audio_usage') or {}
         if audio:
-            initializations = usage.get('initializations')
-            rendered = usage.get('offline_sample_frames')
-            failure = None
-            if type(initializations) is not int or type(rendered) is not int:
-                failure = 'missing native AudioSystem usage for capture'
-            elif initializations == rendered == 0 and not (stage / 'mix.f32').exists():
-                if required:
-                    failure = 'audio=1 or audio-checks requires an AudioSystem'
-                else:
-                    audio = False
-            elif initializations < 1 or not 0 < rendered <= frames * record_audio.STEP or rendered % record_audio.STEP:
-                failure = 'inconsistent AudioSystem usage for capture'
-            if failure:
+            try:
+                audio = record_audio.mixer_active(usage, stage, frames, required)
+            except ValueError as exc:
                 return failed('mix-error', audio_mode=mode, audio_required=required, audio_usage=usage,
-                              script=result.get('script'), message=failure)
+                              script=result.get('script'), message=str(exc))
         hdr = {}
         for name in sidecars:
             # Keep HDR sidecars out of the native encoder's frame-*.png sequence.
@@ -1090,6 +1080,8 @@ def capture(rest, destination):
                         display=result.get('display'), graphics=result.get('graphics'), script=result.get('script'),
                         audio_usage=result.get('audio_usage'), audio_mode=mode, audio_required=required,
                         mix_signal=('nonzero' if mix['peak'] > 0 else 'silent') if mix else ('no-mixer' if optional else 'not-requested'))
+        if 'set_at' in result:
+            evidence['set_at'] = result['set_at']
         # Suggested reruns consume the frozen plan, not an input file that may have changed since the probe.
         rerun = [str(project), *('input=' + (out / 'capture-input.json').relative_to(project).as_posix()
                                 if a.startswith('input=') else a for a in rest[1:] if not a.startswith('probe='))]

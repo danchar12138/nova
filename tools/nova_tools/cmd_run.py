@@ -14,7 +14,9 @@ FLAGS = {'config': '|'.join(CONFIGS)}
 HELP = ('autoshot=N saves frame N and ends the run unless frames=M is set. Do not overlap shots. Use res=1280x720. '
         'Append :frame to shots to name PNGs by simulation frame (frame-NNNN) instead of contact ordinal. '
         'mix=1 writes interleaved stereo float32 mix.f32 at 48 kHz in a fresh shots-dir when a mixer exists. '
-        'Use shots, frames, hot=0, seed or input and speed=1|max. For MP4 use record.')
+        'Use shots, frames, hot=0, seed or input and speed=1|max. For MP4 use record. '
+        'Dev/Debug set-at=FRAME:PARAM=VALUE sets a registered parameter once before that tick. '
+        'Use bench branch=FRAME:PARAM=VALUE for an isolated comparison. state-log=FILE adds packet timings to the run result.')
 
 
 def main(args):

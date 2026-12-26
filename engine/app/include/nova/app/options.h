@@ -79,6 +79,8 @@ struct RunOptions {
     bool engineCache = true;             // engine-cache=0 restricts shader caching to this project.
     bool hotReload = true;               // watch the project and reload scripts and shaders when files change
 
+    uint64_t setFrame = 0;  // apply a registered parameter before this simulation tick
+    std::string setKey, setJson;
     std::filesystem::path stateLogFile;  // state-log=<file>: one line "<frame> <state hash>" per frame (determinism checks)
     std::filesystem::path runDir;        // run-dir=<path>: logs, crash dumps, screenshots and the control pipe go here (parallel runs of one project)
 

@@ -18,7 +18,7 @@ def file_digest(path):
     return digest.hexdigest()
 
 
-def inventory(root, *, exclude=(), destination=None):
+def inventory(root, *, exclude=(), destination=None, excluded_roots=EXCLUDED_ROOTS):
     """Hash files in a local tree, optionally copying them. Linked inputs require an explicit import."""
     root = Path(root).resolve()
     if not root.is_dir():
@@ -27,7 +27,7 @@ def inventory(root, *, exclude=(), destination=None):
     found = {}
     def omitted(path):
         relative = path.relative_to(root)
-        return (relative.parts[0].casefold() in EXCLUDED_ROOTS or
+        return (relative.parts[0].casefold() in excluded_roots or
                 any(path == other or path.is_relative_to(other) for other in exclude))
     def failed_walk(error):
         raise UsageError("cannot inventory a project input directory: " + str(error)) from error

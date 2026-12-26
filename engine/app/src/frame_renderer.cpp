@@ -79,6 +79,29 @@ Result<void> FrameRenderer::createTargets(uint32_t width, uint32_t height) {
     return {};
 }
 
+void FrameRenderer::readTimer(int slot, FrameStats& stats) {
+    auto* nv = device_->nvrhi();
+    if (!timerFrame_[slot] || !nv->pollTimerQuery(timers_[slot]))
+        return;
+    stats.gpuFrame = timerFrame_[slot];
+    stats.gpuMs = static_cast<double>(nv->getTimerQueryTime(timers_[slot])) * 1000.0;
+    if (desc_.gpu)
+        desc_.gpu->recordFrameTime(stats.gpuFrame, stats.gpuMs);
+    timerFrame_[slot] = 0;
+}
+
+std::vector<FrameStats> FrameRenderer::finishTimers() {
+    for (const auto fence : frameFence_) device_->waitForFence(fence);
+    std::vector<FrameStats> tail;
+    for (int i = 0; i < static_cast<int>(rhi::kTimerSlots); ++i) {
+        FrameStats sample;
+        readTimer(i, sample);
+        if (sample.gpuFrame)
+            tail.push_back(std::move(sample));
+    }
+    return tail;
+}
+
 Result<void> FrameRenderer::render(const FramePacket& packet, FrameStats* stats,
                                    std::vector<std::filesystem::path>* shots, Readback* deferred) {
     NOVA_ZONE("FrameRenderer::render");
@@ -122,10 +145,8 @@ Result<void> FrameRenderer::render(const FramePacket& packet, FrameStats* stats,
     const bool hold = packet.hold;
     int timerSlot = static_cast<int>(packet.frame % rhi::kTimerSlots);
     if (!hold) {
-        if (stats && timerFrame_[timerSlot] != 0 && nv->pollTimerQuery(timers_[timerSlot])) {
-            stats->gpuMs = static_cast<double>(nv->getTimerQueryTime(timers_[timerSlot])) * 1000.0;
-            if (desc_.gpu) desc_.gpu->recordFrameTime(timerFrame_[timerSlot], stats->gpuMs);
-        }
+        if (stats)
+            readTimer(timerSlot, *stats);
         nv->resetTimerQuery(timers_[timerSlot]);
     }
 

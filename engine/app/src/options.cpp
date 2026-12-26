@@ -520,6 +520,26 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
                 options.simRun = flag;
                 break;
             }
+            case Option::SetAt: {
+#if defined(NOVA_CONFIG_PROFILE) || defined(NOVA_CONFIG_SHIPPING)
+                return usage("set-at needs a Dev or Debug build");
+#else
+                const auto colon = value.find(':');
+                const auto equal = value.find('=');
+                if (options.packaged || options.setFrame || colon == std::string::npos || equal == std::string::npos ||
+                    equal <= colon + 1 || !parseUint(value.substr(0, colon), options.setFrame) || !options.setFrame)
+                    return invalid();
+                options.setKey = value.substr(colon + 1, equal - colon - 1);
+                const auto raw = value.substr(equal + 1);
+                auto parsed = nlohmann::json::parse(raw, nullptr, false);
+                if (parsed.is_discarded())
+                    parsed = raw;
+                if (!parsed.is_number() && !parsed.is_boolean() && !parsed.is_string())
+                    return invalid();
+                options.setJson = parsed.dump();
+                break;
+#endif
+            }
             case Option::StateLog: {
                 options.stateLogFile = std::filesystem::absolute(value);
                 break;
@@ -574,6 +594,8 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
     for (std::filesystem::path* f : {&options.inputFile, &options.recordInputFile}) {
         if (!f->empty() && f->is_relative()) *f = std::filesystem::absolute(options.project / *f, ec).lexically_normal();
     }
+    if (options.frames && options.setFrame > options.frames)
+        return usage("set-at frame must be within frames");
     if (options.mix && (options.shotsDir.empty() || !options.frames || options.hotReload || options.speed != 1 ||
                         !(options.deterministic || options.seedSet || !options.inputFile.empty())))
         return usage("mix=1 needs shots-dir, frames, hot=0, speed=1|max and deterministic=1, seed or input");

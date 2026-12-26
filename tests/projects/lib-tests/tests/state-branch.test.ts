@@ -22,6 +22,15 @@ describe("state branch", () => {
             restoreState(point);
         } finally { off(); }
     });
+    it("detects divergence confined to the controlled Math.random stream", () => {
+        const point = captureState();
+        if (point.mathRandom === null) return;
+        const first = stateHash().hash;
+        Math.random();
+        expect(stateHash().hash).not.toBe(first);
+        restoreState(point);
+        expect(stateHash().hash).toBe(first);
+    });
     it("rejects incompatible snapshots before any writes", () => {
         let writes = 0, readOnly = 1;
         const a = registerState("editable", () => 1, () => { writes++; });

@@ -23,7 +23,7 @@ TOOLS = {
     'shots': 'Capture project-defined views',
     'cinema': 'Render at fixed times',
     'look': 'Measure images or recorded frames',
-    'bench': 'Benchmark project performance',
+    'bench': 'Benchmark performance or compare a parameter change with isolated replays',
     'sim': 'Run deterministic simulations',
     'test': 'Run TypeScript or golden image tests',
     'review': 'Measure project diagnostics',

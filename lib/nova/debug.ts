@@ -358,11 +358,12 @@ function fnv1a64(text: string): string {
     return hash.toString(16).padStart(16, "0");
 }
 
-/** Hash of the registered states, the frame number and the state of `nova.random` (same build, machine, seed and input: same hash). */
+/** Hash of registered state, frame, `nova.random` and the engine-controlled Math.random stream when installed.
+ * `bench branch=FRAME:PARAM=VALUE` checks these hashes and rendered frames across isolated replays. */
 export function stateHash(): { hash: string; frame: number; states: string[] } {
     const snapshot: Record<string, unknown> = Object.create(null);
     for (const [name, { get: getter }] of [...states].sort(([a], [b]) => (a < b ? -1 : 1))) snapshot[name] = toPlain(getter());
-    const text = canonical({ frame: time.frame, random: random.state, states: snapshot });
+    const text = canonical({ frame: time.frame, random: random.state, mathRandom: controlledMathRandom()?.state ?? null, states: snapshot });
     return { hash: fnv1a64(text), frame: time.frame, states: [...states.keys()] };
 }
 

@@ -1,0 +1,80 @@
+from contextlib import redirect_stdout
+from io import StringIO
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from . import bench_branch
+from .engine_run import exe_path, run_engine
+
+
+class BranchTests(unittest.TestCase):
+    def test_drift_before_intervention_is_not_a_branch_effect(self):
+        a = [dict(png='a', state='0'), dict(png='b', state='0')]
+        b = [dict(png='c', state='0'), dict(png='b', state='1')]
+        delta = bench_branch.differences(a, b, 2)
+        self.assertEqual(delta['png'], dict(first=1, count=1, before=1))
+        self.assertEqual(delta['state'], dict(first=2, count=1, before=0))
+        self.assertNotIn('mix', delta)
+
+    def test_timing_uses_measured_packets_not_readback_positions_or_missing_zeros(self):
+        result = dict(perf=dict(vram_mb=9), timings=dict(
+            simulation_order_packet_ms=[[1, 10], [3, 2], [4, 1]], gpu_by_packet_ms=[[4, 4], [1, 11]]))
+        cost = bench_branch.costs(result, 2, 3)
+        self.assertEqual((cost['gpu_samples'], cost['gpu_ms_p50'], cost['game_ms_p95']), (1, 4, 1))
+        result['timings']['gpu_by_packet_ms'].clear()
+        self.assertIsNone(bench_branch.costs(result, 2, 3)['gpu_ms_p50'])
+
+    def test_branch_rejects_unbounded_or_external_outputs(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'nova.json').write_text('{}')
+            for args in (['branch=1:x=2'], ['branch=3:x=2', 'frames=2'], ['branch=2:x=2', 'frames=2', 'runs=2'],
+                         ['branch=2:x=1', 'frames=2', 'state-log=../bad'], ['branch=2:x=1', 'frames=2', 'entry=../bad']):
+                with redirect_stdout(StringIO()):
+                    self.assertEqual(bench_branch.branch(root, args), 5)
+            self.assertFalse((root / '.nova').exists())
+
+    @unittest.skipUnless(exe_path().is_file(), 'build Nova first')
+    def test_input_state_pixels_sound_and_save_are_isolated(self):
+        with TemporaryDirectory(prefix='nova-branch-test-') as folder:
+            root = Path(folder).resolve()
+            (root / 'nova.json').write_text('{"name":"compare","entry":"main.ts"}')
+            (root / 'main.ts').write_text('''import {onFrame, time, input, fs, param, registerState,
+                AudioSystem, createTexture, TextureUsage, present} from "nova";
+const p=param("gain",0), src=fs.readText("saves/slot");
+const t=createTexture({width:64,height:64,format:"rgba8unorm",usage:TextureUsage.Storage|TextureUsage.Sampled});
+const sound=new AudioSystem({device:false});
+const tone=sound.createTone(440,0.2);
+registerState("signal",()=>[src,p.value]);
+onFrame(()=>{
+    globalThis.held=input.isDown("w");
+    if(time.frame===3 && p.value) sound.play(tone);
+    t.clear([p.value,globalThis.held?1:0,src==="initial"?1:0,1]);present(t);
+    fs.writeFile("saves/slot",String(p.value));
+});''')
+            (root / 'saves').mkdir()
+            slot = root / 'saves/slot'
+            slot.write_text('initial')
+            plan = dict(version=1, seed=49, events=[dict(frame=f, type='key', key='w', down=d) for f,d in [(2,True),(5,False)]],
+                        checks=[dict(frame=f, eval='globalThis.held', equals=v) for f,v in [(1,False),(3,True),(5,False)]])
+            (root / 'test.json').write_text(json.dumps(plan))
+            with redirect_stdout(StringIO()) as out:
+                rc = bench_branch.branch(root, ['frames=6', 'branch=3:gain=1', 'res=64x64', 'input=test.json'])
+            result = json.loads(out.getvalue())
+            self.assertEqual(rc, 0, result)
+            self.assertTrue(result['prefix_exact'] and result['repeat_exact'] and result['original_unchanged'])
+            self.assertEqual(slot.read_text(), 'initial')
+            for field in ('png', 'mix', 'state'):
+                self.assertEqual(result['change_delta'][field]['first'], 3)
+                self.assertEqual(result['repeat_delta'][field]['count'], 0)
+            for run in result['runs'].values():
+                self.assertEqual((run['cost']['gpu_samples'], run['cost']['first']), (4, 3))
+                self.assertEqual((run['events'], run['checks'], run['seed']['value']), (2, 3, 49))
+            self.assertEqual(result['runs']['changed']['set_at'], dict(before=0, key='gain', readback=1, requested=1, frame=3))
+            self.assertTrue((Path(result['dir']) / 'changed/review.html').is_file())
+            rc, response, _ = run_engine(root, ['res=64x64', 'headless=1','ctl=0','frames=2','set-at=1:missing=2'])
+            self.assertNotEqual(rc, 0)
+            self.assertIn('missing', response['message'])
+            self.assertEqual(slot.read_text(), 'initial')

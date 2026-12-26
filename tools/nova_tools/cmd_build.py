@@ -21,11 +21,21 @@ def build(config="dev", target=None, root=None, quiet=False):
     targets = [target] if target else (["nova", "nova_flip", "nova_mp4", "nova_gpu_probe"] if config == "shipping" else ["all"])
     steps = [["cmake", "--preset", config], ["cmake", "--build", str(build_dir), "--target", *targets]]
     warnings = 0
+    retry = {}
     for step in steps:
         if not quiet:
             log("> " + " ".join(step))
         with nullcontext() if quiet else progress(" ".join(step)):
             rc, out = run(step, cwd=root, env=env)
+            # The failed incremental link can invalidate its own ILK. Let Ninja
+            # retry just the unfinished work once, without deleting any outputs.
+            if rc and step[1] == '--build' and config == 'dev':
+                errors = re.findall(r'\b(?:fatal )?error ((?:LNK|C|MSB)\d+):', out, re.I)
+                if errors == ['LNK1235']:
+                    retry['link_retry'] = next(line.strip() for line in out.splitlines() if 'LNK1235:' in line)
+                    log(retry['link_retry'] + ' (retrying unfinished build once)')
+                    rc, again = run(step, cwd=root, env=env)
+                    out += '\n' + again
         # Only the engine's own warnings count; third-party code is built with its own flags.
         warnings += sum(1 for line in out.splitlines()
                         if WARNING_RE.search(line) and "third_party" not in line.replace("/", "\\").lower())
@@ -33,9 +43,9 @@ def build(config="dev", target=None, root=None, quiet=False):
             if not quiet:
                 log(out[-6000:])
             return EXIT_ERROR, {"config": config, "warnings": warnings, "log_tail": out[-3000:],
-                                "seconds": round(time.time() - started, 1)}
+                                "seconds": round(time.time() - started, 1), **retry}
     return EXIT_OK, {"config": config, "targets": targets, "bin": str(build_dir / "bin"), "warnings": warnings,
-                     "seconds": round(time.time() - started, 1)}
+                     "seconds": round(time.time() - started, 1), **retry}
 
 
 def main(args):

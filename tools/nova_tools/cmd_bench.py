@@ -14,13 +14,18 @@ from pathlib import Path
 
 from .common import EXIT_ENV, EXIT_ERROR, EXIT_USAGE, REPO, log, summary
 from .engine_run import default_seed, exe_path, run_engine
+from .contracts import native_options
 
 EXIT_BENCH = 3
 
 
-RESERVED = {'headless', 'hot', 'ctl'}
-EXTRA = {'runs': 'uint:1..', 'windowed': '0|1|true|false|on|off'}
-HELP = 'Defaults to three runs of 300 frames each.'
+RESERVED = {'headless', 'hot', 'ctl', 'set-at'}
+EXTRA = {'branch': native_options()['set-at'], 'runs': 'uint:1..', 'windowed': '0|1|true|false|on|off'}
+HELP = ('Defaults to three runs of 300 frames each. branch=FRAME:PARAM=VALUE instead runs baseline, change and '
+        'baseline again from frame 1 in fresh copies including saves, excluding .git and .nova. The parameter is '
+        'set before the specified tick like ctl param.set. Use ctl param.list for keys. Supply frames=N. '
+        'Checks each state hash, SDR PNG and available stereo mix. Saves all three sequences in .nova/bench. '
+        'Costs include capture from the change frame onward. See run set-at for a single pass.')
 
 
 def main(args):
@@ -29,6 +34,9 @@ def main(args):
         log("usage: nova bench <project> [runs=3] [frames=300] [key=value ...]")
         return summary("bench", "usage-error", EXIT_USAGE)
     project = Path(rest.pop(0)).resolve()
+    if any(a.startswith('branch=') for a in rest):
+        from .bench_branch import branch
+        return branch(project, rest)
     runs, frames, passthrough, windowed = 3, 300, [], False
     for a in rest:
         if a.startswith(("runs=", "frames=")):

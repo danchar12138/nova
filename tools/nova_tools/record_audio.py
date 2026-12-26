@@ -41,6 +41,20 @@ def validate_checks(checks, frames):
     return checks
 
 
+def mixer_active(usage, folder, frames, required=False):
+    initializations = usage.get('initializations')
+    rendered = usage.get('offline_sample_frames')
+    if type(initializations) is not int or type(rendered) is not int:
+        raise ValueError('missing native AudioSystem usage for capture')
+    if initializations == rendered == 0 and not (folder / 'mix.f32').exists():
+        if required:
+            raise ValueError('audio=1 or audio-checks requires an AudioSystem')
+        return False
+    if initializations < 1 or not 0 < rendered <= frames * STEP or rendered % STEP:
+        raise ValueError('inconsistent AudioSystem usage for capture')
+    return True
+
+
 def measure(temp, out, frames, checks, replay_results=(), selected=None):
     rows = []
     failures = []

@@ -37,6 +37,7 @@ struct FrameStats {
     uint32_t targetWidth = 0, targetHeight = 0;
     gpu::Gpu::FrameActivity activity{};
     double cpuMs = 0.0;                       // render-thread time to record and submit the frame
+    uint64_t gpuFrame = 0;                    // packet measured by gpuMs
     double gpuMs = -1.0;                      // GPU time of an earlier frame (timer queries lag), -1 if not ready
     uint32_t presentCount = 0;                // DXGI present statistics after this frame (0 = unavailable)
     uint32_t framesShown = 1;                 // frames the display shows for this rendered frame (frame generation: 2..4)
@@ -67,11 +68,15 @@ public:
     Result<void> render(const FramePacket& packet, FrameStats* stats, std::vector<std::filesystem::path>* shots,
                         Readback* deferred = nullptr);
 
+    /// After the last submission, collect outstanding frame timestamps once.
+    std::vector<FrameStats> finishTimers();
+
     /// Releases GPU resources before the device is audited.
     void release();
 
 private:
     FrameRenderer() = default;
+    void readTimer(int slot, FrameStats& stats);
     Result<void> createTargets(uint32_t width, uint32_t height);
     Result<void> readback(bool half, const std::filesystem::path& base, std::vector<std::filesystem::path>* shots,
                           nvrhi::IStagingTexture* staging, Image* deferredPng = nullptr);

@@ -22,6 +22,20 @@ class EngineeringTests(unittest.TestCase):
                 self.assertEqual(cli.main(['accept', phase]), 5)
             self.assertEqual(json.loads(out.getvalue())['result'], 'usage-error')
 
+    def test_incremental_link_failure_retries_once_and_retains_evidence(self):
+        from . import cmd_build
+        failed = (1, 'app.lib : fatal error LNK1235: corrupt or invalid COFF symbol table')
+        for final in [(0, 'linked'), failed]:
+            with patch.object(cmd_build, 'msvc_env', return_value={}), \
+                    patch.object(cmd_build, 'run', side_effect=[(0, ''), failed, final]) as run:
+                code, details = cmd_build.build(quiet=True)
+                self.assertEqual(code, final[0])
+                self.assertEqual(details['link_retry'], failed[1])
+                self.assertEqual(run.call_args_list[1], run.call_args_list[2])
+        with patch.object(cmd_build, 'msvc_env', return_value={}), \
+                patch.object(cmd_build, 'run', side_effect=[(0, ''), (1, 'error C1234: failure')]):
+            self.assertEqual(cmd_build.build(quiet=True)[0], 1)
+
     def test_empty_or_skipped_is_not_green(self):
         for result in [{'passed': 0, 'failed': 0, 'skipped': 0}, {'passed': 2, 'failed': 0, 'skipped': 1}]:
             with patch.object(accept_engineering, 'run_ts_tests', return_value=result):

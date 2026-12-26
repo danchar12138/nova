@@ -574,14 +574,29 @@ int runProject(const std::vector<std::string>& args) {
     std::vector<double> frameMs;               // wall clock time between two rendered frames (what the player sees as hitches)
     uint64_t lastFrameNs = 0;
     std::vector<double> gameMs;                // game thread time per frame: script tick plus building the command list
+    nlohmann::json change;
+    std::string changeError;
     std::ofstream stateLog;
-    if (!options.stateLogFile.empty()) {
+    std::vector<std::pair<uint64_t, double>> packetGpuMs;
+    std::vector<std::pair<uint64_t, double>> simulationMs;
+    const bool traceTimes = !options.stateLogFile.empty();
+    if (traceTimes) {
         std::error_code stateEc;
         std::filesystem::create_directories(options.stateLogFile.parent_path(), stateEc);
         stateLog.open(options.stateLogFile, std::ios::trunc);
     }
     std::vector<double> cpuAll, gpuAll;        // every frame, the fallback of very short runs
     constexpr uint64_t kWarmupFrames = 8;
+    // Timer queries arrive several frames late. Attribute each measurement to
+    // its original submission, including the final slots after the queue drains.
+    uint64_t warmupEnd = 0;
+    auto addGpuSample = [&](const FrameStats& stats) {
+        gpuAll.push_back(stats.gpuMs);
+        if (stats.gpuFrame > warmupEnd)
+            gpuMs.push_back(stats.gpuMs);
+        if (traceTimes)
+            packetGpuMs.emplace_back(stats.gpuFrame, stats.gpuMs);
+    };
     std::mutex statsMutex;
     uint64_t framesRendered = 0;
     double firstFrameMs = 0.0;
@@ -794,6 +809,8 @@ int runProject(const std::vector<std::string>& args) {
             if (packet.hold)
                 continue;
             ++framesRendered;
+            if (framesRendered <= kWarmupFrames)
+                warmupEnd = packet.frame;
             lastActivity = std::move(stats.activity);
             for (const auto& native : lastActivity.native) {
                 // A project may generate a different name for every request.
@@ -876,9 +893,7 @@ int runProject(const std::vector<std::string>& args) {
                 }
             }
             if (stats.gpuMs >= 0) {
-                gpuAll.push_back(stats.gpuMs);
-                if (framesRendered > kWarmupFrames)
-                    gpuMs.push_back(stats.gpuMs);
+                addGpuSample(stats);
                 lastGpuMs = stats.gpuMs;
             }
         }
@@ -1460,6 +1475,24 @@ int runProject(const std::vector<std::string>& args) {
             if (timeState.stepRemaining > 0) --timeState.stepRemaining;
             ++simFrame;
             log::setFrame(simFrame);
+            if (options.setFrame == simFrame) {
+                const auto value = nlohmann::json::parse(options.setJson);
+                change = {{"frame", simFrame}, {"key", options.setKey}, {"requested", value}};
+                nlohmann::json params = {{"key", options.setKey}};
+                auto before = scriptCtl("param.get", params.dump());
+                if (!before) {
+                    changeError = before.error().message;
+                    break;
+                }
+                change["before"] = nlohmann::json::parse(before.value());
+                params["value"] = value;
+                auto applied = scriptCtl("param.set", params.dump());
+                if (!applied) {
+                    changeError = applied.error().message;
+                    break;
+                }
+                change["readback"] = nlohmann::json::parse(applied.value());
+            }
             const bool scriptHeld = scriptHost && scriptHost->simHeld();
             if (options.autoshot != 0 && !autoshotTaken && simFrame >= options.autoshot && !scriptHeld) {
                 autoshotTaken = true;
@@ -1523,6 +1556,8 @@ int runProject(const std::vector<std::string>& args) {
                     std::lock_guard lock(statsMutex);
                     lastScriptMs = static_cast<double>(nowNs() - t0) / 1.0e6;
                     if (simFrame > kWarmupFrames) gameMs.push_back(lastScriptMs);
+                    if (traceTimes)
+                        simulationMs.emplace_back(loopFrame, lastScriptMs);
                 }
                 // Replay checks of this frame run after the script has seen the frame's input.
                 while (activeReplay && replayCheckIndex < activeReplay->checks.size() &&
@@ -1662,6 +1697,7 @@ int runProject(const std::vector<std::string>& args) {
     }
     queue.close();
     renderThread.join();
+    for (const auto& sample : renderer->finishTimers()) addGpuSample(sample);
     if (render::Streamline* sl = upscaling->streamline()) {
         // turn frame generation off, present a few more frames, then release Streamline.
         sl->beginShutdown();
@@ -1793,6 +1829,12 @@ int runProject(const std::vector<std::string>& args) {
         replayFrameAck, replayChecksPlanned, replayComplete ? "true" : "false", checkResults.size(), failedChecks,
         checkArray.dump(), simJson.empty() ? std::string("null") : simJson);
     extra += std::format(R"(,"input":{})", inputReport().dump());
+    if (traceTimes) {
+        std::sort(packetGpuMs.begin(), packetGpuMs.end());
+        const nlohmann::json samples = {{"gpu_by_packet_ms", packetGpuMs},
+                                        {"simulation_order_packet_ms", simulationMs}};
+        extra += std::format(R"(,"timings":{})", samples.dump());
+    }
     extra += std::format(R"(,"graphics":{},"lastCallbackFailure":{},"audio_usage":{})", graphics.dump(), lastFailure,
                          audioUsage);
     log::shutdown();
@@ -1813,6 +1855,14 @@ int runProject(const std::vector<std::string>& args) {
                                                 : "unrecovered script failure";
         extra += std::format(R"(,"error":"{}","message":"{}")", log::jsonEscape(code), log::jsonEscape(cause));
         return printSummary("script-error", 1, extra);
+    }
+    if (options.setFrame) {
+        extra += std::format(R"(,"set_at":{})", change.dump());
+        if (!changeError.empty() || change.is_null()) {
+            const auto reason = changeError.empty() ? "set-at frame was not reached" : changeError;
+            extra += std::format(R"(,"error":"{}","message":"{}")", err::CTL_1.str(), log::jsonEscape(reason));
+            return printSummary("parameter-error", 2, extra);
+        }
     }
     if (mixError.code) {
         extra +=
