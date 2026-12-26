@@ -3,7 +3,7 @@ setlocal
 set "NOVA_HOME=%~dp0"
 set "PY=%~dp0base\python-e0780912ee374960\python.exe"
 if not exist "%PY%" if not exist "%~dp0third_party\vendor\python.zip" (
-  echo {"nova":"bootstrap","result":"missing-sdk","exit":4,"message":"Download the Windows x64 SDK release. For a source checkout copy its third_party/vendor directory here."}
+  echo {"nova":"bootstrap","result":"missing-sdk","exit":4,"message":"Restore third_party/vendor/python.zip from Git or extract the complete game SDK."}
   exit /b 4
 )
 if not exist "%PY%" (

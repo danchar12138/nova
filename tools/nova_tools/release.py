@@ -76,9 +76,9 @@ def snapshot(root):
         if not row:
             continue
         spec, rel = row.split('\t', 1)
-        if not spec.startswith(('100644 blob ', '100755 blob ')) or rel.startswith(PAYLOAD) or rel == 'SDK.json':
+        if not spec.startswith(('100644 blob ', '100755 blob ')) or rel.startswith('base/') or rel == 'SDK.json':
             raise ValueError('unexpected source entry: ' + rel)
-        if rel not in OMIT:
+        if rel not in OMIT and not rel.startswith('third_party/vendor/'):
             files[rel] = checked(root, rel)
     manifest = dict(schema=1, platform='Windows-x64', version=version, commit=head, builds=builds,
                     contracts=contracts, dependencies='third_party/components.json', locks='third_party/bootstrap.json',

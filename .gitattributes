@@ -16,3 +16,4 @@
 *.exe binary
 *.nvec binary
 third_party/*/** -text
+third_party/vendor/* binary

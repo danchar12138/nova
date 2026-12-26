@@ -23,7 +23,6 @@ __pycache__/
 *.tmp
 *.dmp
 
-/third_party/vendor/
 /third_party/nrd/Shaders/NRDConfig.hlsli
 /base/
 /SDK.json

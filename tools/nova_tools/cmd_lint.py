@@ -163,9 +163,14 @@ def check_source_layout(root, reject):
     tracked = set()
     for record in output.split("\0"):
         header, _, rel = record.partition("\t")
-        if header.startswith(("160000 ", "120000 ")) or rel.startswith(("third_party/vendor/", "base/")) or rel == "SDK.json":
+        if header.startswith(("160000 ", "120000 ")) or rel.startswith("base/") or rel == "SDK.json":
             reject(f"{rel}: nested repository, link or delivery artifact")
         tracked.add(rel)
+    vendor = root / 'third_party/vendor'
+    if vendor.is_dir():
+        for path in vendor.iterdir():
+            if path.relative_to(root).as_posix() not in tracked:
+                reject(f'{path.name}: missing from Git dependency snapshot')
     for directory in directories:
         if not any(rel.startswith(directory) for rel in tracked):
             reject(f"{directory}: missing tracked sources")
