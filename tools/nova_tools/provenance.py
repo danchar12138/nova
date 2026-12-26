@@ -271,10 +271,18 @@ def prepare_directory(root, config):
     if not (root / 'third_party/nrd/CMakeLists.txt').is_file():
         raise ValueError('missing NRD source, run nova fetch')
     cache = _cache(directory)
+    # Reapplying the preset can leave "cl" in the cache. The compiler file records the resolved path.
     compiler = cache.get('CMAKE_CXX_COMPILER')
-    if cache and (not compiler or Path(compiler).is_relative_to(root / SDK / 'msvc')) and (
-                  Path(cache.get('CMAKE_HOME_DIRECTORY', '')) == root and
-                  Path(cache.get('CMAKE_CACHEFILE_DIR', '')) == directory):
+    if compiler and not Path(compiler).is_absolute():
+        version = '.'.join(cache.get('CMAKE_CACHE_' + key + '_VERSION', '') for key in ('MAJOR', 'MINOR', 'PATCH'))
+        info = directory / 'CMakeFiles' / version / 'CMakeCXXCompiler.cmake'
+        if info.is_file():
+            match = re.search(r'^set\(CMAKE_CXX_COMPILER "([^"]+)"\)', info.read_text(encoding='utf8'), re.M)
+            if match:
+                compiler = match[1]
+    if (cache and (not compiler or Path(compiler).resolve().is_relative_to(root / SDK / 'msvc')) and
+            Path(cache.get('CMAKE_HOME_DIRECTORY', '')) == root and
+            Path(cache.get('CMAKE_CACHEFILE_DIR', '')) == directory):
         return None
     state = [directory / name for name in ('CMakeCache.txt', 'CMakeFiles', 'build.ninja', '.ninja_log', '.ninja_deps')]
     if not any(path.exists() for path in state):

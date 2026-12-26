@@ -206,6 +206,19 @@ class BuildProvenance(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'ninja.exe'):
             p._check_kit(self.root, toolchain)
 
+    def test_preset_short_name_preserves_only_resolved_bundled_cache(self):
+        directory = self.root / 'build/dev'
+        with (directory / 'CMakeCache.txt').open('a', encoding='utf8') as cache:
+            cache.write('CMAKE_CXX_COMPILER:UNINITIALIZED=cl\n')
+            for key, value in zip(('MAJOR', 'MINOR', 'PATCH'), '445'):
+                cache.write(f'CMAKE_CACHE_{key}_VERSION:INTERNAL={value}\n')
+        path = directory / 'CMakeFiles/4.4.5/CMakeCXXCompiler.cmake'
+        bundled = self.root / p.SDK / 'msvc/bin/cl.exe'
+        self.put(path, f'set(CMAKE_CXX_COMPILER "{bundled}")\n'.encode())
+        self.assertIsNone(p.prepare_directory(self.root, 'dev'))
+        self.put(path, b'set(CMAKE_CXX_COMPILER "C:/host/cl.exe")\n')
+        self.assertTrue(p.prepare_directory(self.root, 'dev'))
+
     def test_old_cache_is_retained_and_user_files_stay_put(self):
         self.root = self.root.rename(self.root.with_name('new'))
         user = self.put('build/dev/user.txt')
