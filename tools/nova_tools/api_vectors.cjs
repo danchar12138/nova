@@ -113,7 +113,7 @@ function create(root, rows, override = process.env.NOVA_API_MODEL) {
                 name += q[k] * data[start + k];
                 described += q[k] * data[start + dim + k];
             }
-            if (described > 0) ranked.push({row:entries[i], score:described, via:'symbol+summary'});
+            if (described > 0) ranked.push({row:entries[i], score:described, name, via:'symbol+summary'});
             if (name > 0 && (!symbol || name > symbol.score)) symbol = {row:entries[i],score:name,via:'symbol'};
         }
         // The best bare name is an independent fallback. Similar short names must never
@@ -121,6 +121,18 @@ function create(root, rows, override = process.env.NOVA_API_MODEL) {
         ranked.sort((a,b) => b.score - a.score);
         return {ranked, symbol};
     }
-    return {status:'ready', model:override ? path.basename(file) : component.name, pin, dim, nearest};
+    // Token comparisons reuse the same local model. Cache normalized terms within one invocation.
+    const units = new Map();
+    function unit(term) {
+        if (!units.has(term)) units.set(term,model.encode(term));
+        return units.get(term);
+    }
+    function similarity(a,b) {
+        const x = unit(a), y = unit(b);
+        let sum = 0;
+        for (let k=0;k<dim;k++) sum += x[k]*y[k];
+        return sum;
+    }
+    return {similarity, status:'ready', model:override ? path.basename(file) : component.name, pin, dim, nearest};
 }
 module.exports = {create};

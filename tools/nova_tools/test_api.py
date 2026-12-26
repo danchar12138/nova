@@ -225,6 +225,26 @@ class ApiLookupTests(unittest.TestCase):
             self.assertIn(term, self.exact(source)[0]['doc'])
         self.assertEqual(mesh['matches'][0]['matched_forms'], {'openings':'opening'})
 
+    def test_long_semantic_suggestions_explain_local_and_owner_evidence(self):
+        queries = ['怎么把布帘最上面一排点固定在弯曲的帘杆上？', '选角界面里怎么用 await 读入一个 glb 模型？',
+                   'How can I keep an avocado from browning overnight?', 'How often should I water a potted basil plant?']
+        with patch.dict(os.environ, NOVA_API_MODEL=''):
+            cloth, model, *others = lookup(['search ' + q for q in queries])['results']
+        hit = next(m for m in cloth['semantic']['suggestions'] if m['name'] == 'Cloth.pinTopRow')
+        self.assertIn('固定', hit['terms'])
+        self.assertIn(['布帘', 'cloth'], hit['alignment'])
+        self.assertEqual(hit['via'], 'operation')
+        self.assertNotIn(hit['name'], [m['name'] for m in cloth['matches']])
+        load = next(m for m in model['semantic']['suggestions'] if m['name'] == 'GLTFLoader.loadAsync')
+        self.assertIn('glb', load['owner_terms'])
+        self.assertIn('glb', self.exact('GLTFLoader')[0]['doc'])
+        for result in others:
+            self.assertFalse(result['matches'] or result['semantic']['suggestions'])
+        with patch.dict(os.environ, NOVA_API_MODEL='off'):
+            single, repeated = lookup(['search how to find the missing marker',
+                                       'search how to find the missing marker and markers'])['results']
+        self.assertEqual(single['matches'], repeated['matches'])
+
     def test_offline_semantics_are_traceable_and_separate_from_literal_matches(self):
         with patch.dict(os.environ, NOVA_API_MODEL=''):
             rows = lookup(['search ' + term for term in ('sea waves', '天空', '风速', '体积雾', '倒角', '光追反射', '何以解忧')])['results']
