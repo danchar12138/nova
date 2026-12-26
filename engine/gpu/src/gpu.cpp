@@ -809,7 +809,9 @@ struct Gpu::Impl {
         Result<CompiledProgram> compiled = makeError(err::GPU_7, "no shader compiler");
         out.origin = "compiled";
         if (shaderCache) {
-            if (auto hit = shaderCache->load(cacheKey, file); hit && importsCurrent(*hit)) {
+            if (auto hit =
+                    shaderCache->load(cacheKey, file, [&](const auto& program) { return importsCurrent(program); });
+                hit) {
                 compiled = std::move(*hit);
                 out.origin = "cache";
             }
@@ -829,7 +831,10 @@ struct Gpu::Impl {
         };
         const auto started = fs::file_time_type::clock::now();
         if (share) {
-            if (auto hit = engineCache->load(cacheKey, file); hit && importsCurrent(*hit) && engineOnly(*hit)) {
+            if (auto hit = engineCache->load(
+                    cacheKey, file,
+                    [&](const auto& program) { return importsCurrent(program) && engineOnly(program); });
+                hit) {
                 shaderCache->store(cacheKey, *hit, started);
                 compiled = std::move(*hit);
                 out.origin = "engine-cache";

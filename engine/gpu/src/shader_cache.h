@@ -11,6 +11,7 @@
 //   source exists on disk.
 
 #include <filesystem>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -26,8 +27,9 @@ public:
     /// `dir` is the writable cache directory (may be empty); `archive` the game archive of a packaged game (may be null).
     ShaderCache(std::filesystem::path dir, pak::Pak* archive) : dir_(std::move(dir)), archive_(archive) {}
 
-    /// The cached program, or nothing. Without an archive the dependencies' content hashes must still match the files on disk.
-    std::optional<CompiledProgram> load(const std::string& key, const std::filesystem::path& source) const;
+    /// Check both local revisions against the current files and import resolution. Packages read only the active image.
+    std::optional<CompiledProgram> load(const std::string& key, const std::filesystem::path& source,
+                                        const std::function<bool(const CompiledProgram&)>& accepts) const;
     /// Writes a program (no-op without a directory or with an archive).
     void store(const std::string& key, const CompiledProgram& program, std::filesystem::file_time_type started) const;
     /// Appends a line to the pipeline manifest unless it is already there (no-op without a directory or with an archive).

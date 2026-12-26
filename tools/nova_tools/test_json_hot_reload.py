@@ -140,9 +140,13 @@ onFrame(()=>{
                         path = override(project, 5)
                         changed = check_red(11)
                         self.assertGreater(changed['version'], first['version'])
+                        override(project, 3)
+                        reverted = check_red(7)
+                        self.assertEqual(reverted['origin'], 'cache')
+                        self.assertGreater(reverted['version'], changed['version'])
                         path.unlink()
                         restored = check_red(3)
-                        self.assertGreater(restored['version'], changed['version'])
+                        self.assertGreater(restored['version'], reverted['version'])
                         path.write_text('invalid_module_text', encoding='utf8')
                         self.assertTrue(wait_for(lambda: 'previous version keeps running' in engine.stderr_text(), timeout=5))
                         self.assertEqual(check_red(3), restored)
@@ -214,6 +218,36 @@ ConstantBuffer<Params> p : register(b0);
                 self.assertGreater(new['writers'][0]['write_frame'], writer['write_frame'])
             finally:
                 engine.finish()
+
+    def test_shader_undo_reuses_only_current_inputs_and_publishes_the_restored_program(self):
+        from .cmd_package import recorded_files
+        with TemporaryDirectory(prefix='nova-shader-undo-') as directory:
+            take = Path(directory)
+            project = take / 'project'
+            (project / 'shaders').mkdir(parents=True)
+            (project / 'nova.json').write_text('{"name":"undo","entry":"main.ts"}')
+            script = '''import {createComputePipeline} from "nova";
+const p=createComputePipeline({file:"probe.slang",entry:"main",name:"probe-undo"});
+if(p.threadGroup[0]!==EXPECTED) throw new Error("stale layout");'''
+            source = project / 'shaders/probe.slang'
+            cache = take / 'rec/shadercache'
+            def run(size, origin):
+                (project / 'main.ts').write_text(script.replace('EXPECTED', str(size)))
+                source.write_text(f'[shader("compute")][numthreads({size},1,1)] void main() {{}}')
+                rc, result, log = run_engine(project, ['headless=1', 'hot=0', 'ctl=0', 'frames=1', 'res=64x64',
+                                                      'engine-cache=0', f'run-dir={take / "rec"}'])
+                self.assertEqual(rc, 0, (result.get('message'), log[-1200:]))
+                self.assertRegex(log, rf'pipeline probe-undo .*\({origin}\)')
+                return recorded_files(take, project)
+            a = run(2, 'compiled')
+            b = run(3, 'compiled')
+            self.assertNotEqual(a, b)
+            self.assertEqual(run(2, 'cache'), a)
+            self.assertEqual(run(3, 'cache'), b)
+            self.assertEqual(len(list(cache.glob('*.previous'))), 1)
+            run(4, 'compiled')
+            self.assertEqual(run(2, 'compiled'), a)  # evicted after B then C
+            self.assertEqual(len(list(cache.glob('*.previous'))), 1)
 
     def test_engine_cache_respects_project_overrides_and_macro_boundaries(self):
         with TemporaryDirectory(prefix='nova-shader-cache-') as directory:

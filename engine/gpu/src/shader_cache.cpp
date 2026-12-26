@@ -2,6 +2,7 @@
 
 #include <process.h>
 
+#include <atomic>
 #include <cstring>
 #include <format>
 #include <fstream>
@@ -94,19 +95,40 @@ std::string ShaderCache::entryName(const std::string& key) const {
     return std::format("{:016x}{:016x}.nsc", a, b);
 }
 
-std::optional<CompiledProgram> ShaderCache::load(const std::string& key, const std::filesystem::path& source) const {
-    std::vector<uint8_t> blob;
-    const std::string name = entryName(key);
-    if (archive_) {
-        auto bytes = archive_->read("shadercache/" + name);
-        if (!bytes) return std::nullopt;
-        blob = std::move(bytes.value());
-    } else {
-        if (dir_.empty()) return std::nullopt;
-        std::ifstream in(dir_ / name, std::ios::binary);
-        if (!in) return std::nullopt;
-        blob.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+namespace {
+
+// Only the active .nsc image can enter a package. Stage both replacements separately,
+// so concurrent readers never observe a half-written image, even during an undo.
+bool publish(const std::filesystem::path& active, const std::vector<uint8_t>& bytes) {
+    static std::atomic<uint64_t> serial{0};
+    auto tmp = active;
+    tmp += std::format(".{}.{}.tmp", _getpid(), serial++);
+    std::ofstream out(tmp, std::ios::binary);
+    if (!out)
+        return false;
+    out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    out.close();
+    std::error_code ec;
+    if (out) {
+        auto saved = tmp, previous = active;
+        saved += ".old";
+        previous += ".previous";
+        // Best effort. A concurrent replacement can lose a cache hit, never bypass validation.
+        if (std::filesystem::copy_file(active, saved, ec)) {
+            std::filesystem::rename(saved, previous, ec);
+            if (ec)
+                std::filesystem::remove(saved, ec);
+        }
+        std::filesystem::rename(tmp, active, ec);
+        if (!ec)
+            return true;
     }
+    std::filesystem::remove(tmp, ec);
+    return false;
+}
+
+std::optional<CompiledProgram> decode(const std::vector<uint8_t>& blob, const std::string& key,
+                                      const std::filesystem::path& source, bool packaged) {
     if (blob.size() < sizeof(kMagic))
         return std::nullopt;
     Reader r{blob.data(), blob.data() + blob.size()};
@@ -131,7 +153,7 @@ std::optional<CompiledProgram> ShaderCache::load(const std::string& key, const s
     program.layoutJson = r.str();
     if (!r.ok || static_cast<size_t>(r.p - blob.data()) != portable)
         return std::nullopt;
-    if (archive_) {
+    if (packaged) {
         if (r.p != r.end)
             return std::nullopt;
         return program;
@@ -155,6 +177,39 @@ std::optional<CompiledProgram> ShaderCache::load(const std::string& key, const s
     if (!r.ok || r.p != r.end)
         return std::nullopt;
     return program;
+}
+
+}  // namespace
+
+std::optional<CompiledProgram> ShaderCache::load(const std::string& key, const std::filesystem::path& source,
+                                                 const std::function<bool(const CompiledProgram&)>& accepts) const {
+    const std::string name = entryName(key);
+    if (archive_) {
+        auto bytes = archive_->read("shadercache/" + name);
+        if (!bytes)
+            return std::nullopt;
+        return decode(bytes.value(), key, source, true);
+    }
+    if (dir_.empty())
+        return std::nullopt;
+    const auto active = dir_ / name;
+    for (const bool previous : {false, true}) {
+        auto file = active;
+        if (previous)
+            file += ".previous";
+        std::ifstream in(file, std::ios::binary);
+        if (!in)
+            continue;
+        const std::vector<uint8_t> blob{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+        in.close();
+        auto program = decode(blob, key, source, false);
+        if (!program || !accepts(*program))
+            continue;
+        // Restore the validated bytes verbatim. Rehashing here could bind a concurrent edit to the old DXIL.
+        if (!previous || publish(active, blob))
+            return program;
+    }
+    return std::nullopt;
 }
 
 void ShaderCache::store(const std::string& key, const CompiledProgram& program,
@@ -189,20 +244,8 @@ void ShaderCache::store(const std::string& key, const CompiledProgram& program,
     }
     std::error_code ec;
     std::filesystem::create_directories(dir_, ec);
-    // Several independent projects may populate the same engine entry concurrently.
-    const auto name = entryName(key);
-    const auto tmp = dir_ / std::format("{}.{}.tmp", name, _getpid());
-    std::ofstream out(tmp, std::ios::binary);
-    if (!out)
-        return;
-    out.write(reinterpret_cast<const char*>(w.bytes.data()), static_cast<std::streamsize>(w.bytes.size()));
-    out.close();
-    if (!out) {
-        std::filesystem::remove(tmp, ec);
-        return;
-    }
-    std::filesystem::rename(tmp, dir_ / name, ec);
-    if (ec) std::filesystem::remove(tmp, ec);
+    if (!ec)
+        publish(dir_ / entryName(key), w.bytes);
 }
 
 void ShaderCache::record(const std::string& line) {
