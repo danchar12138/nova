@@ -30,6 +30,51 @@ struct Params
 };
 ConstantBuffer<Params> p : register(b0);
 
+// Independent emitter integration. Sample the apparent horizontal angle,
+// then the sine of elevation. The product of the two intervals is the
+// solid-angle weight. Choose the axis furthest outside the footprint first
+// so grazing samples concentrate on the visible part of a long rectangle.
+float3 fogReferenceRect(FogParams fp, LightData l, float3 world, float3 V, float g,
+                        RtScene sc, inout Rng rng)
+{
+    float3 delta = l.position - world;
+    float signedH = -dot(delta, l.direction);
+    if (signedH <= 0.0 && (l.flags & 1u) == 0u) return 0.0;
+    float h = abs(signedH);
+    if (h == 0.0 || l.halfWidth <= 0.0 || l.halfHeight <= 0.0) return 0.0;
+    float2 center = float2(dot(delta, l.right), dot(delta, l.up));
+    float2 halfSize = float2(l.halfWidth, l.halfHeight);
+    float2 outside = abs(center) - halfSize;
+    bool swapAxes = outside.y > outside.x;
+    if (swapAxes) { center = center.yx; halfSize = halfSize.yx; }
+    float2 lo = center - halfSize, hi = center + halfSize;
+    float3 d;
+    float weight;
+    if (max(outside.x, outside.y) > max(halfSize.x, halfSize.y) || h > 4.0 * max(halfSize.x, halfSize.y))
+    {
+        // For a small angular footprint use uniform area to avoid loss of
+        // precision in the difference between the angular endpoints.
+        d = delta + l.right * ((nextFloat(rng) * 2.0 - 1.0) * l.halfWidth)
+                  + l.up * ((nextFloat(rng) * 2.0 - 1.0) * l.halfHeight);
+        weight = 4.0 * l.halfWidth * l.halfHeight * h / (dot(d, d) * length(d));
+    }
+    else
+    {
+        float a = atan2(lo.x, h), b = atan2(hi.x, h);
+        float x = clamp(h * tan(lerp(a, b, nextFloat(rng))), lo.x, hi.x);
+        float r2 = h * h + x * x;
+        float s0 = lo.y * rsqrt(r2 + lo.y * lo.y), s1 = hi.y * rsqrt(r2 + hi.y * hi.y);
+        float s = lerp(s0, s1, nextFloat(rng));
+        float y = clamp(s * sqrt(r2 / max(1.0 - s * s, 1e-15)), lo.y, hi.y);
+        d = -signedH * l.direction + l.right * (swapAxes ? y : x) + l.up * (swapAxes ? x : y);
+        weight = (b - a) * (s1 - s0);
+    }
+    float dist = length(d);
+    float3 dir = d / dist;
+    if ((l.flags & 2u) != 0u && dist > 2e-2 && occludedMask(sc, world, dir, dist - 2e-2, 2u, rng)) return 0.0;
+    return l.color * weight * hgPhase(g, dot(dir, V)) * fogIncidentTransmittance(fp, p.volumes, world, dir, dist, false);
+}
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
@@ -105,6 +150,11 @@ void main(uint3 id : SV_DispatchThreadID)
             for (uint li = 0; li < f.lightCount; li++)
             {
                 LightData l = p.lights[li];
+                if (l.type == 3)
+                {
+                    Ls += fogReferenceRect(fp, l, world, V, g, sc, rng);
+                    continue;
+                }
                 float3 toLight;
                 float dist;
                 float3 term = fogLocalLight(fp, p.volumes, l, world, V, g, toLight, dist);
@@ -113,9 +163,7 @@ void main(uint3 id : SV_DispatchThreadID)
                 if (l.type != 2 && (l.flags & 2u) != 0u)
                 {
                     float3 target = l.position;
-                    if (l.type == 3)
-                        target += l.right * ((nextFloat(rng) * 2.0 - 1.0) * l.halfWidth) + l.up * ((nextFloat(rng) * 2.0 - 1.0) * l.halfHeight);
-                    else if (l.radius > 0.0)
+                    if (l.radius > 0.0)
                     {
                         float3 dd = float3(nextFloat(rng), nextFloat(rng), nextFloat(rng)) * 2.0 - 1.0;
                         target += (dot(dd, dd) > 1.0 ? normalize(dd) : dd) * l.radius;

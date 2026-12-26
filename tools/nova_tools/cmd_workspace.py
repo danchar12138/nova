@@ -32,7 +32,7 @@ def tool_files():
             if isinstance(node, ast.ImportFrom) and node.level == 1:
                 pending.update([node.module] if node.module else [a.name for a in node.names])
     return [Path(f'tools/nova_tools/{m}.py') for m in sorted(modules)] + [
-        Path('tools/nova_tools/api_lookup.cjs'), Path('tools/nova_tools/api_index.cjs'), Path('tools/nova_tools/check_project.cjs'), Path('tools/nova_tools/check_render_settings.cjs'), Path('tools/nova.py')]
+        Path('tools/nova_tools/api_lookup.cjs'), Path('tools/nova_tools/api_index.cjs'), Path('tools/nova_tools/api_vectors.cjs'), Path('tools/nova_tools/check_project.cjs'), Path('tools/nova_tools/check_render_settings.cjs'), Path('tools/nova.py')]
 
 
 def runtime_files(config):
@@ -61,7 +61,7 @@ def runtime_files(config):
 
 def sources():
     for name in ("VERSION", "nova.cmd", "types/nova-native.d.ts",
-                 "third_party/components.json", "engine/core/include/nova/core/error_codes.def", *NATIVE_FILES, "lib/tsconfig.base.json",
+                 "third_party/components.json", "third_party/potion/zh-en.nvec", "engine/core/include/nova/core/error_codes.def", *NATIVE_FILES, "lib/tsconfig.base.json",
                  "ENGINE-GUIDE.md", *tool_files()):
         yield REPO / name
     # Ignore untracked local experiments and build caches, even under the public source tree.

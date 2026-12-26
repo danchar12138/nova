@@ -269,6 +269,37 @@ float fogIncidentTransmittance(FogParams fp, StructuredBuffer<float4> volumes, f
     return exp(-tau);
 }
 
+// Radiance integrates over solid angle, not inverse square distance to a point.
+// For a rectangle enclosing the normal projection, split at that projection so
+// all corner terms add, including arbitrarily close to the emitting surface.
+float fogCorner(float x, float y, float h)
+{
+    return atan2(x * y, h * length(float3(x, y, h)));
+}
+
+float fogRectAngle(LightData l, float3 delta)
+{
+    float h = -dot(delta, l.direction);
+    if ((l.flags & 1u) != 0u) h = abs(h);
+    if (h <= 0.0 || l.halfWidth <= 0.0 || l.halfHeight <= 0.0) return 0.0;
+    float2 center = abs(float2(dot(delta, l.right), dot(delta, l.up)));
+    float2 extent = float2(l.halfWidth, l.halfHeight);
+    float2 lo = center - extent, hi = center + extent;
+    if (all(lo <= 0.0))
+        return fogCorner(hi.x, hi.y, h) + fogCorner(-lo.x, hi.y, h)
+             + fogCorner(hi.x, -lo.y, h) + fogCorner(-lo.x, -lo.y, h);
+
+    // Outside: integrate two spherical triangles to avoid subtracting nearly
+    // equal corner angles for distant and grazing lights. Both determinants
+    // equal the area of the rectangle times its perpendicular distance.
+    float3 a = float3(lo, h), b = float3(hi.x, lo.y, h), c = float3(hi, h), d = float3(lo.x, hi.y, h);
+    float A = length(a), B = length(b), C = length(c), D = length(d);
+    float det = 4.0 * extent.x * extent.y * h;
+    float ac = A * C + dot(a, c);
+    return 2.0 * (atan2(det, ac * B + dot(a, b) * C + dot(b, c) * A)
+                + atan2(det, ac * D + dot(a, d) * C + dot(d, c) * A));
+}
+
 /// Light scattered toward the viewer (direction `V`: from the camera to the point) from a local light: color x attenuation x phase x transmittance
 /// toward the light, without its visibility. `toLight` and `dist` describe the way to the light's center.
 float3 fogLocalLight(FogParams fp, StructuredBuffer<float4> volumes, LightData l, float3 world, float3 V, float g, out float3 toLight, out float dist)
@@ -282,7 +313,10 @@ float3 fogLocalLight(FogParams fp, StructuredBuffer<float4> volumes, LightData l
         float dist2 = max(dot(d3, d3), 1e-4);
         dist = length(d3);
         toLight = dist > 0.0 ? d3 / dist : float3(0, 0, 0);
-        atten = fogRangeWindow(dist, l.range) / dist2;
+        // Froxels use the center for phase and extinction. The diagnostic march
+        // samples the direction, attenuation and visibility together instead.
+        if (l.type == 3) atten = fogRectAngle(l, d3);
+        else atten = fogRangeWindow(dist, l.range) / dist2;
         if (l.type == 1)
             atten *= smoothstep(l.spotCosOuter, l.spotCosInner, dot(-toLight, l.direction));
     }

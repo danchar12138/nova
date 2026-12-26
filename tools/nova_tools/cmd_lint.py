@@ -104,8 +104,8 @@ def check_hygiene(root, findings):
                                                        ".ttf", ".otf", ".ico", ".dll", ".exe", ".mp4", ".bmp", ".bin"}:
             continue
         rel = path.relative_to(root).as_posix()
-        if rel.startswith("third_party/vendor/"):
-            continue   # vendored binary archives (zip and .partNNN pieces)
+        if rel.startswith("third_party/vendor/") or rel == "third_party/potion/zh-en.nvec":
+            continue  # pinned binary payloads
         data = path.read_bytes()
         if data.startswith(b"\xef\xbb\xbf"):
             findings.append(("hygiene", f"{rel}: has a UTF-8 BOM"))
@@ -245,6 +245,11 @@ def check_components(root, findings):
         for entry in entries:
             if not any(e["name"] == entry and token in json.dumps(e) for e in manifest):
                 findings.append(("components", f"{name} {pinned} disagrees with downloads.json: {entry}"))
+    from hashlib import sha256
+    model = third / "potion/zh-en.nvec"
+    if not model.is_file() or not any(row.get("file") == "third_party/potion/zh-en.nvec" and
+                                      row["pin"] == sha256(model.read_bytes()).hexdigest() for row in rows):
+        findings.append(("components", "bundled API embedding model missing or differs from its pin"))
     for missing in sorted((BINARY_ROWS.keys() | LICENSE_DIRS.keys()) - seen):
         findings.append(("components", f"missing dependency: {missing}"))
 

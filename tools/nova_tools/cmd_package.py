@@ -178,7 +178,7 @@ def third_party_notice(name):
     components = json.loads((REPO / "third_party" / "components.json").read_text(encoding="utf-8"))
     for row in components:
         component, version, license_name = row["name"], row["version"], row["license"]
-        if component in ("Tracy", "doctest", "esbuild", "Node.js（便携）", "TypeScript", "NVIDIA FLIP", "ShaderMake", "MathLib", "DirectX Shader Compiler", "Slang"):
+        if component in ("minishlab/potion-multilingual-128M", "Tracy", "doctest", "esbuild", "Node.js（便携）", "TypeScript", "NVIDIA FLIP", "ShaderMake", "MathLib", "DirectX Shader Compiler", "Slang"):
             continue  # development tools: not part of a package
         lines += ["=" * 78, f"{component} {version}", f"License: {license_name}", ""]
         directory = LICENSE_DIRS.get(component)

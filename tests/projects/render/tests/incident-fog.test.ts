@@ -1,5 +1,5 @@
 import { Color, DirectionalLight, FogDensityGrid, FogVolume, Mesh, MeshBasicMaterial, PerspectiveCamera, PlaneGeometry,
-    PointLight, Renderer, Scene, SpotLight } from "nova";
+    PointLight, RectAreaLight, Renderer, Scene, SpotLight } from "nova";
 import { writeFile } from "nova/fs";
 import { expect, it } from "nova/test";
 import { linearSceneRgb } from "./linear-scene-rgb";
@@ -80,6 +80,57 @@ it("incident fog > a layer outside the view attenuates incident light only betwe
             if (!rejected || fog.lightSteps !== 16) failures.push(`invalid steps: ${n}`);
         }
         writeFile(".nova/incident137.json", JSON.stringify({ rows, failures }));
+        expect(failures).toEqual([]);
+    } finally { renderer.dispose(); }
+});
+
+it("exact graphics > incident fog > rectangular radiance follows projected area and sidedness", async () => {
+    const renderer = new Renderer({ width: 12, height: 12, present: false, upscaler: "off" });
+    renderer.mode = "raster"; renderer.autoExposure = false; renderer.antialiasing = "none";
+    renderer.gi.enabled = renderer.ao.enabled = renderer.caustics.enabled = false;
+    const scene = new Scene(), camera = new PerspectiveCamera(0.01, 1, 0.001, 100);
+    scene.background = new Color(0); camera.position.z = 1;
+    const back = new Mesh(new PlaneGeometry(4, 4), new MeshBasicMaterial({ color: 0 }));
+    const lamp = new RectAreaLight(0xffffff, 4 * Math.PI);
+    back.position.z = -1; scene.add(back, lamp);
+    const fog = renderer.fog;
+    fog.enabled = true; fog.density = fog.ambientScale = fog.anisotropy = 0;
+    fog.lightExtinction = false; fog.temporalWeight = 1;
+    fog.resolution = [12, 12, 256]; fog.referenceSteps = 512; fog.near = 0.125; fog.far = 2;
+    fog.add(new FogVolume({ size: [2, 2, 1], density: 1, edge: 0 }));
+    // Independent midpoint integration over the emitting surface and the 1 m camera segment.
+    // 4 pi radiance cancels the isotropic phase. Depth t inside the medium gives exp(-t).
+    function integral(x: number, z: number, width: number, height: number) {
+        const n = 64;
+        let sum = 0;
+        for (let k = 0; k < n; k++) {
+            const t = (k + 0.5) / n, h = z - 0.5 + t, weight = Math.exp(-t) * h;
+            for (let i = 0; i < n; i++) {
+                const u = x + width * ((i + 0.5) / n - 0.5);
+                for (let j = 0; j < n; j++) {
+                    const v = height * ((j + 0.5) / n - 0.5), d2 = u * u + v * v + h * h;
+                    sum += weight / (d2 * Math.sqrt(d2));
+                }
+            }
+        }
+        return sum * width * height / n ** 3;
+    }
+    const rows: object[] = [], failures: string[] = [];
+    try {
+        for (const [x, z, width, height] of [[0, 0.62, 3, 2], [0.6, 1, 0.4, 1], [0, 4, 0.2, 0.15]] as const) {
+            const front = integral(x, z, width, height);
+            lamp.position.set(x, 0, z); lamp.width = width; lamp.height = height;
+            for (const reference of [false, true]) for (const face of ["front", "back", "both"]) {
+                lamp.rotation.y = face === "front" ? 0 : Math.PI; lamp.twoSided = face === "both";
+                fog.reference = reference;
+                renderer.render(scene, camera);
+                const image = await linearSceneRgb(renderer), mean = image.reduce((a, b) => a + b, 0) / image.length;
+                const expected = face === "back" ? 0 : front;
+                rows.push({ x, z, width, height, reference, face, expected, mean });
+                if (Math.abs(mean - expected) > Math.max(0.00001, expected * 0.035)) failures.push(`${z}:${reference}:${face}`);
+            }
+        }
+        writeFile(".nova/incident-rect.json", JSON.stringify({ rows, failures }));
         expect(failures).toEqual([]);
     } finally { renderer.dispose(); }
 });

@@ -803,7 +803,7 @@ export class EditableMesh {
         return this.raise(id, width, 0);
     }
 
-    /** Add a raised chamfer, inset by width and advanced by height (both positive metres).
+    /** Add a raised chamfer (凸起倒角), inset by width and advanced by height (both positive metres).
      * Returns the sloping face IDs. Requires clearance for the full straight sweep,
      * and does not trim the original adjacent walls. */
     bevelFace(id: number, width: number, height: number): number[] {

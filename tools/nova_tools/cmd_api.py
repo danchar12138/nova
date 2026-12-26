@@ -113,7 +113,7 @@ def typescript_lookup(query, **options):
     return json.loads(result.stdout)
 
 
-MODES = {'batch': f'Resolve up to {BATCH_LIMIT} symbols in one compiler pass.', 'search': 'Match words across public declarations, commands and project settings.'}
+MODES = {'batch': f'Resolve up to {BATCH_LIMIT} symbols in one compiler pass.', 'search': 'Search public declarations, commands and settings. Local semantic.suggestions are approximate. NOVA_API_MODEL accepts a replacement NVEC1Q8 file or off.'}
 
 
 def command_parser(mode=''):
@@ -170,6 +170,8 @@ def main(args):
             result.update(usage=USAGE, tools='nova --help --json', runtime='nova ctl list',
                           example='nova api --module scene', guide='ENGINE-GUIDE.md',
                           expand='nova api --module NAME | --members SYMBOL | SYMBOL | search WORDS | batch SYMBOL ...')
+        if result.get('total') == 0 and result.get('semantic', {}).get('suggestions'):
+            result['status'] = 'suggestions'
         status = result.pop('status', 'no-match' if result.get('total') == 0 else 'partial' if result.get('partial') else 'ok')
         return summary('api', status, 0, **result)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:

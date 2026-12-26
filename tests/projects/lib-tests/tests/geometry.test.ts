@@ -4,6 +4,21 @@ import { describe, expect, it } from "nova/test";
 
 const near = (a: number, b: number, eps = 1e-5) => expect(Math.abs(a - b)).toBeLessThan(eps);
 
+it("Object3D.add rejects cyclic batches without detaching earlier arguments", () => {
+    const root = new Object3D(), mid = new Object3D(), leaf = new Object3D(), other = new Object3D();
+    root.add(mid, other); mid.add(leaf);
+    for (const illegal of [root, mid, leaf]) {
+        let rejected = false;
+        try { leaf.add(other, illegal); } catch { rejected = true; }
+        expect(rejected).toBe(true);
+        expect(root.parent).toBe(null); expect(other.parent === root).toBe(true);
+        expect(mid.parent === root && leaf.parent === mid).toBe(true);
+        expect(leaf.children.length).toBe(0); expect(root.children.length).toBe(2);
+    }
+    leaf.add(other);
+    expect(other.parent === leaf).toBe(true);
+});
+
 describe("BufferGeometry transforms", () => {
     it("rotateX lays a plane flat (positions and normals together); rotateY and rotateZ follow the right hand rule", () => {
         const g = new PlaneGeometry(2, 2);   // faces +z

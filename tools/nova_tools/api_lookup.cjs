@@ -171,6 +171,38 @@ function partialHits(q, pool) {
     // Suppress a lone substring if the same word has stronger evidence. Keep competing multi-term routes.
     return candidates.filter(({matched, weak}) => !weak || !supported.has(matched[0]));
 }
+// Keep vector suggestions separate from literal evidence. A similarity score
+// cannot establish that an API exists, satisfies a constraint or was executed.
+let vectors;
+function semantic(text, scored, base, limit) {
+    try {
+        if (!vectors) vectors = require('./api_vectors.cjs').create(rootPath,
+            [...rows.filter(r => r.module !== 'nova-native'), ...(input.discovery || [])]);
+        const {nearest, ...info} = vectors;
+        base.semantic = info;
+        if (!nearest) return;
+        const ranked = nearest(text);
+        if (text.length > 1024) info.truncated = true;
+        const matches = new Map(scored.map(m => [m.row, m]));
+        info.suggestions = [];
+        for (const {row, score} of ranked) {
+            const match = matches.get(row);
+            if (match) {
+                match.similarity = Number(score.toFixed(3));
+                continue;
+            }
+            // Weak associations stay out of the output. Limit alternatives
+            // to a small neighborhood of the strongest candidate.
+            if (score < Math.max(0.45, ranked[0].score - 0.1) || info.suggestions.length >= Math.min(3, limit)) continue;
+            if (scored.length && !base.partial && !/\s/.test(text)) continue;
+            info.suggestions.push({name:row.name, similarity:Number(score.toFixed(3)),
+                lookup_args:row.lookup_args || ['api', row.name], source:row.source, line:row.line,
+                summary:(row.doc || row.summary || '').split(/\r?\n|(?<=[.!?])\s/)[0].slice(0, 150)});
+        }
+    } catch (error) {
+        base.semantic = {status:'unavailable', reason:error.message.slice(0, 220)};
+    }
+}
 function query(text) {
     const raw = text.trim();
     if (!input.module && !input.members && (raw === renderPath || raw.startsWith(renderPath + "."))) {
@@ -230,10 +262,11 @@ function query(text) {
         scored.push(...partialHits(q, pool));
         if (scored.length) base.partial = true;
     }
-    scored.sort((a,b) => b.score - a.score || a.row.name.localeCompare(b.row.name));
     const offset = input.offset ?? 0, limit = input.limit ?? 20;
-    matches = scored.slice(offset, offset + limit).map(({row,matched}) => row.lookup_args ? {...row,matched} : ({
-        matched,
+    if (search && tokens.length && !input.module && !input.members) semantic(phrase, scored, base, limit);
+    scored.sort((a,b) => b.score - a.score || (b.similarity || 0) - (a.similarity || 0) || a.row.name.localeCompare(b.row.name));
+    matches = scored.slice(offset, offset + limit).map(({row,matched,similarity}) => row.lookup_args ? {...row,matched,similarity} : ({
+        matched, similarity,
         lookup_args: ["api", row.name], name: row.name, kind: row.kind, module: row.module, source: row.source, line: row.line,
         signature: row.signature.length > 400 ? row.signature.slice(0,397) + "..." : row.signature,
         signature_truncated: row.signature.length > 400,
@@ -244,7 +277,7 @@ function query(text) {
     if (next_offset !== null) next.page = ["api", ...(input.module ? ["--module", input.module] : []),
         ...(input.members ? ["--members", input.members] : []), ...(raw ? raw.split(/\s+/) : []),
         "--offset", String(next_offset), "--limit", String(limit)];
-    if (!matches.length) {
+    if (!matches.length && !base.semantic?.suggestions?.length) {
         base.modules = Object.keys(catalog().modules);
     }
     return {...base, mode:input.members ? "members" : "search", total:scored.length, offset, limit, tokens, matches, next_offset, next};

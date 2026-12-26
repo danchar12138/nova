@@ -1110,7 +1110,7 @@ export function nativePass(name: string, textures: Array<GpuTexture | null>, val
  * written directly into caller-allocated storage (including script ArrayBuffers). Both accumulate over device lifetime.
  * Counts can lag dispose() by several frames. For process memory in MB see {@link videoMemory}.
  * `gpu.timing.allocate` returns `{ id: string }`, an opaque dimensionless identity unique for this process, including hot reloads.
- * `gpu.timing` returns `frame`, `gpuMs` and the name-aggregated `resolveMs`, in milliseconds. Unavailable durations are -1.
+ * `gpu.timing` (逐帧耗时、排查卡顿) returns `frame`, `gpuMs` and the name-aggregated `resolveMs`, in milliseconds. Unavailable durations are -1.
  * Use `ctl graph.get` for per-graph attribution and marker invocation counts.
  * @example
  * const timing = nativeService("gpu.timing", {});

@@ -19,6 +19,73 @@ class ApiLookupTests(unittest.TestCase):
         self.assertTrue(result["matches"], query)
         return result["matches"]
 
+    def test_offline_semantics_are_traceable_and_separate_from_literal_matches(self):
+        with patch.dict(os.environ, NOVA_API_MODEL=''):
+            rows = lookup(['search ' + term for term in ('sea waves', '天空', '降低音量', '体积雾', '倒角', '光追反射', '何以解忧')])['results']
+        for result, expected in zip(rows, ('Ocean.', 'Atmosphere.', 'AudioSource.volume')):
+            self.assertEqual(result['matches'], [])
+            info = result['semantic']
+            self.assertEqual(info['status'], 'ready')
+            match = next(r for r in info['suggestions'] if r['name'].startswith(expected))
+            self.assertGreater(match['similarity'], 0)
+            self.assertIn(match['source'], [row['source'] for row in self.exact(match['name'])])
+        for result, name in zip(rows[3:], ('Renderer.fog', 'EditableMesh.bevelFace', 'Renderer.rayTracedReflections')):
+            self.assertIn(name, [row['name'] for row in result['matches'][:3]])
+        self.assertEqual(rows[-1]['semantic']['suggestions'], [])
+        self.assertNotIn('semantic', lookup('Renderer.fog'))
+
+    def test_bilingual_retrieval_ablation_on_fixed_questions(self):
+        # First five visible candidates, literal hits first. This measures discovery
+        # only, not successful use or the separate unseen-task acceptance target.
+        questions = {
+            '湖面起伏': 'Ocean', '降低音量': 'AudioSource.volume|AudioSystem.volume',
+            '天空': 'Atmosphere|Sky', '让声音有回声': 'Reverb|reverb|delay', '聚光灯': 'SpotLight',
+            '刚体': 'RigidBody', '环境光': 'AmbientLight', '骨头动画': 'Animat', '粒子效果': 'Particle',
+            '让画面产生景深效果': 'DepthOfField', '相机透视投影': 'PerspectiveCamera', '导航网格': 'NavMesh',
+            'sea waves': 'Ocean', 'background music loudness': 'AudioSystem.volume|AudioSource.volume',
+            'skeletal motion': 'Animat|Skeleton', 'mesh chamfer': 'bevelFace', 'audio reverberation': 'reverb|Reverb',
+            'focus blur': 'DepthOfField', 'perspective projection camera': 'PerspectiveCamera',
+            'spot lamp': 'SpotLight', 'volumetric fog 雾': 'VolumetricFog|Renderer.fog', 'mesh 倒角': 'bevelFace',
+            '录制 audio': 'record', 'ray traced 反射': 'rayTracedReflections|rtReflections',
+        }
+        unrelated = ['螺丝拧入木头的阻力曲线', 'what is for dinner', '何以解忧', '顶层谜题', 'xxyzzqq']
+        def measure(model):
+            with patch.dict(os.environ, NOVA_API_MODEL=model):
+                results = lookup(['search ' + q for q in [*questions, *unrelated]])['results']
+            hits = set()
+            for result, question in zip(results, [*questions, *unrelated]):
+                alternatives = result['semantic'].get('suggestions', [])
+                candidates = (result['matches'] + alternatives)[:5]
+                if question in unrelated:
+                    self.assertEqual(candidates, [], question)
+                elif any(key in row['name'] for key in questions[question].split('|') for row in candidates):
+                    hits.add(question)
+            return hits
+        literal, hybrid = measure('off'), measure('')
+        self.assertGreaterEqual(len(hybrid), 17, sorted(questions.keys() - hybrid))
+        self.assertTrue(literal <= hybrid, sorted(literal - hybrid))
+
+    def test_vector_override_disable_and_corruption_preserve_symbol_lookup(self):
+        import struct
+        with tempfile.TemporaryDirectory() as directory:
+            model = Path(directory) / 'small.nvec'
+            # A different dimension and vocabulary, then a changed file at the same path.
+            with patch.dict(os.environ, NOVA_API_MODEL=str(model)):
+                for width in (4, 8):
+                    model.write_bytes(b'NVEC1Q8\0' + struct.pack('<II', 1, width) + bytes([1]) * width +
+                                      struct.pack('<ff', 1., -1.) + '▁ocean'.encode())
+                    result = lookup('search ocean')
+                    self.assertEqual(result['semantic']['dim'], width)
+                    self.assertTrue(result['matches'])
+                model.write_bytes(b'broken')
+                result = lookup('search ocean')
+                self.assertEqual(result['semantic']['status'], 'unavailable')
+                self.assertTrue(result['matches'])
+        with patch.dict(os.environ, NOVA_API_MODEL='off'):
+            result = lookup('search ocean')
+            self.assertEqual(result['semantic']['status'], 'disabled')
+            self.assertTrue(result['matches'])
+
     def test_method_lookup_returns_signature_javadoc_and_source(self):
         match, = self.exact("Physics.addCharacter")
         self.assertIn("addCharacter(options?:", match["signature"])

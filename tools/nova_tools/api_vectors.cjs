@@ -1,0 +1,116 @@
+// Offline embeddings for discovery. No model code or network requests. NVEC1Q8
+// contains little-endian dimensions, signed rows, per-row scales, Unigram
+// log scores and newline-separated UTF-8 vocabulary. See tools/pack_vectors.py.
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const digest = data => crypto.createHash('sha256').update(data).digest('hex');
+
+function encoder(bytes) {
+    if (bytes.toString('ascii', 0, 8) !== 'NVEC1Q8\0') throw Error('expected NVEC1Q8');
+    const count = bytes.readUInt32LE(8), dim = bytes.readUInt32LE(12);
+    const offset = 16 + count * dim;
+    if (!dim || dim > 4096 || dim % 4 || !count || offset + 8 * count >= bytes.length) throw Error('invalid embedding dimensions');
+    const weights = new Int8Array(bytes.buffer, bytes.byteOffset + 16, count * dim);
+    const scales = new Float32Array(bytes.buffer, bytes.byteOffset + offset, count);
+    const scores = new Float32Array(bytes.buffer, bytes.byteOffset + offset + 4 * count, count);
+    const vocab = bytes.toString('utf8', offset + 8 * count).split('\n');
+    if (vocab.length !== count || !scales.every(Number.isFinite) || !scores.every(Number.isFinite)) throw Error('invalid embedding table');
+    const ids = new Map(), lengths = new Map(), words = new Map();
+    vocab.forEach((token, id) => {
+        if (!token || token.length > 256 || ids.has(token)) throw Error('invalid token');
+        ids.set(token, id);
+        lengths.set(token[0], Math.max(lengths.get(token[0]) || 0, token.length));
+    });
+    // Highest-probability Unigram segmentation. Unknown characters carry no vector.
+    function word(text) {
+        if (words.has(text)) return words.get(text);
+        const best = new Float64Array(text.length + 1).fill(-Infinity), back = [], tokens = [];
+        best[0] = 0;
+        for (let i = 0; i < text.length; i++) {
+            const end = Math.min(text.length, i + (lengths.get(text[i]) || 1));
+            for (let j = i + 1; j <= end; j++) {
+                const id = ids.get(text.slice(i, j));
+                if (id === undefined && j > i + 1) continue;
+                const score = best[i] + (id === undefined ? -100 : scores[id]);
+                if (score > best[j]) { best[j] = score; back[j] = i; tokens[j] = id; }
+            }
+        }
+        const vector = new Float32Array(dim);
+        for (let j = text.length; j; j = back[j]) {
+            const id = tokens[j];
+            if (id === undefined) continue;
+            for (let k = 0; k < dim; k++) vector[k] += scales[id] * weights[id * dim + k];
+        }
+        words.set(text, vector);
+        return vector;
+    }
+    function encode(text) {
+        const vector = new Float32Array(dim);
+        const normalized = text.normalize('NFKC').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase();
+        for (const part of normalized.match(/[a-z0-9]+|\p{Script=Han}+/gu) || []) {
+            const v = word('▁' + part);
+            for (let k = 0; k < dim; k++) vector[k] += v[k];
+        }
+        let norm = 0;
+        for (const x of vector) norm += x * x;
+        const length = Math.sqrt(norm);
+        if (length) for (let i = 0; i < dim; i++) vector[i] /= length;
+        return vector;
+    }
+    return {dim, encode};
+}
+
+// Cache derived vectors only. The content fingerprint also invalidates
+// replacements at the same file path and edits to the scoring input.
+function matrix(file, key, texts, model) {
+    const bytes = model.dim * texts.length * 4;
+    try {
+        const saved = fs.readFileSync(file), payload = saved.subarray(128);
+        if (payload.length === bytes && saved.toString('ascii', 0, 64) === key &&
+            saved.toString('ascii', 64, 128) === digest(payload))
+            return new Float32Array(saved.buffer, saved.byteOffset + 128, bytes / 4);
+    } catch {} // missing cache
+    const data = new Float32Array(bytes / 4);
+    texts.forEach((text, i) => data.set(model.encode(text), i * model.dim));
+    const payload = Buffer.from(data.buffer), tmp = file + '.' + process.pid + '.tmp';
+    try {
+        fs.mkdirSync(path.dirname(file), {recursive:true});
+        fs.writeFileSync(tmp, Buffer.concat([Buffer.from(key + digest(payload)), payload]));
+        fs.renameSync(tmp, file);
+    } catch {} // read-only workspace or concurrent rebuild
+    finally { try { fs.unlinkSync(tmp); } catch {} }
+    return data;
+}
+
+function create(root, rows, override = process.env.NOVA_API_MODEL) {
+    if (override === 'off') return {status:'disabled'};
+    const component = JSON.parse(fs.readFileSync(path.join(root, 'third_party/components.json'), 'utf8'))
+        .find(row => row.file === 'third_party/potion/zh-en.nvec');
+    const file = override || path.join(root, component.file);
+    const bytes = fs.readFileSync(file), pin = digest(bytes);
+    if (!override && pin !== component.pin) throw Error('model checksum mismatch');
+    const model = encoder(bytes), dim = model.dim;
+    const entries = [], texts = [], unique = new Set();
+    for (const row of rows) {
+        const summary = (row.doc || row.summary || '').split(/\r?\n|(?<=[.!?])\s/)[0].slice(0, 180);
+        const key = `${row.source}:${row.line}:${row.name.split('.').at(-1)}`;
+        if (unique.has(key) || row.name.endsWith('.constructor')) continue;
+        unique.add(key);
+        entries.push(row);
+        texts.push(row.name + ' ' + summary);
+    }
+    const key = digest(JSON.stringify([digest(fs.readFileSync(__filename)), pin, texts]));
+    const data = matrix(path.join(root, 'build/cache/api.vectors'), key, texts, model);
+    function nearest(text) {
+        const q = model.encode(text.slice(0, 1024)), ranked = [];
+        for (let i = 0; i < entries.length; i++) {
+            let sim = 0;
+            for (let k = 0; k < dim; k++) sim += q[k] * data[i * dim + k];
+            if (sim > 0) ranked.push({row:entries[i], score:sim});
+        }
+        return ranked.sort((a,b) => b.score - a.score);
+    }
+    return {status:'ready', model:override ? path.basename(file) : component.name, pin, dim, nearest};
+}
+module.exports = {create};

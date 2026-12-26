@@ -471,7 +471,7 @@ export class Renderer {
     private fogSunRt = false;
     private localShadowCasters = false;
     /**
-     * Ray traced specular reflections of the opaque surfaces rougher than 0.65 are left to the environment; smoother ones trace one ray per
+     * Ray traced specular reflections (光追反射) of the opaque surfaces rougher than 0.65 are left to the environment; smoother ones trace one ray per
      * pixel (DXR 1.1 inline ray queries) and reflect the scene, the probes' light and the sky. Falls back to the environment map without ray
      * tracing hardware. Replaces screen space reflections for the opaque pass.
      */
@@ -2714,7 +2714,7 @@ export class Renderer {
         value?.attach(this.effects, "fog");
     }
 
-    /** Volumetric fog and light shafts (off until `renderer.fog.enabled = true`); runs in `effects` after the aerial perspective. */
+    /** Volumetric fog and light shafts (体积雾, off until `renderer.fog.enabled = true`); runs in `effects` after the aerial perspective. */
     get fog(): VolumetricFog {
         if (!this.fogState) {
             this.fogState = this.effects.add(new VolumetricFog());

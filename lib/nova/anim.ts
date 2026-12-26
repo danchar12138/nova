@@ -285,7 +285,7 @@ export class Animator {
         return this;
     }
 
-    /** Adds, updates or (with null) removes a two-bone IK constraint applied after the clips. */
+    /** Adds, updates or (with null) removes a two-bone IK constraint (双骨骼逆向运动学、手脚贴地) applied after the clips. */
     setIk(name: string, ik: IkOptions | null): this {
         if (ik) this.ik.set(name, ik); else this.ik.delete(name);
         return this;
@@ -300,7 +300,7 @@ export class Animator {
 
     private readonly markers = new Set<{ clip: AnimationClip; time: number; notify: (crossings: number) => void }>();
 
-    /** Register a clip marker at (0, duration] seconds. Active target layers notify after posing, once per update
+    /** Register a clip marker (动画事件、脚步同步) at (0, duration] seconds. Active target layers notify after posing, once per update
      * with signed crossing count (negative for reverse playback). Returns an unsubscribe function.
      * @example const stop = animator.onMarker("lift", 0.25, count => console.log(count));
      */

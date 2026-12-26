@@ -413,7 +413,7 @@ export class Physics {
         return this.toHit(native.physicsRaycast(origin, direction, maxDistance, options.layerMask ?? 0xffff, options.ignore?.id ?? 0));
     }
 
-    /** Closest hit of a sphere swept along `direction` (use it for cameras and thick rays). */
+    /** Closest hit of a sphere swept along `direction` (use it for cameras and thick rays, 镜头避障、墙体遮挡检测). */
     sweepSphere(origin: Vec3, direction: Vec3, maxDistance: number, radius: number, options: { layerMask?: number; ignore?: RigidBody } = {}): Hit | null {
         return this.toHit(native.physicsSweepSphere(origin, direction, maxDistance, radius, options.layerMask ?? 0xffff, options.ignore?.id ?? 0));
     }

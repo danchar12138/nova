@@ -59,9 +59,12 @@ export class Object3D {
         this.quaternion._onChange = sync(() => this.rotation.setFromQuaternion(this.quaternion));
     }
 
+    /** Reparent objects. Validate the entire batch before detaching any existing child. */
     add(...objects: Object3D[]): this {
+        for (let parent: Object3D | null = this; parent; parent = parent.parent) {
+            if (objects.includes(parent)) throw new Error("Object3D.add: cannot add self or an ancestor");
+        }
         for (const object of objects) {
-            if (object === this) throw new Error("Object3D.add: an object cannot be added to itself");
             object.removeFromParent();
             object.parent = this;
             object.matrixWorldNeedsUpdate = true;

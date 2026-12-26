@@ -215,5 +215,17 @@
     "license": "MIT",
     "pin": "git 子模块 `third_party/manifold`",
     "source": "稳健封闭三角网格布尔运算（`engine/script`）"
+  },
+  {
+    "name": "minishlab/potion-multilingual-128M",
+    "version": "73908c3438cf03b6a01bcb9611d62b23d0726f08",
+    "license": "MIT",
+    "pin": "c7a6f8c9109e8fca13654d2db4096bdb1f648105c397ccaa0e9f11fbe8fb9196",
+    "source": "https://huggingface.co/minishlab/potion-multilingual-128M",
+    "file": "third_party/potion/zh-en.nvec",
+    "inputs": {
+      "model.safetensors": "14b5eb39cb4ce5666da8ad1f3dc6be4346e9b2d601c073302fa0a31bf7943397",
+      "tokenizer.json": "19f1909063da3cfe3bd83a782381f040dccea475f4816de11116444a73e1b6a1"
+    }
   }
 ]

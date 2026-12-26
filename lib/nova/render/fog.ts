@@ -123,7 +123,8 @@ export interface FogInputs {
 }
 
 /**
- * Volumetric fog and light shafts. Disabled until `enabled = true`. Units: densities are extinction per meter, distances are meters, light is
+ * Volumetric fog and light shafts (体积雾、光柱). Rectangle lights integrate solid angle with phase and extinction toward the center.
+ * The reference march samples phase, extinction and shadowing toward the same point on the emitter. Disabled until `enabled = true`. Units: densities are extinction per meter, distances are meters, light is
  * in scene units (the sun's illuminance, radiance before exposure).
  *
  * @example

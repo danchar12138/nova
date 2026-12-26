@@ -40,7 +40,7 @@ export interface SoundPlayOptions {
     minDistance?: number;
     /** Silent beyond this distance (default 50 m). */
     maxDistance?: number;
-    /** 1 = inverse distance (default); larger values fade faster. */
+    /** Distance attenuation (空间距离衰减). 1 = inverse distance (default); larger values fade faster. */
     rolloff?: number;
     /** Name used in logs. */
     name?: string;
