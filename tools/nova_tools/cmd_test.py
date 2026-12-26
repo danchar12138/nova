@@ -229,11 +229,6 @@ def main(args):
     if LOCAL_TOOLS and not opts["project"]:
         return summary("test", "usage-error", EXIT_USAGE, message="select the project to test")
     config = opts["config"]
-    if not opts["project"] and not opts["golden"] and config == "shipping":
-        from .cmd_build import build
-        code, details = build(config, "all")
-        if code or details["warnings"]:
-            return summary("test", "build-error", code or EXIT_FAILED, build=details)
     if not exe_path(REPO, config).exists():
         log(f"{exe_path(REPO, config)} does not exist; build it first: nova build --config {config}")
         return summary("test", "not-built", EXIT_ENV, config=config)

@@ -21,26 +21,20 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual({p.name for p in project.iterdir()}, {"nova.json", "tsconfig.json", "src", "ENGINE-GUIDE.md"})
             self.assertEqual((project / "ENGINE-GUIDE.md").read_text(encoding="utf-8"), "canonical guide")
 
-    def test_committed_snapshot_excludes_index_worktree_and_untracked_files(self):
+    def test_snapshot_without_git_verifies_bytes_and_never_copies_extras(self):
+        from .release import copy_snapshot, document, _digest, file_digest
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / 'clean'
-            root.mkdir()
-            git = cmd_workspace.git
-            git(root,'init','-q')
-            file = root / 'part.ts'
-            file.write_text('committed')
-            git(root,'add','part.ts')
-            git(root,'-c','user.name=probe','-c','user.email=test@example.invalid','-c','commit.gpgsign=false','commit','-qm','test')
-            head = git(root,'rev-parse','HEAD')
-            file.write_text('staged')
-            git(root,'add','part.ts')
-            file.write_text('working')
-            (root / 'untracked.ts').touch()
-            out = Path(tmp) / '中文 path'
-            cmd_workspace.export(root, head, out)
-            self.assertEqual([p.name for p in out.iterdir()], ['part.ts'])
-            self.assertEqual((out / 'part.ts').read_text(), 'committed')
-            self.assertEqual(file.read_text(), 'working')
+            root = Path(tmp).resolve()
+            (root / 'VERSION').write_bytes(b'1.2.3')
+            (root / 'scratch').touch()
+            data = dict(schema=1, version='1.2.3', platform='Windows-x64', files={'VERSION':file_digest(root / 'VERSION')})
+            data['snapshot'] = _digest(data)
+            (root / 'SDK.json').write_bytes(document(data))
+            copy_snapshot(root, root / 'out')
+            self.assertFalse((root / 'out/scratch').exists())
+            (root / 'VERSION').write_bytes(b'1.2.3\n')
+            with self.assertRaisesRegex(ValueError, 'mismatch'):
+                copy_snapshot(root, root / 'next')
 
     def test_preserve_requirements_and_rollback_publish_on_error(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -114,7 +108,7 @@ class WorkspaceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             for name in ('runtime/third_party/jolt/Build/中文 file.cpp', 'runtime/build/dev/bin/nova.exe',
-                         'runtime/third_party/nrd/a', 'runtime/third_party/_downloads/x', 'project/main.ts'):
+                         'runtime/third_party/nrd/a', 'runtime/third_party/_downloads/x', 'runtime/base/dev/bin/nova.exe', 'runtime/third_party/vendor/sdk.zip', 'project/main.ts'):
                 file = root / name
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_bytes(b'text\r\n' if name.endswith('.cpp') else b'raw\0bytes\r\n')
@@ -127,43 +121,22 @@ class WorkspaceTests(unittest.TestCase):
             self.assertFalse((root/'.git/objects/info/alternates').exists())
             self.assertIn('i/crlf', cmd_workspace.git(root,'ls-files','--eol','*.cpp'))
 
-    def test_export_does_not_inherit_engine_text_filters(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp).resolve()
-            git = cmd_workspace.git
-            git(root,'init','-q')
-            (root/'.gitattributes').write_bytes(b'* text=auto eol=lf\n')
-            (root/'third_party').mkdir()
-            (root/'.gitignore').write_bytes(b'/third_party/nrd/\n/build/\n')
-            (root/'third_party/bootstrap.json').write_bytes(
-                b'{"sources":{"pins":{"nrd":"id"}},"msvc":{"sha256":"a"},"clang":{"sha256":"b"},"python":{"sha256":"c"}}\n')
-            git(root,'add','.')
-            git(root,'-c','user.name=probe','-c','user.email=test@example.invalid','-c','commit.gpgsign=false','commit','-qm','snapshot')
-            dest = root / 'export'
-            with patch.object(cmd_workspace, 'restore'), patch.object(cmd_workspace, 'verified_parts') as verify:
-                cmd_workspace.export_source(root, 'HEAD', dest)
-            self.assertEqual(verify.call_count, 3)
-            self.assertEqual((dest/'.gitignore').read_bytes(), b'/build/\n')
-            self.assertFalse((dest/'.gitattributes').exists())
-            self.assertTrue((dest/'third_party/bootstrap.json').exists())
-
-    def test_migration_preserves_source_edits_and_rejects_two_sided_changes(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp).resolve()
-            old, new = root/'old', root/'new'
-            for directory in (old, new):
-                (directory/'runtime/lib').mkdir(parents=True)
-                (directory/'project').mkdir()
-            author = old/'runtime/lib/x.ts'
-            author.write_bytes(b'author')
-            (old/'project/scene.txt').write_bytes(b'work')
-            dest = new/'runtime/lib/x.ts'
-            with patch.object(cmd_workspace, 'git', return_value=''):
-                self.assertEqual(cmd_workspace.port(old,'HEAD',new)['runtime_edits'],['lib/x.ts'])
-                self.assertEqual(dest.read_bytes(),b'author')
-                self.assertEqual((new/'project/scene.txt').read_bytes(),b'work')
-                dest.write_bytes(b'engine')
-                with self.assertRaisesRegex(ValueError,'lib/x.ts'):
-                    cmd_workspace.port(old,'HEAD',new)
-                self.assertEqual(author.read_bytes(), b'author')
-                self.assertEqual(dest.read_bytes(), b'engine')
+    def test_migration_preserves_third_party_edits_and_deletions_and_reports_conflicts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old, new = (Path(tmp).resolve() / n for n in ('old', 'new'))
+            for path in (old, new):
+                (path / 'runtime/third_party/x').mkdir(parents=True)
+                (path / 'runtime/third_party/x/a.c').write_bytes(b'base')
+                (path / 'runtime/other').touch()
+            base = cmd_workspace.baseline(old)
+            src = old / 'runtime/third_party/x/a.c'
+            src.write_bytes(b'author')
+            (old / 'runtime/other').unlink()
+            self.assertEqual(cmd_workspace.port(old,base,new)['conflicts'], [])
+            self.assertFalse((new / 'runtime/other').exists())
+            dest = new / 'runtime/third_party/x/a.c'
+            self.assertEqual(dest.read_bytes(), b'author')
+            dest.write_bytes(b'engine')
+            self.assertEqual(cmd_workspace.port(old,base,new)['conflicts'], ['runtime/third_party/x/a.c'])
+            self.assertEqual(src.read_bytes(), b'author')
+            self.assertEqual(dest.read_bytes(), b'engine')

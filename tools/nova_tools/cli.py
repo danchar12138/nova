@@ -66,10 +66,8 @@ def build_parser():
         return sub.add_parser(name, help=help, description=help, allow_abbrev=False, **options)
 
     if not LOCAL_TOOLS:
-        p = register("fetch", help="restore offline archives including Git (third_party/_downloads/git/cmd/git.exe), MSVC x64 and Windows SDK")
-        mode = p.add_mutually_exclusive_group()
-        mode.add_argument('--seal', action='store_true', help='pin both clean, verified Dev and Shipping builds as one offline input')
-        mode.add_argument("--vendor", action="store_true", help="write third_party/vendor/*.zip from third_party/_downloads (maintainers)")
+        p = register("fetch", help="verify and install local SDK and NativeTools inputs offline")
+        p.add_argument('--sdk', action='store_true', help='package a clean checkout and verified builds as private SDK and NativeTools attachments')
 
         p = register("lint", help="engineering contracts, incremental clang-format and clang-tidy")
         p.add_argument("--fix", action="store_true", help="apply formatting to changed C++ lines")

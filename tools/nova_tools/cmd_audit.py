@@ -3,7 +3,7 @@
 Every file of a package (the folder `nova package` made) is assigned to a class:
   built      compiled from this repository's source (engine/);
   prebuilt   open source upstream, shipped as a prebuilt binary whose version and hash are pinned (third_party/downloads.json); the upstream source is public
-             and the binary archive itself is kept in the repository ;
+             and the binary archive is supplied in the SDK.
   closed     closed source: only pinned redistributables (DLSS models, platform layer: D3D12 Agility SDK, DirectStorage, VC runtime);
   data       the game's own data (data/game.pak) and the license notice.
 A file that fits no class fails the audit. The report is Markdown (build/audit.md by default); the last stdout line is the JSON summary.
@@ -11,11 +11,11 @@ A file that fits no class fails the audit. The report is Markdown (build/audit.m
 import fnmatch
 import json
 import re
-import zipfile
+import os
+import stat
 from pathlib import Path
 
 from .common import EXIT_ERROR, EXIT_USAGE, REPO, log, summary
-from .project_inputs import file_digest
 
 # (glob on the file name, class, component, license/basis). First match wins.
 RULES = [
@@ -49,12 +49,12 @@ def classify(rel):
 
 def source_components():
     from .cmd_package import LICENSE_DIRS
-    # The archive also contains development dependencies omitted from game notices.
+    # The source tree also contains development dependencies omitted from game notices.
     return {**LICENSE_DIRS, "Tracy": "tracy", "doctest": "doctest", "MathLib": "mathlib", "ShaderMake": "shadermake"}
 
 
 def source_inventory(third, sources):
-    """Count locked inputs without depending on editable expansions or a Git checkout."""
+    """Check editable source directories without requiring Git."""
     names = set(source_components().values())
     for key in ("pins", "roots", "urls"):
         table = sources.get(key) if isinstance(sources, dict) else None
@@ -71,30 +71,21 @@ def source_inventory(third, sources):
                 or len(set(roots[name])) != len(roots[name])):
             raise ValueError(f"bootstrap.json sources.roots.{name}: expected unique directory names")
 
-    path = third / "vendor/sources.zip"
-    if (not path.is_file() or path.resolve() != path.absolute() or path.stat().st_size != sources.get("bytes")
-            or file_digest(path) != sources.get("sha256")):
-        raise ValueError("third_party/vendor/sources.zip: missing or differs from pinned offline input")
-    counts = dict.fromkeys(names, 0)
-    directories = {name: set() for name in names}
-    seen = set()
-    with zipfile.ZipFile(path) as archive:
-        for item in archive.infolist():
-            member = item.filename.removesuffix("/")
-            parts = member.split("/")
-            name = parts[0]
-            if (name not in names or "\\" in member or ":" in member or item.external_attr >> 28 == 10
-                    or any(p.casefold() in ("", ".", "..", ".git", ".gitmodules") for p in parts)
-                    or member.casefold() in seen or (len(parts) == 1 and not item.is_dir())):
-                raise ValueError(f"sources.zip: unexpected or duplicate entry {item.filename}")
-            seen.add(member.casefold())
-            if not item.is_dir():
-                counts[name] += 1
-                if len(parts) > 2:
-                    directories[name].add(parts[1])
+    counts = {}
     for name in sorted(names):
-        if not counts[name] or directories[name] != set(roots[name]):
-            raise ValueError(f"sources.zip: missing files or inconsistent sources.roots for {name}")
+        folder = third / name
+        if not folder.is_dir() or folder.resolve() != folder.absolute():
+            raise ValueError(f'missing or linked dependency: {name}')
+        count = 0
+        for base, dirs, files in os.walk(folder):
+            for item in dirs + files:
+                path = Path(base) / item
+                if item.lower() in ('.git', '.gitmodules') or path.is_symlink() or getattr(path.lstat(), 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                    raise ValueError(f'nested repository or linked input: {path}')
+            count += len(files)
+        if not count or {d.name for d in folder.iterdir() if d.is_dir()} != set(roots[name]):
+            raise ValueError(f'missing files or inconsistent sources.roots for {name}')
+        counts[name] = count
     return [(name, urls[name], pins[name], counts[name]) for name in sorted(names)]
 
 
@@ -117,25 +108,25 @@ def audit(package, out):
     try:
         locks = json.loads((third / "bootstrap.json").read_bytes())
         sources = source_inventory(third, locks.get("sources") if isinstance(locks, dict) else None)
-    except (OSError, ValueError, zipfile.BadZipFile) as exc:
-        source_errors.append(f"third_party/bootstrap.json / sources.zip: {exc}")
+    except (OSError, ValueError) as exc:
+        source_errors.append(f"third_party/bootstrap.json: {exc}")
     counts = {}
     for r in rows:
         counts[r[2]] = counts.get(r[2], 0) + 1
     lines = ["# 依赖审计报告", "", f"审计对象：`{package}`（{len(rows) + len(unclassified)} 个文件）。分类见 `tools/nova_tools/cmd_audit.py`。", "",
              "## 汇总", "", "| 类别 | 含义 | 文件数 |", "|---|---|---|",
              f"| built | 由本仓库源码编译（engine/） | {counts.get('built', 0)} |",
-             f"| prebuilt | 开源上游的预编译二进制，版本与哈希锁定，上游源码公开，二进制压缩包放在仓库的 third_party/vendor | {counts.get('prebuilt', 0)} |",
+             f"| prebuilt | 开源上游的预编译二进制，版本与哈希锁定，上游源码公开，二进制压缩包由 SDK 附件提供 | {counts.get('prebuilt', 0)} |",
              f"| closed | 闭源，且已锁定清单列出的（DLSS 模型、D3D12 Agility SDK、DirectStorage、Microsoft Visual C++ 运行库） | {counts.get('closed', 0)} |",
              f"| data | 游戏数据与许可声明 | {counts.get('data', 0)} |", "", "## 逐文件", "", "| 文件 | 大小 | 类别 | 组件 | 许可/依据 |", "|---|---|---|---|---|"]
     for rel, size, kind, component, basis in rows:
         lines.append(f"| `{rel}` | {size / 1e6:.2f} MB | {kind} | {component} | {basis} |")
-    lines += ["", "## 锁定的源码依赖", "", "依据 `third_party/bootstrap.json` 与 `third_party/vendor/sources.zip`。文件数按归档统计，包含开发依赖，不代表本次链接清单。",
-              "", "| 源码目录 | 上游 | 固定提交 | 归档文件数 |", "|---|---|---|---|"]
+    lines += ["", "## 锁定的源码依赖", "", "依据 `third_party/bootstrap.json` 与普通源码目录。文件数按磁盘统计，包含开发依赖，不代表本次链接清单。",
+              "", "| 源码目录 | 上游 | 固定提交 | 文件数 |", "|---|---|---|---|"]
     for name, url, pin, count in sources:
         lines.append(f"| `third_party/{name}` | {url} | `{pin}` | {count} |")
     if source_errors:
-        lines += ["", "## 源码归档检查失败", ""] + [f"- {error}" for error in source_errors]
+        lines += ["", "## 源码目录检查失败", ""] + [f"- {error}" for error in source_errors]
     lines += ["", "## 开发工具与运行库", "", "MSVC 编译器、Slang、DXC、esbuild、Node、TypeScript、Git 和 Clang 仅用于开发和打包。游戏随附的 Microsoft Visual C++ 运行库按闭源文件逐项列出。"]
     if forbidden:
         lines += ["", "## 禁止分发的文件（审计失败）", ""] + [f"- `{item}`" for item in forbidden]

@@ -1,7 +1,7 @@
 """nova package <project> [options]: turns a project into a folder that runs on a machine without any development tools.
 
 What it does:
-  1. builds the Shipping configuration if it is missing;
+  1. requires a verified Shipping runtime;
   2. bundles and minifies the TypeScript (esbuild) into main.js;
   3. recording runs: the game runs from source (frames=N, default configuration and the "package.record" argument sets of nova.json,
      plus golden arguments and frozen verification replays) so that every pipeline it creates is compiled once and recorded (shadercache/ + pipelines.txt) and
@@ -36,7 +36,9 @@ from .engine_run import default_seed, flip_compare, last_json
 from .pak_writer import write_pak
 from .project_inputs import file_digest
 
-SHIPPING_BIN = REPO / "build" / "shipping" / "bin"
+from .provenance import runtime_dir
+
+SHIPPING_BIN = runtime_dir(REPO, "shipping") / "bin"
 SKIP_DIRS = {".nova", ".git", "node_modules", "golden", "tests", "docs", "__pycache__"}
 SKIP_SUFFIXES = {".ts", ".tsx", ".slang", ".slangh", ".map", ".md", ".pdb"}
 SKIP_NAMES = {"tsconfig.json", "package.json", "package-lock.json"}
@@ -481,16 +483,11 @@ def package(opts, probes=(), binding=None):
     stage = project / ".nova" / "package-stage"
     stage.mkdir(parents=True, exist_ok=True)
     started = time.time()
-    report = {"name": name, "project": str(project), "out": str(out), "graphics": config}
+    report = {"name": name, "project": str(project), "out": str(out), "graphics": config,
+              "runtime": str(SHIPPING_BIN / "nova.exe")}
 
     if not (SHIPPING_BIN / "nova.exe").exists():
-        if LOCAL_TOOLS:
-            raise ValueError("missing local Shipping executable")
-        from . import cmd_build
-        log("building the Shipping configuration ...")
-        code, details = cmd_build.build("shipping")
-        if code != 0:
-            raise RuntimeError("the Shipping build failed: " + details.get("log_tail", ""))
+        raise ValueError(f'missing {SHIPPING_BIN / "nova.exe"}. Restore the matching SDK or explicitly build Shipping.')
 
     from .version import source_version
     version = json.loads(subprocess.check_output([str(SHIPPING_BIN / "nova.exe"), "version"], timeout=15))

@@ -148,7 +148,7 @@ def failed_run(review, code, result):
 
 def dynamic_review(project, review, config, frames, passthrough):
     if not exe_path(REPO).exists():
-        review.add("NR-E001", "info", "engine not built: only the static scan ran", "the headless run needs build/dev/bin/nova.exe",
+        review.add("NR-E001", "info", "engine not built: only the static scan ran", "restore the Dev runtime from the SDK or build Dev explicitly",
                    "`nova build`, then run `nova review` again", DOC_TOP)
         return False
     if any(arg.startswith("input=") for arg in passthrough):

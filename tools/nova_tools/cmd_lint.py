@@ -61,6 +61,9 @@ def check_dependencies(root, layers, findings):
                                                  f"nova/{dep}/ (layer {layers[dep]})"))
 
 
+UPSTREAM = tuple(f'third_party/{key}/' for key in source_components().values())
+
+
 def check_current_docs(root, findings):
     allowed = {"AGENTS.md", "DEVELOPMENT-ROADMAP.md", "ENGINE-GUIDE.md"}
     root = root.resolve()
@@ -73,10 +76,10 @@ def check_current_docs(root, findings):
     paths = []
     documentation_suffixes = {".md", ".markdown", ".mdx", ".rst", ".adoc", ".txt"}
     for path in tracked:
-        if not path.is_file() or path.suffix.lower() not in documentation_suffixes:
+        if path.suffix.lower() not in documentation_suffixes or not path.is_file():
             continue
         rel = path.relative_to(root).as_posix()
-        if path.name.upper().startswith(("LICENSE", "LICENCE", "NOTICE", "COPYING")):
+        if rel.startswith(UPSTREAM) or path.name.upper().startswith(("LICENSE", "LICENCE", "NOTICE", "COPYING")):
             continue
         if path.name.lower() == "cmakelists.txt":
             continue
@@ -123,7 +126,7 @@ def check_hygiene(root, findings):
                                                        ".ttf", ".otf", ".ico", ".dll", ".exe", ".mp4", ".bmp", ".bin"}:
             continue
         rel = path.relative_to(root).as_posix()
-        if rel.startswith("third_party/vendor/") or rel == "third_party/potion/zh-en.nvec":
+        if rel.startswith(UPSTREAM) or rel == "third_party/potion/zh-en.nvec":
             continue  # pinned binary payloads
         data = path.read_bytes()
         if data.startswith(b"\xef\xbb\xbf"):
@@ -155,22 +158,18 @@ def check_source_layout(root, reject):
     if rc:
         reject(f"cannot inspect Git index: {output.strip()}")
         return
+    tracked = set()
     for record in output.split("\0"):
         header, _, rel = record.partition("\t")
-        if header.startswith("160000 "):
-            reject(f"{rel}: gitlink forbidden")
-        elif rel.casefold().startswith(directories):
-            reject(f"{rel}: expanded sources must remain untracked")
-    rc, output = run(["git", "check-ignore", "--no-index", "-z", "--stdin"], cwd=root,
-                     input_text="".join(d + "\0" for d in directories))
-    if rc not in (0, 1):
-        reject(f"cannot verify ignored source directories: {output.strip()}")
-    else:
-        for directory in sorted(set(directories).difference(output.split("\0"))):
-            reject(f"{directory}: expanded sources must be ignored")
+        if header.startswith(("160000 ", "120000 ")) or rel.startswith(("third_party/vendor/", "base/")) or rel == "SDK.json":
+            reject(f"{rel}: nested repository, link or delivery artifact")
+        tracked.add(rel)
+    for directory in directories:
+        if not any(rel.startswith(directory) for rel in tracked):
+            reject(f"{directory}: missing tracked sources")
 
 
-BOOTSTRAP_ARCHIVES = {"sources", "kit", "python", "analysis", "windows-x64", "git", "msvc", "clang", "crt"}
+BOOTSTRAP_ARCHIVES = {"kit", "python", "analysis", "git", "msvc", "clang", "crt"}
 
 
 def read_manifest(path, reject, expected=dict):
@@ -199,18 +198,18 @@ def check_archives(root, reject):
     third = root / "third_party"
     vendor = third / "vendor"
     locks = read_manifest(third / "bootstrap.json", reject)
-    if locks.keys() != BOOTSTRAP_ARCHIVES:
-        reject(f"third_party/bootstrap.json: missing or unexpected archives {sorted(BOOTSTRAP_ARCHIVES ^ locks.keys())}")
+    if locks.keys() - {"sources"} != BOOTSTRAP_ARCHIVES:
+        reject(f"third_party/bootstrap.json: missing or unexpected archives {sorted(BOOTSTRAP_ARCHIVES ^ (locks.keys() - {'sources'}))}")
     try:
         source_inventory(third, locks.get("sources"))
     except (OSError, ValueError, zipfile.BadZipFile) as exc:
-        reject(f"third_party/vendor/sources.zip: {exc}")
+        reject(f"third_party: {exc}")
 
     downloads = read_downloads(third, reject)
     # The joined digest covers every byte, including the final part. Enumerate the
     # actual directory as well as Git paths so ignored extras cannot shadow a ZIP.
-    listed = {"sources.zip"}
-    for name in sorted((BOOTSTRAP_ARCHIVES - {"sources"}) | DOWNLOADS):
+    listed = set()
+    for name in sorted(BOOTSTRAP_ARCHIVES | DOWNLOADS):
         entry = downloads.get(name) if name in DOWNLOADS else locks.get(name)
         if not isinstance(entry, dict):
             reject(f"third_party/vendor/{name}.zip: missing archive lock")
@@ -219,7 +218,7 @@ def check_archives(root, reject):
         archive = vendor / f"{name}.zip"
         parts = sorted(vendor.glob(f"{name}.zip.part*"))
         if parts:
-            if name in {"windows-x64", "python"} or len(parts) < 2 or any(p.name != f"{name}.zip.part{i:03d}" for i, p in enumerate(parts)):
+            if name == "python" or len(parts) < 2 or any(p.name != f"{name}.zip.part{i:03d}" for i, p in enumerate(parts)):
                 reject(f"{archive.name}: expected consecutive parts starting at part000")
                 continue
         else:

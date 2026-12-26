@@ -1,0 +1,234 @@
+"""A release is an allow-listed source snapshot plus verified native and portable inputs."""
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import tempfile
+import zipfile
+
+from .common import WORKSPACE_CONFIGS
+from .cmd_fetch import verified_parts
+from .project_inputs import file_digest
+from .provenance import ORIGIN, _copies, _digest, _git, _read, inspect_build, runtime_dir
+from .version import source_version
+
+OMIT = {'AGENTS.md', 'DEVELOPMENT-ROADMAP.md', '.gitattributes', '.githooks/pre-commit'}
+NATIVE = {'msvc', 'clang'}
+PAYLOAD = ('base/', 'third_party/vendor/')
+
+
+def checked(root, name):
+    parts = name.split('/')
+    if any(p in ('', '.', '..') or p.casefold() == '.git' or ':' in p or '\\' in p for p in parts):
+        raise ValueError('invalid SDK path: ' + name)
+    return root.joinpath(*parts)
+
+
+def document(data):
+    return (json.dumps(data, sort_keys=True, ensure_ascii=False, indent=2) + '\n').encode()
+
+
+def read_sdk(root):
+    data = json.loads((root / 'SDK.json').read_bytes())
+    if (data['schema'] != 1 or data['platform'] != 'Windows-x64' or data['version'] != source_version(root)
+            or data['snapshot'] != _digest({k: v for k, v in data.items() if k != 'snapshot'})):
+        raise ValueError('SDK.json version, platform or checksum mismatch. Extract a clean SDK.')
+    return data
+
+
+def inputs(root, native):
+    third = root / 'third_party'
+    locks = json.loads((third / 'bootstrap.json').read_bytes())
+    entries = {k: v['sha256'] for k, v in locks.items() if k != 'sources'}
+    entries.update({v['name']: v['vendor_sha256'] for v in json.loads((third / 'downloads.json').read_bytes())['downloads']})
+    for name, digest in sorted(entries.items()):
+        if (name in NATIVE) == native:
+            yield from verified_parts(third, name, digest)
+
+
+def clean_commit(root):
+    state = _git(root)
+    if not state['git_head'] or state['git_dirty'] is not False:
+        raise ValueError('use a clean committed checkout or an extracted SDK')
+    return state['git_head']
+
+
+def snapshot(root):
+    from .cmd_workspace import check_runtime, git
+    head = clean_commit(root)
+    version = source_version(root)
+    builds, files = {}, {}
+    for config in WORKSPACE_CONFIGS:
+        result = inspect_build(root, config)
+        if not result['complete'] or any(not tag['git_head'] or tag['git_dirty'] is not False for tag in result['links'].values()):
+            raise ValueError(f'{config}: need clean, verified links: {result["errors"]}')
+        builds[config] = {k: result[k] for k in ('origin_sha256', 'links', 'input_sha256', 'exe_sha256', 'version')}
+        directory = runtime_dir(root, config)
+        files[f'base/{config}/{ORIGIN}'] = directory / ORIGIN
+        for name in result['artifacts']:
+            if name.endswith(('.exe', '.pdb')):
+                files[f'base/{config}/bin/{name}'] = directory / 'bin' / name
+    contracts = check_runtime(root, version)
+    for path in inputs(root, False):
+        files[path.relative_to(root).as_posix()] = path
+    for row in git(root, 'ls-tree', '-rz', head).split('\0'):
+        if not row:
+            continue
+        spec, rel = row.split('\t', 1)
+        if not spec.startswith(('100644 blob ', '100755 blob ')) or rel.startswith(PAYLOAD) or rel == 'SDK.json':
+            raise ValueError('unexpected source entry: ' + rel)
+        if rel not in OMIT:
+            files[rel] = checked(root, rel)
+    manifest = dict(schema=1, platform='Windows-x64', version=version, commit=head, builds=builds,
+                    contracts=contracts, dependencies='third_party/components.json', locks='third_party/bootstrap.json',
+                    files={name:file_digest(path) for name,path in files.items()})
+    manifest['snapshot'] = _digest(manifest)
+    if clean_commit(root) != head:
+        raise ValueError('checkout changed during SDK creation')
+    return manifest, files
+
+
+def hydrate(root):
+    # Each shared DLL travels once, inside its verified SDK input. Never touch the native build tree.
+    sdk = read_sdk(root)
+    for config in WORKSPACE_CONFIGS:
+        directory = root / 'base' / config
+        if not (directory / ORIGIN).is_file():
+            continue  # inspect_build reports this config; the other one may still work.
+        record = _read(directory, config)
+        if record['origin_sha256'] != sdk['builds'][config]['origin_sha256']:
+            raise ValueError(f'{config}: wrong SDK origin, restore base/{config} from the matching SDK')
+        if (directory / 'bin/.ready').is_file():
+            continue
+        pairs = _copies(root, config)
+        pairs['NRD.license.txt'] = 'third_party/nrd/LICENSE.txt'
+        for name, source in pairs.items():
+            dest = directory / 'bin' / name
+            if dest.exists():
+                continue
+            if dest.resolve() != dest:
+                raise ValueError('linked SDK destination: ' + str(dest))
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as handle:
+                tmp = Path(handle.name)
+            try:
+                shutil.copyfile(root / source, tmp)
+                if file_digest(tmp) != record['artifacts'].get(name, sdk['files'].get(source)):
+                    raise ValueError('runtime copy mismatch: ' + name)
+                try:
+                    tmp.rename(dest)
+                except FileExistsError:
+                    pass
+            finally:
+                tmp.unlink(missing_ok=True)
+        (directory / 'bin/.ready').touch()
+
+
+def copy_snapshot(root, output, repair=False):
+    if (root / 'SDK.json').is_file():
+        manifest = read_sdk(root)
+        files = {name:checked(root, name) for name in manifest['files']}
+    else:
+        manifest, files = snapshot(root)
+    for name, path in files.items():
+        if repair and not name.startswith(PAYLOAD):
+            continue
+        dest = checked(output, name)
+        if dest.exists() and repair:
+            if file_digest(dest) != manifest['files'][name]:
+                raise ValueError('different local runtime file, move it aside before repair: ' + name)
+            continue
+        if path.resolve() != path or (repair and dest.resolve() != dest):
+            raise ValueError('linked SDK entry: ' + name)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with path.open('rb') as src, dest.open('xb') as target:
+            shutil.copyfileobj(src, target)
+        if file_digest(dest) != manifest['files'][name]:
+            raise ValueError('SDK snapshot mismatch: ' + name)
+    if not repair:
+        (output / 'SDK.json').write_bytes(document(manifest))
+    return manifest
+
+
+def repair(root, workspace):
+    from .cmd_fetch import restore
+    runtime = workspace / 'runtime'
+    manifest = read_sdk(root)
+    if (runtime.resolve() != runtime or read_sdk(runtime)['snapshot'] != manifest['snapshot'] or
+            json.loads((workspace / 'workspace.json').read_bytes())['snapshot'] != manifest['snapshot']):
+        raise ValueError('restore requires the original matching SDK and workspace')
+    copy_snapshot(root, runtime, repair=True)
+    for config in WORKSPACE_CONFIGS:
+        (runtime / 'base' / config / 'bin/.ready').unlink(missing_ok=True)
+    restore(runtime)
+    return manifest['snapshot']
+
+
+def write_zip(target, files, manifest=None):
+    with zipfile.ZipFile(target, 'x', zipfile.ZIP_DEFLATED, compresslevel=3) as archive:
+        for name, path in sorted(files.items()):
+            archive.write(path, name, compress_type=zipfile.ZIP_STORED if '.zip' in name else zipfile.ZIP_DEFLATED)
+        if manifest:
+            archive.writestr('SDK.json', document(manifest))
+
+
+def package_sdk(root):
+    manifest, files = snapshot(root)
+    tools = {p.relative_to(root).as_posix():p for p in inputs(root, True)}
+    dist = root / 'dist'
+    dist.mkdir(exist_ok=True)
+    prefix = 'Nova-' + manifest['version'] + '-Windows-x64-'
+    with tempfile.TemporaryDirectory(dir=dist) as scratch:
+        sdk, native = (Path(scratch) / (prefix + k + '.zip') for k in ('SDK', 'NativeTools'))
+        write_zip(sdk, files, manifest)
+        write_zip(native, tools)
+        sums = {path.name:file_digest(path) for path in (sdk, native)}
+        receipt = Path(scratch) / 'SHA256SUMS'
+        receipt.write_text(''.join(f'{h}  {name}\n' for name,h in sums.items()), encoding='ascii', newline='\n')
+        if clean_commit(root) != manifest['commit']:
+            raise ValueError('checkout changed while packaging')
+        for path in (sdk, native, receipt):
+            path.replace(dist / path.name)
+    return dict(commit=manifest['commit'], snapshot=manifest['snapshot'], sha256=sums, directory=str(dist))
+
+
+def export_workspace(root, target):
+    if target.is_relative_to(root) or target.suffix.lower() != '.zip' or target.exists():
+        raise ValueError('choose a new ZIP outside this workspace')
+    files = {}
+    sdk = read_sdk(root / 'runtime')
+    for folder, dirs, names in os.walk(root):
+        parent = Path(folder)
+        rel = parent.relative_to(root).as_posix()
+        if rel == 'runtime':
+            dirs[:] = [d for d in dirs if d not in ('dist', 'build')]
+        if rel == 'runtime/third_party' and '_downloads' in dirs:
+            dirs.remove('_downloads')
+        for name in [*dirs, *names]:
+            path = parent / name
+            if path.is_symlink() or getattr(path.lstat(), 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                raise ValueError('linked workspace input: ' + str(path))
+        for name in names:
+            path = parent / name
+            key = path.relative_to(root).as_posix()
+            if key.startswith('runtime/base/') and key.removeprefix('runtime/') not in sdk['files']:
+                continue
+            files[key] = path
+    for config in WORKSPACE_CONFIGS:
+        runtime = root / 'runtime'
+        result = inspect_build(runtime, config)
+        if not result['ok']:
+            raise ValueError(f'{config}: {result["errors"]}')
+        if result['runtime'] == 'local':
+            directory = runtime_dir(runtime, config)
+            for name in result['artifacts']:
+                files[f'runtime/build/{config}/bin/{name}'] = directory / 'bin' / name
+            files[f'runtime/build/{config}/{ORIGIN}'] = directory / ORIGIN
+            files[f'runtime/build/{config}/bin/NRD.license.txt'] = runtime / 'third_party/nrd/LICENSE.txt'
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+        staged = Path(tmp) / target.name
+        write_zip(staged, files)
+        staged.rename(target)
+    return dict(archive=str(target), files=len(files), sha256=file_digest(target), private=True)

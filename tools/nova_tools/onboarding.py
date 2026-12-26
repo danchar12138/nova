@@ -21,7 +21,9 @@ def guide_entry(root):
 def native_summary(result):
     out = {k: result[k] for k in ('ok','complete','config','git_head','git_dirty','input_sha256','exe_sha256',
                                      'trust','errors','modules','targets','rebuild_blockers') if result.get(k) is not None}
-    out['executable'] = 'build/' + result['config'] + '/bin/nova.exe'
+    out.update({k: result[k] for k in ('executable', 'runtime', 'recovery', 'source_commit') if k in result})
+    if result['ok']:
+        out.pop('recovery', None)
     if not result['ok']:
         out['rebuild_args'] = result['rebuild_args']
         out['changed_inputs'] = result['changed_inputs'][:10]

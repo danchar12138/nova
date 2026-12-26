@@ -4,112 +4,112 @@
     "version": "release-3.4.22",
     "license": "zlib (SDL3), Unlicense (bundled miniz 1.15 by Rich Geldreich)",
     "pin": "4efb4a0d95e8187a77f2574d197e6843e483c5bf",
-    "source": "sources.zip → `third_party/sdl`"
+    "source": "`third_party/sdl`"
   },
   {
     "name": "NVRHI",
     "version": "main（无发布标签）",
     "license": "MIT",
     "pin": "648f745142a929a1a61c91799a3be1f6969bbcf8",
-    "source": "sources.zip → `third_party/nvrhi`"
+    "source": "`third_party/nvrhi`"
   },
   {
     "name": "enkiTS",
     "version": "v1.12",
     "license": "zlib",
     "pin": "0289cf6ffce86697e1f46cb4eeca1c946bffec71",
-    "source": "sources.zip → `third_party/enkits`"
+    "source": "`third_party/enkits`"
   },
   {
     "name": "efsw",
     "version": "1.7.3",
     "license": "MIT",
     "pin": "fe4253e421bdcbd3d468fae80eb4191f5222cbd2",
-    "source": "sources.zip → `third_party/efsw`"
+    "source": "`third_party/efsw`"
   },
   {
     "name": "Tracy",
     "version": "v0.15.0",
     "license": "BSD-3-Clause",
     "pin": "f2a4f2529e7e71844c9e434b877770a21ecf7587",
-    "source": "sources.zip → `third_party/tracy`（仅 Profile 配置启用）"
+    "source": "`third_party/tracy`（仅 Profile 配置启用）"
   },
   {
     "name": "nlohmann/json",
     "version": "v3.12.0",
     "license": "MIT",
     "pin": "55f93686c01528224f448c19128836e7df245f72",
-    "source": "sources.zip → `third_party/json`"
+    "source": "`third_party/json`"
   },
   {
     "name": "doctest",
     "version": "v2.5.3",
     "license": "MIT",
     "pin": "2d0a9359a60c51affe2a9bebb1be1dca47868151",
-    "source": "sources.zip → `third_party/doctest`"
+    "source": "`third_party/doctest`"
   },
   {
     "name": "stb",
     "version": "master",
     "license": "MIT / 公有领域",
     "pin": "6b5799bae8a1fe3792691ef4b72ae26434c3e799",
-    "source": "sources.zip → `third_party/stb`"
+    "source": "`third_party/stb`"
   },
   {
     "name": "DirectX-Headers",
     "version": "v1.717.0-preview",
     "license": "MIT",
     "pin": "d873b344dc540898868697245f100c2a67fe68d9",
-    "source": "sources.zip → `third_party/directx-headers`"
+    "source": "`third_party/directx-headers`"
   },
   {
     "name": "D3D12 Agility SDK",
     "version": "1.621.0（SDKVersion 621）",
     "license": "Microsoft 可再分发条款",
     "pin": "nupkg sha256 560fb6b1904812529fb505a71840674ec1f34bbe48fba47729170370cdaf0141",
-    "source": "third_party/vendor/ 归档 → agility"
+    "source": "SDK 附件归档 → agility"
   },
   {
     "name": "V8",
     "version": "13.0.245.25",
     "license": "BSD-3-Clause",
     "pin": "NuGet 包 sha256 见 `third_party/downloads.json`",
-    "source": "third_party/vendor/ 归档 → v8, v8-redist"
+    "source": "SDK 附件归档 → v8, v8-redist"
   },
   {
     "name": "Slang",
     "version": "v2026.23.1",
     "license": "Apache-2.0 WITH LLVM-exception",
     "pin": "发布包 sha256 见 `third_party/downloads.json`",
-    "source": "third_party/vendor/ 归档 → slang"
+    "source": "SDK 附件归档 → slang"
   },
   {
     "name": "DirectX Shader Compiler",
     "version": "v1.10.2611",
     "license": "LLVM/NCSA",
     "pin": "发布包 sha256 见 `third_party/downloads.json`",
-    "source": "third_party/vendor/ 归档 → dxc"
+    "source": "SDK 附件归档 → dxc"
   },
   {
     "name": "esbuild",
     "version": "0.28.2",
     "license": "MIT",
     "pin": "sha256 见 `third_party/downloads.json`",
-    "source": "third_party/vendor/ 归档 → esbuild"
+    "source": "SDK 附件归档 → esbuild"
   },
   {
     "name": "Node.js（便携）",
     "version": "24.15.0",
     "license": "MIT",
     "pin": "sha256 见 `third_party/downloads.json`",
-    "source": "third_party/vendor/ 归档 → node"
+    "source": "SDK 附件归档 → node"
   },
   {
     "name": "TypeScript",
     "version": "6.0.3",
     "license": "Apache-2.0",
     "pin": "sha256 见 `third_party/downloads.json`",
-    "source": "third_party/vendor/ 归档 → typescript"
+    "source": "SDK 附件归档 → typescript"
   },
   {
     "name": "NVIDIA FLIP",

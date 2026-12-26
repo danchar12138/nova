@@ -5,14 +5,15 @@ import time
 from pathlib import Path
 
 from .common import REPO
+from .provenance import runtime_dir
 
 
 def exe_path(root=REPO, config="dev"):
-    return Path(root) / "build" / config / "bin" / "nova.exe"
+    return runtime_dir(root, config) / "bin" / "nova.exe"
 
 
 def flip_path(root=REPO, config="dev"):
-    return Path(root) / "build" / config / "bin" / "nova_flip.exe"
+    return runtime_dir(root, config) / "bin" / "nova_flip.exe"
 
 
 def last_json(text):

@@ -13,8 +13,6 @@
     }
   },
   "sources": {
-    "bytes": 14111490,
-    "sha256": "686c95b3997aef0e12a701fb58a9d40fcc8d08ba58c19db629ee0598952ad1a0",
     "pins": {
       "directx-headers": "d873b344dc540898868697245f100c2a67fe68d9",
       "doctest": "2d0a9359a60c51affe2a9bebb1be1dca47868151",
@@ -134,7 +132,8 @@
       "shadermake": "https://github.com/NVIDIA-RTX/ShaderMake.git",
       "stb": "https://github.com/nothings/stb.git",
       "tracy": "https://github.com/wolfpld/tracy.git"
-    }
+    },
+    "import_sha256": "686c95b3997aef0e12a701fb58a9d40fcc8d08ba58c19db629ee0598952ad1a0"
   },
   "analysis": {
     "packages": {
@@ -153,10 +152,6 @@
     },
     "sha256": "6513951d00d45513fd9e56fbea239080969f2de9ad7480286b3d2e02cd632dd9",
     "bytes": 18031869
-  },
-  "windows-x64": {
-    "bytes": 43025898,
-    "sha256": "cbc21f22c8d87329ed171a7fce07a927768cab6b935ec78844c0a87d929f5ec2"
   },
   "msvc": {
     "bytes": 321668596,

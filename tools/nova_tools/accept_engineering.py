@@ -158,7 +158,7 @@ def main():
         checks[name] = {'status': 'not-run'}
     try:
         head = snapshot()
-        base = head + '^'
+        base = head + '^' if run(['git', 'rev-parse', '--verify', head + '^'], cwd=REPO)[0] == 0 else head
         previous = path.with_name('last-pass.txt')
         if previous.is_file():
             commit = previous.read_text(encoding='utf-8').strip()

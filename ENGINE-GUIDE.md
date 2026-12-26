@@ -1,5 +1,7 @@
 # Nova 引擎指南
 
+解压 Windows x64 SDK，运行 `nova.cmd new --workspace 游戏目录`。升级时追加 `--from-workspace 旧目录 --preview` 预检，去掉 `--preview` 创建新副本，旧目录可直接回用。
+
 本指南只帮助你开始全新创作，不规定作品、风格、玩法或技术路线。需求和审美来自用户。其余帮助在代码、类型、命令、诊断与真实运行结果中按需出现。
 
 ## 工作区入口
@@ -9,7 +11,7 @@
 ## 从空白项目开始
 
 - 开发仓库用 `nova new --workspace 目录` 从 HEAD 创建工作区，或用 `nova new 目录` 只建空项目。项目内也可调用 `..\runtime\nova.cmd`。单项目用对应引擎的启动器。工作区没有权限隔离。
-- `workspace.json` 记录创建来源，`nova doctor --json` 核对当前程序。改动原生输入后按 `rebuild_args` 重新链接，Git、MSVC x64、Windows SDK 与依赖源码均随仓库交付，首次使用自动离线展开。TS 和 Slang 可直接编辑并重新运行。`NOVA_HINTS=off` 可静默任务提示，`api discover` 随时可查。
+- `workspace.json` 记录创建来源，`nova doctor --json` 核对当前程序。改动原生输入后按 `rebuild_args` 重新链接，原生重建需将对应 NativeTools 附件解压到 `runtime/`。Git 只跟踪明文和来源。`nova new --export 目标.zip` 导出整个离线工作区，单独克隆后从匹配 SDK 执行 `nova new --restore 工作区路径`。TS 和 Slang 可直接编辑并重新运行。`NOVA_HINTS=off` 可静默任务提示，`api discover` 随时可查。
 - 先核对用户原话、`nova.json`、`tsconfig.json` 和实际入口。当前目录有 `nova.json` 时，`check`、`run`、`record` 等可省略项目路径。先实现一个需求可见的结果，检查真实输出，再决定下一步。
 - `nova --help --json` 列出当前环境可用工具。`nova 命令 -h` 查参数，加 `--json` 获取结构化帮助。可将 `help_args`、`next` 中的各项或 `lookup_args` 参数数组直接交给启动器。`nova run input -h` 给出回放结构与可运行输入。支持后台运行的命令可加 `--async`。`nova job list` 找回近期任务，复用 `status_args` 或 `wait_args` 取进度与结果。
 

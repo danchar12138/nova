@@ -45,7 +45,8 @@ def main(args):
     if not rest:
         log(f"usage: nova run [--config {FLAGS['config']}] <project-dir> [key=value ...]")
         return summary("run", "usage-error", EXIT_USAGE)
-    exe = REPO / "build" / config / "bin" / "nova.exe"
+    from .engine_run import exe_path
+    exe = exe_path(REPO, config)
     if not exe.exists():
         log(f"{exe} does not exist; build it first: nova build --config {config}")
         return summary("run", "not-built", EXIT_ENV, config=config)

@@ -16,10 +16,9 @@ if __name__ == "__main__":
     if (REPO / 'third_party/bootstrap.json').is_file() and command != '--version':
         from nova_tools.cmd_fetch import activate, restore
         try:
-            if command != 'fetch' or '--seal' in sys.argv:
-                activate(REPO, command)
-            if command not in ('new', 'fetch'):
-                restore(REPO, binaries=command != 'build')
+            activate(REPO, command)
+            if command not in ('new', 'fetch', 'workspace'):
+                restore(REPO)
         except (OSError, ValueError, KeyError, zipfile.BadZipFile) as exc:
             sys.exit(summary('bootstrap', 'error', EXIT_ENV, message=str(exc)))
     if sys.version_info[:2] == (3, 13):

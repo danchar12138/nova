@@ -38,10 +38,12 @@ def command_parser():
     p = Parser(prog='nova new')
     p.add_argument('directory')
     p.add_argument('--name')
-    if not LOCAL_TOOLS:
-        p.add_argument('--workspace', action='store_true', help='export HEAD and its pinned builds to an editable source workspace with an empty project')
+    if LOCAL_TOOLS:
+        p.add_argument('--export', action='store_true', help='write a complete portable ZIP including workspace Git, project, runtime and offline inputs')
+    else:
+        p.add_argument('--workspace', action='store_true', help='create an independent workspace from this verified SDK or clean source checkout')
         p.add_argument('--from-workspace', metavar='OLD', help='copy project and non-overlapping engine source edits, leave OLD untouched')
-        p.add_argument('--from-commit', metavar='REV', help='original engine commit required for a legacy workspace')
+        p.add_argument('--restore', action='store_true', help='restore missing offline inputs in a matching workspace from this SDK')
         p.add_argument('--preview', action='store_true', help='check the staged workspace and report edits without publishing')
     return p
 
@@ -55,10 +57,16 @@ def main(args):
     except ValueError as exc:
         log(str(exc))
         return summary('new', 'usage-error', EXIT_USAGE, message=str(exc))
+    if getattr(opts, 'export', False):
+        from .release import export_workspace
+        return summary('new', 'ok', 0, **export_workspace(REPO.parent, Path(opts.directory).resolve()))
+    if getattr(opts, 'restore', False):
+        from .release import repair
+        return summary('new', 'ok', 0, restored=repair(REPO, Path(opts.directory).resolve()))
     if getattr(opts, 'workspace', False):
         from .cmd_workspace import main as workspace
         return workspace(opts)
-    if any(getattr(opts,k,None) for k in ('from_workspace','from_commit','preview')):
+    if any(getattr(opts,k,None) for k in ('from_workspace','preview')):
         return summary('new','usage-error',EXIT_USAGE,message='migration and preview require --workspace')
     template, target, name = 'blank', opts.directory, opts.name
     try:

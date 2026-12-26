@@ -8,7 +8,7 @@ import platform
 import subprocess
 import sys
 
-from .common import LOCAL_TOOLS, EXIT_ENV, EXIT_OK, REPO, log, msvc_env, run, summary
+from .common import EXIT_ENV, EXIT_OK, REPO, log, msvc_env, run, summary
 from .engine_run import exe_path
 
 FL_12_2 = 0xC200
@@ -31,22 +31,10 @@ OPTIONAL = [
 VENDORS = {0x10DE: "NVIDIA", 0x1002: "AMD", 0x8086: "Intel", 0x1414: "Microsoft"}
 
 
-def probe_gpu(build_if_missing=True):
-    """Run nova_gpu_probe from any built configuration, building it with the dev preset when none exists."""
-    def find():
-        for cfg in ("dev", "profile", "debug", "shipping"):
-            exe = REPO / "build" / cfg / "bin" / "nova_gpu_probe.exe"
-            if exe.exists():
-                return exe
-        return None
-    exe = find()
-    if exe is None and build_if_missing and not LOCAL_TOOLS:
-        from .cmd_build import build
-        log("building nova_gpu_probe (dev) ...")
-        code, details = build("dev", "nova_gpu_probe", quiet=True)
-        if code != 0:
-            return None, details.get("error") or details.get("log_tail", "probe build failed")
-        exe = find()
+def probe_gpu():
+    exe = exe_path(REPO).with_name('nova_gpu_probe.exe')
+    if not exe.is_file():
+        exe = None
     if exe is None:
         return None, "nova_gpu_probe has not been built: run `nova build`"
     rc, out = run([str(exe)], timeout=60)
@@ -200,11 +188,10 @@ def print_human(report):
 def main(args):
     from .onboarding import native_status
     native = {c:native_status(c) for c in ('dev', 'shipping')}
-    blockers = [] if msvc_env() else ['incomplete bundled MSVC, Windows SDK or CMake kit']
+    blockers = [] if msvc_env() else ['Native rebuild only: extract the matching NativeTools attachment and run nova build']
     if not all(s['ok'] for s in native.values()):
         return summary('doctor','stale-build',EXIT_ENV,native=native,rebuild_blockers=blockers)
     report = collect()
-    report['problems'].extend(blockers)
     report['ok'] = not report['problems']
     if not args.json:
         print_human(report)

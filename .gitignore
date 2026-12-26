@@ -23,22 +23,7 @@ __pycache__/
 *.tmp
 *.dmp
 
-/third_party/directx-headers/
-/third_party/doctest/
-/third_party/efsw/
-/third_party/enkits/
-/third_party/freetype/
-/third_party/jolt/
-/third_party/json/
-/third_party/manifold/
-/third_party/mathlib/
-/third_party/meshoptimizer/
-/third_party/miniaudio/
-/third_party/nrd/
-/third_party/nvrhi/
-/third_party/recast/
-/third_party/rmlui/
-/third_party/sdl/
-/third_party/shadermake/
-/third_party/stb/
-/third_party/tracy/
+/third_party/vendor/
+/third_party/nrd/Shaders/NRDConfig.hlsli
+/base/
+/SDK.json

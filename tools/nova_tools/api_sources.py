@@ -11,8 +11,8 @@ from .common import REPO, LOCAL_TOOLS
 from .ctl_client import CtlClient, CtlError
 
 
-SKIP = {'node_modules', 'third_party', 'build', 'saves', '__pycache__', 'dist'}
-SOURCE = {'.ts', '.tsx', '.js', '.cjs', '.mjs', '.py', '.slang', '.hlsl', '.cpp', '.h', '.hpp', '.def', '.inl'}
+SKIP = {'node_modules', 'third_party', 'build', 'saves', '__pycache__', 'dist', '_downloads', 'vendor', 'base'}
+SOURCE = {'.ts', '.tsx', '.js', '.cjs', '.mjs', '.py', '.slang', '.hlsl', '.cpp', '.c', '.cc', '.hlsli', '.h', '.hpp', '.def', '.inl'}
 
 
 def linked(path):
@@ -30,7 +30,7 @@ def files(root, project, skipped):
             on_error(exc)
             return False
 
-    for folder in (['.'] if project else ['lib', 'engine', 'tools', 'types', 'tests']):
+    for folder in (['.'] if project else ['lib', 'engine', 'tools', 'types', 'tests', 'third_party']):
         start = root / folder
         if not start.is_dir() or not local(start):
             continue
@@ -43,7 +43,7 @@ def files(root, project, skipped):
                        and local(parent / d)]
             for name in names:
                 path = parent / name
-                if path.suffix.lower() not in SOURCE and name != 'nova.json':
+                if path.suffix.lower() not in SOURCE and name not in ('nova.json','CMakeLists.txt'):
                     continue
                 try:
                     if linked(path) or not path.is_file():
@@ -135,7 +135,7 @@ def snippets(rows, words, project, groups):
         if not any(w in lower for w in words):
             continue
         kind = ('project' if project else 'test' if path.startswith('tests/') or '/test_' in path
-                else 'shader' if path.endswith(('.slang', '.hlsl')) else 'engine')
+                else 'dependency' if path.startswith('third_party/') else 'shader' if path.endswith(('.slang', '.hlsl')) else 'engine')
         for number, line in enumerate(text.splitlines(), 1):
             hit = pattern.search(line)
             if not hit:
@@ -281,7 +281,7 @@ def evidence(query, result, project, live):
         found[kind] = dict(lines=len(hits), snippets=[h[-1] for h in chosen[:3]])
     report = dict(scope='Groups are text matches. References use TypeScript declarations. Neither implies execution. Paths relative to index roots.',
                   indexes=indexes, groups=found,
-                  coverage=dict(engine_tests=(REPO / 'tests').is_dir(), native_source=(REPO / 'engine/app/src/run.cpp').is_file(),
+                  coverage=dict(binary_boundary='third_party/components.json', engine_tests=(REPO / 'tests').is_dir(), native_source=(REPO / 'engine/app/src/run.cpp').is_file(),
                                 project=bool(project)))
     if 'references' in result:
         report['references'] = result.pop('references')

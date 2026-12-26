@@ -183,6 +183,15 @@ def _read(directory, config):
 _INVALID = (OSError, ValueError, TypeError, KeyError, RecursionError)
 
 
+def runtime_dir(root, config):
+    # Only a successful explicit local link overrides the distributed runtime.
+    root = Path(root)
+    local = root / 'build' / config
+    if (local / ORIGIN).is_file() or not (root / 'SDK.json').is_file():
+        return local
+    return root / 'base' / config
+
+
 def inspect_build(root, config):
     """Check local evidence against a complete source export. No Git, build tree cache or installed SDK needed."""
     root = Path(root).resolve()
@@ -194,8 +203,18 @@ def inspect_build(root, config):
     try:
         if config not in ALL_CONFIGS:
             raise ValueError('unknown build configuration')
-        directory = root / 'build' / config
+        directory = runtime_dir(root, config)
+        distributed = directory.parent.name == 'base'
+        result['executable'] = (directory / 'bin/nova.exe').relative_to(root).as_posix()
+        result['runtime'] = 'sdk' if distributed else 'local'
+        if distributed:
+            result['recovery'] = 'Restore base/ and third_party/vendor/ from the matching SDK, or explicitly rebuild with NativeTools.'
         record = _read(directory, config)
+        if distributed:
+            sdk = json.loads((root / 'SDK.json').read_bytes())
+            result['source_commit'] = sdk['commit']
+            if sdk['builds'][config]['origin_sha256'] != record['origin_sha256']:
+                raise ValueError('base differs from SDK.json: ' + config)
         result.update(version=record['version'], git_head=record['git_head'], git_dirty=record['git_dirty'],
                       input_sha256=record['input_sha256'], exe_sha256=record['artifacts']['nova.exe'],
                       git_status=record['git_status'], links=record['links'],
@@ -269,7 +288,7 @@ def prepare_directory(root, config):
     if directory.resolve() != directory or (directory / 'bin').resolve() != directory / 'bin':
         raise ValueError('linked build directory: ' + str(directory))
     if not (root / 'third_party/nrd/CMakeLists.txt').is_file():
-        raise ValueError('missing NRD source, run nova fetch')
+        raise ValueError('missing NRD source, restore third_party/nrd from Git')
     cache = _cache(directory)
     # Reapplying the preset can leave "cl" in the cache. The compiler file records the resolved path.
     compiler = cache.get('CMAKE_CXX_COMPILER')
