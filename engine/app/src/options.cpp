@@ -178,6 +178,15 @@ Result<void> projectOptions(const nlohmann::json& doc, RunOptions& options, std:
                 return makeError(err::APP_2, field + " was removed; " + rule.at("removed").get<std::string>());
             if (rule.contains("literal") && value == rule.at("literal"))
                 continue;
+            if (!rule.contains("run") && section == "render") {
+                // Validate script-owned scalars without turning them into CLI switches.
+                if (rule.value("type", "") != "number" || !value.is_number() ||
+                    (rule.contains("min") && value < rule.at("min")) ||
+                    (rule.contains("max") && value > rule.at("max")))
+                    return makeError(err::APP_2,
+                                     field + " expects " + rule.dump() + "; see nova api nova.json." + field);
+                continue;
+            }
             if (!rule.contains("run")) {
                 if (!value.is_number_unsigned() || !validDimension(key.c_str(), value.get<uint64_t>()))
                     return makeError(err::APP_2, field + " expects " + rule.dump());

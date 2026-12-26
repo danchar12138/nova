@@ -274,7 +274,7 @@ module.exports = function compile(ts, input, rootPath, references) {
             for (const key of keys) {
                 const member = type.getProperty(key.text);
                 if (!ts.isStringLiteral(group) || !ts.isStringLiteral(key) || !member) throw Error(`Invalid binding ${node.getText()}`);
-                bind(`${group.text}.${key.text}`, member);
+                bind(group.text ? `${group.text}.${key.text}` : key.text, member);
             }
         }
         if (extra && ts.isPropertyDeclaration(node) && node.initializer && !isHidden(node)) {

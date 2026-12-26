@@ -1,22 +1,25 @@
 // Virtual texture natives declared in api/vtex_api.h: baking, container directory and asynchronous page loading .
 
-#include "../api/vtex_api.h"
-
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <map>
 #include <mutex>
 #include <thread>
 
+#include "../api/asset_api.h"
+#include "../api/vtex_api.h"
 #include "host_internal.h"
 #include "nova/asset/image.h"
 #include "nova/asset/vtex.h"
+#include "nova/core/pak.h"
 #include "nova/gpu/gpu.h"
 #include "nova/rhi/device.h"
 #include "vt_directstorage.h"
@@ -142,6 +145,8 @@ Result<VtBakeResult> vtBake(const std::string& path, const std::vector<std::stri
         bool wrap;
     };
     const size_t count = files.size();
+    if (quality > 2)
+        return makeError(err::ASSET_1, "vtBake: quality must be 0, 1 or 2");
     if (usages.size() != count || wraps.size() != count)
         return makeError(err::ASSET_1, "vtBake: files, usages and wraps need one element per source");
     std::vector<VtSource> sources;
@@ -152,9 +157,14 @@ Result<VtBakeResult> vtBake(const std::string& path, const std::vector<std::stri
     }
     const HostServices* s = bindingContext().services;
     fs::path out = projectPath(path);
-    const bool inUserDir = s && !s->userDir.empty() && out.generic_string().rfind(s->userDir.generic_string(), 0) == 0;
-    if (!s || (!inUserDir && out.generic_string().find("/.nova/") == std::string::npos))
-        return makeError(err::ASSET_2, "virtual texture containers are written under <project>/.nova/ (got '" + path + "')");
+    if (!s)
+        return makeError(err::ASSET_2, "vtBake: missing project directory");
+    const auto root = s->userDir.empty() ? s->projectDir / ".nova" : s->userDir;
+    std::error_code ec;
+    const auto relative = fs::relative(out, root, ec);
+    if (ec || relative.empty() || relative == "." || *relative.begin() == ".." || !out.has_filename() ||
+        out.filename() == ".." || out.filename() == ".")
+        return makeError(err::ASSET_2, "vtBake: expected a container under <project>/.nova/");
     if (sources.empty()) return makeError(err::ASSET_1, "vtBake: no sources");
     // The file name carries a hash of what goes in: a changed source is a different file.
     uint64_t hash = 1469598103934665603ull;
@@ -163,23 +173,81 @@ Result<VtBakeResult> vtBake(const std::string& path, const std::vector<std::stri
     hash = hashMix(hash, &asset::kVtPageBytes, sizeof(asset::kVtPageBytes));
     constexpr uint32_t kFormat = 3;   // container format version (vtex_file.cpp)
     hash = hashMix(hash, &kFormat, sizeof(kFormat));
-    std::vector<asset::VtBakeTexture> textures;
-    for (const VtSource& src : sources) {
+    // The logical request survives relocation. A packaged stream must support random access without
+    // reading the entire container into memory, including when DirectStorage owns the page loads.
+    bool projectInputs = true;
+    for (const auto& src : sources) {
+        // User-generated files may change between sessions. Never freeze them into a release.
+        const auto source = fs::path(std::u8string(src.file.begin(), src.file.end())).lexically_normal();
+        if (source.is_absolute() || source.empty() || *source.begin() == ".." || *source.begin() == ".nova" ||
+            *source.begin() == "saves")
+            projectInputs = false;
+        const auto length = src.file.size();
+        hash = hashMix(hash, &length, sizeof(length));
+        hash = hashMix(hash, src.file.data(), length);
         hash = hashMix(hash, src.usage.data(), src.usage.size());
         hash = hashMix(hash, &src.wrap, 1);
-        const uint32_t wrapFlag = src.wrap ? asset::kVtFlagWrap : 0;
-        const fs::path file = projectPath(src.file);
-        std::error_code ec;
-        const auto size = fs::file_size(file, ec);
-        if (ec)
-            return makeError(err::ASSET_1, "vtBake: cannot read " + src.file);
-        const auto mtime = fs::last_write_time(file, ec).time_since_epoch().count();
-        hash = hashMix(hash, src.file.data(), src.file.size());
+    }
+    const auto key = std::format("{:016x}", hash);
+    VtBakeResult result;
+    result.textures = static_cast<uint32_t>(count);
+    if (const auto* archive = pak::mounted(); archive && projectInputs) {
+        const auto stream = archive->file().parent_path() / "vt" / (key + ".nvt");
+        if (fs::is_regular_file(stream, ec)) {
+            const auto name = stream.generic_u8string();
+            result.path.assign(name.begin(), name.end());
+            result.bytes = static_cast<double>(fs::file_size(stream, ec));
+            if (ec)
+                return makeError(err::ASSET_1, "vtBake: cannot read packaged stream " + key);
+            result.cached = true;
+            return result;
+        }
+    }
+    // Hash the very bytes used for baking. Size and timestamps can survive a content edit.
+    std::vector<std::vector<uint8_t>> inputs;
+    for (const auto& src : sources) {
+        auto bytes = fsRead(src.file);
+        if (!bytes)
+            return bytes.error();
+        auto& data = inputs.emplace_back(bytes.takeValue());
+        const auto size = data.size();
         hash = hashMix(hash, &size, sizeof(size));
-        hash = hashMix(hash, &mtime, sizeof(mtime));
-        auto decoded = asset::decodeImageFile(file);
+        hash = hashMix(hash, data.data(), size);
+    }
+    out.replace_filename(out.stem().wstring() + std::format(L"-{:016x}", hash) + out.extension().wstring());
+    const auto name = out.generic_u8string();
+    result.path.assign(name.begin(), name.end());
+    const auto finish = [&]() -> Result<VtBakeResult> {
+        result.bytes = static_cast<double>(fs::file_size(out, ec));
+        if (ec)
+            return makeError(err::ASSET_1, "vtBake: missing file " + result.path);
+        if (projectInputs && !pak::mounted()) {
+            if (const char* file = std::getenv("NOVA_RECORD_BAKES"); file && *file) {
+                std::ofstream list(fs::path(std::u8string(file, file + std::strlen(file))), std::ios::app);
+                list << "vt:" << key << "\t" << result.path << "\n";
+                list.close();
+                if (!list)
+                    return makeError(err::IO_1, "vtBake: cannot record " + result.path);
+            }
+        }
+        return result;
+    };
+    if (fs::exists(out, ec)) {
+        auto f = asset::VtFile::open(out);
+        if (f && f.value()->textures().size() == count) {
+            result.cached = true;
+            return finish();
+        }
+    }
+    const auto begin = std::chrono::steady_clock::now();
+    std::vector<asset::VtBakeTexture> textures;
+    for (size_t i = 0; i < count; ++i) {
+        const auto& src = sources[i];
+        const uint32_t wrapFlag = src.wrap ? asset::kVtFlagWrap : 0;
+        auto decoded = asset::decodeImageMemory(inputs[i], src.file);
         if (!decoded)
             return decoded.error();
+        std::vector<uint8_t>().swap(inputs[i]);
         const uint32_t w = decoded.value().width, h = decoded.value().height;
         const bool color = src.usage == "color";
         asset::VtBakeTexture t;
@@ -195,24 +263,9 @@ Result<VtBakeResult> vtBake(const std::string& path, const std::vector<std::stri
         t.pixels = [image]() -> Result<std::vector<uint8_t>> { return std::move(image->data); };
         textures.push_back(std::move(t));
     }
-    out.replace_filename(out.stem().string() + std::format("-{:08x}", static_cast<uint32_t>(hash ^ (hash >> 32))) + out.extension().string());
-    VtBakeResult result;
-    result.path = out.generic_string();
-    result.textures = static_cast<uint32_t>(textures.size());
-    std::error_code ec;
-    if (fs::exists(out, ec)) {
-        auto f = asset::VtFile::open(out);
-        if (f && f.value()->textures().size() == textures.size()) {
-            result.bytes = static_cast<double>(fs::file_size(out, ec));
-            result.cached = true;
-            return result;
-        }
-    }
-    const auto begin = std::chrono::steady_clock::now();
     if (auto r = asset::bakeVtContainer(out, std::move(textures), static_cast<int>(quality)); !r) return r.error();
-    result.bytes = static_cast<double>(fs::file_size(out, ec));
     result.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
-    return result;
+    return finish();
 }
 
 Result<VtOpenInfo> vtOpen(const std::string& path) {
@@ -251,6 +304,8 @@ Result<std::vector<uint8_t>> vtTail(uint32_t id, uint32_t texture) {
 Result<std::string> vtSetBackend(uint32_t id, const std::string& backend, uint64_t poolTexture) {
     VtLoader* l = findLoader(id);
     if (!l) return makeError(err::HANDLE_1, "virtual texture container was closed or never opened");
+    if (l->pending.load() != 0)
+        return makeError(err::ASSET_1, "vtSetBackend: wait for pending page loads");
     if (backend != "auto" && backend != "cpu" && backend != "directstorage") return makeError(err::ASSET_1, "vtSetBackend: backend is auto, cpu or directstorage");
     gpu::Gpu* g = bindingContext().services ? bindingContext().services->gpu : nullptr;
     l->direct.reset();

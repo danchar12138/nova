@@ -315,6 +315,18 @@ def recorded_files(take, project):
         for line in bakes.read_text(encoding='utf-8').splitlines():
             key, _, baked = line.partition('\t')
             path = Path(baked)
+            if re.fullmatch(r'vt:[a-f0-9]{16}', key):
+                reject_linked_path(path)
+                if not path.is_file() or not path.resolve().is_relative_to(project / '.nova'):
+                    raise ValueError('missing virtual texture bake: ' + line)
+                with path.open('rb') as stream:
+                    if stream.read(4) != b'NVT1':
+                        raise ValueError('invalid virtual texture bake: ' + line)
+                name = '/vt/' + key[3:] + '.nvt'
+                previous = files.setdefault(name, path)
+                if previous != path and file_digest(previous) != file_digest(path):
+                    raise ValueError('conflicting virtual texture bakes: ' + key)
+                continue
             if (not key or not path.is_file() or path.resolve().parent != project / '.nova/cache'
                     or path.suffix not in ('.nbake', '.nbtex')):
                 raise ValueError('invalid or missing recorded bake: ' + line)
@@ -498,6 +510,8 @@ def package(opts, probes=(), binding=None):
     resources.update(files)
 
     recorded, report['baked_models'], report['recording'], expected = recording(opts, spec, stage, resources, probes)
+    # Random access streams are recorded and verified like other outputs, but live beside the archive.
+    streams = {k: recorded.pop(k) for k in list(recorded) if k.startswith('/vt/')}
     files.update(recorded)
 
     # Run the candidate before touching a previous build. A sibling directory permits same-volume renames.
@@ -508,6 +522,15 @@ def package(opts, probes=(), binding=None):
         default_run = next(iter(report['recording']['runs']), {})
         report['startup_frames'] = max(startup_frames(spec), default_run.get('requested_frames') or 0,
                                        default_run.get('sim_frames') or 0, opts.get('frames') or 0)
+        if streams:
+            folder = candidate / 'data/vt'
+            folder.mkdir(parents=True)
+            for key, source in streams.items():
+                target = folder / Path(key).name
+                shutil.copyfile(source, target)
+                if file_digest(target) != expected[key]:
+                    raise ValueError('virtual texture changed after recording: ' + key)
+            report['virtual_textures'] = {'containers': len(streams), 'bytes': sum(p.stat().st_size for p in streams.values())}
         assemble(candidate, project, name, spec, stage, files, report, expected, opts['verify'])
         symbols = out.parent / f"{name}.symbols" / f"{name}.pdb"
         symbols.parent.mkdir(exist_ok=True)
@@ -563,7 +586,7 @@ def publish_package(candidate, out, pdb, symbols, receipt, report):
 def assemble(out, project, name, spec, stage, files, report, expected, verify_requested):
     pkg = spec.get("package", {})
     runtime = report["graphics"]["runtime"]
-    (out / "data").mkdir(parents=True)
+    (out / "data").mkdir(parents=True, exist_ok=True)
     for source, rel in runtime_files(runtime):
         target = out / rel
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -589,10 +612,20 @@ def assemble(out, project, name, spec, stage, files, report, expected, verify_re
     observed = result.get('sim_frames', result.get('frames'))
     report['cache_launch'] = {'requested_frames': frames, 'sim_frames': observed}
     logs = (run_dir / 'logs/latest.jsonl')
-    missing = missing_shader(logs.read_text(encoding='utf8', errors='replace')) if logs.is_file() else None
+    launch_log = logs.read_text(encoding='utf8', errors='replace') if logs.is_file() else ''
+    missing = missing_shader(launch_log)
     if (rc != 0 or not cache_file.is_file() or result.get('result') != 'ok' or missing or
             type(observed) is not int or observed < frames):
         cause = result.get('message') or (err or text)[-1200:] or 'no code cache produced'
+        # The candidate directory is temporary. Preserve the actionable cause before it disappears.
+        for line in launch_log.splitlines():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict) and row.get('lvl') == 'error' and row.get('msg'):
+                cause = f"{cause} [{row.get('code', row.get('cat', 'engine'))}] {str(row['msg'])[:600]}"
+                break
         raise CandidateFailure(f"First launch failed at simulation frame {observed} of {frames} (exit {rc}). {cause}", missing)
     files["main.jscache"] = cache_file
     report["pak"] = write_pak(pak_path, files, expected=expected)

@@ -158,7 +158,9 @@ export class VirtualTextureSet {
     /**
      * Bakes the sources into one container (multi-threaded BC7 encoding; a few seconds per 4096 x 4096 map; skipped when the container for these sources
      * exists) and opens it. Texture `i` of the set is source `i`.
-     * `path` must be under `<project>/.nova/`; the real file name has a hash of the sources appended.
+     * Write under `<project>/.nova/`. The cache key includes source bytes and options. During packaging,
+     * exercised requests ship in `data/vt` for direct paging. Cover additional requests via `package.record`.
+     * Unrecorded requests require the original inputs and bake into the user directory on first use.
      *
      * @example
      * const set = VirtualTextureSet.bake(".nova/vt/maps.nvt", [{ file: "assets/input.png" }]);

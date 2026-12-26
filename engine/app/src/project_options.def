@@ -15,6 +15,10 @@ R"nova({
     "denoiser": {"run":"denoiser"},
     "spp": {"run":"spp", "unit":"samples/pixel"},
     "spf": {"run":"spf", "unit":"samples/frame"},
+    "toneMapping": {"run":"tonemap", "description":"Output transform (色调映射)"},
+    "vramBudget": {"type":"number", "min":0, "unit":"MB", "description":"Video memory budget (显存预算), zero for automatic"},
+    "vgBackend": {"removed":"use render.virtualGeometry.backend"},
+    "vtBackend": {"removed":"use render.virtualTextures.backend"},
     "paperWhiteNits": {"run":"paper-white", "unit":"nits"},
     "peakNits": {"run":"peak-nits", "unit":"nits", "literal":"auto"},
     "preset": {"removed":"configure render parameters explicitly"}

@@ -1,8 +1,7 @@
-import { applyRenderSettings } from "./settings";
+import { applyRenderSettings, pageBackend } from "./settings";
 import { BUILTIN_MATERIAL_DEFINES } from "./material-defines";
 // Virtual texture runtime : a fixed pool of physical BC7 pages, a page table that maps every page of every virtual
 // texture to a pool tile (or to its nearest resident coarser page), a feedback pass that tells which pages the screen needs, and the streaming that loads them.
-import { renderConfig } from "../app";
 import { NovaError } from "../errors";
 import {
     BufferUsage, ComputePipeline, GpuBuffer, GpuSampler, GpuTexture, TextureUsage, createBuffer, createComputePipeline, createSampler, createTexture,
@@ -45,11 +44,10 @@ export class VirtualTextureSettings {
     lodBias = 0;
     /** Pixels between two feedback samples in each direction (1, 2, 4, 8). */
     feedbackStep = 4;
-    /**
-     * How pages reach the pool: "auto" (DirectStorage when it is available, else the CPU), "directstorage" or "cpu".
-     * nova.json: `"render": { "vtBackend": "cpu" }`.
-     */
-    backend: "auto" | "directstorage" | "cpu" = (renderConfig.extra.vtBackend as "auto" | "directstorage" | "cpu" | undefined) ?? "auto";
+    private requestedBackend: "auto" | "directstorage" | "cpu" = "auto";
+    /** Select before streaming begins. Auto prefers DirectStorage when available. See stats.backend for the actual loader. */
+    get backend(): "auto" | "directstorage" | "cpu" { return this.requestedBackend; }
+    set backend(value: "auto" | "directstorage" | "cpu") { this.requestedBackend = pageBackend("virtualTextures", value); }
     /** Turns the system off: materials with virtual textures draw without them. */
     enabled = true;
 }
@@ -107,7 +105,6 @@ export class VirtualTextureSystem {
     private static instance: VirtualTextureSystem | null = null;
     private static normalsInstance: VirtualTextureSystem | null = null;
     private static generatedInstance: VirtualTextureSystem | null = null;
-    private static configApplied = false;
     /** The process wide system of baked virtual textures (BC7 pages streamed from containers: colours, ORM and the like; created on first use). */
     static get shared(): VirtualTextureSystem {
         return (VirtualTextureSystem.instance ??= new VirtualTextureSystem("bc7"));
@@ -142,6 +139,11 @@ export class VirtualTextureSystem {
     private constructor(private readonly kind: "bc7" | "bc5" | "generated") {
         this.runtime = kind === "generated";
         this.settings = kind === "bc5" ? VirtualTextureSystem.shared.settings : new VirtualTextureSettings();
+        if (kind === "bc7") {
+            applyRenderSettings("virtualTextures", this.settings, "poolMB", "maxTextures",
+                "pageTableMillions", "maxLoadsPerFrame", "maxPending", "maxUploadsPerFrame", "evictAfterFrames",
+                "anisotropy", "lodBias", "feedbackStep", "backend", "enabled");
+        }
         if (this.runtime) {
             const s = this.settings;
             s.poolMB = 64; s.maxTextures = 8; s.pageTableMillions = 0.1; s.maxLoadsPerFrame = 24;
@@ -201,12 +203,6 @@ export class VirtualTextureSystem {
     private init(): void {
         if (this.ready) return;
         const s = this.settings;
-        if (!this.runtime && !VirtualTextureSystem.configApplied) {
-            applyRenderSettings("virtualTextures", VirtualTextureSystem.shared.settings, "poolMB", "maxTextures",
-                "pageTableMillions", "maxLoadsPerFrame", "maxPending", "maxUploadsPerFrame", "evictAfterFrames",
-                "anisotropy", "lodBias", "feedbackStep", "backend", "enabled");
-            VirtualTextureSystem.configApplied = true;
-        }
         const bytesPerTexel = this.runtime ? 4 : 1;   // BC7 and BC5 are one byte per texel, the runtime generated pool is RGBA8
         const poolMB = this.kind === "bc7" ? s.poolMB * 2 / 3 : this.kind === "bc5" ? s.poolMB / 3 : s.poolMB;
         const tailBytes = this.runtime ? 21844 : TAIL_BYTES;
@@ -455,12 +451,7 @@ export class VirtualTextureSystem {
     private backendOf(set: VtHandle): string {
         let b = this.backends.get(set.id);
         if (b === undefined) {
-            try {
-                b = set.setBackend(this.settings.backend, this.pool.id);
-            } catch (e) {
-                if (this.settings.backend === "directstorage") throw e;
-                b = "cpu";
-            }
+            b = set.setBackend(this.settings.backend, this.pool.id);
             this.backends.set(set.id, b);
             this.stats.backend = b;
         }

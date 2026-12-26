@@ -35,18 +35,28 @@ def config_lookup(query, script=None):
         data['fields'] = fields
     if section == 'render':
         data['extensions'] = 'Additional keys pass through renderConfig.extra. Script settings apply when their consumer runs.'
-        if not key or key not in fields:
-            if script is None:
-                if not node_exe() or not tsc_js():
+        if script is None:
+            if not node_exe() or not tsc_js():
+                if not key or key not in fields:
                     data['script_fields_unavailable'] = 'requires local Node and TypeScript'
-                    return data
+                return data
+            try:
                 script = typescript_lookup(query)
-            if not key:
-                data['script_fields'] = script['script_fields']
-            elif script['total']:
-                return script
-            else:
+            except (ValueError, subprocess.TimeoutExpired) as exc:
+                if key and key not in fields:
+                    raise
+                data['script_fields_unavailable'] = str(exc)[:300]
+                return data
+        if not key:
+            data['script_fields'] = [k for k in script['script_fields'] if k not in fields]
+        elif key in fields:
+            if script.get('binding'):
+                data['binding'] = script['binding']
                 data['next'].update(script['next'])
+        elif script['total']:
+            return script
+        else:
+            data['next'].update(script['next'])
     return data
 
 

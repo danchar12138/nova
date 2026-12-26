@@ -31,6 +31,7 @@ export { LightGrid, MAX_CULLED_LIGHTS, type LightCullingMode } from "./lights";
 export { Atmosphere, AerialPerspective, type TimeOfDayOptions, type SkyInputs } from "./atmosphere";
 export { FogDensityGrid } from "./fogpack";
 export { VolumetricFog, FogVolume, MAX_FOG_VOLUMES, type FogVolumeOptions, type FogInputs } from "./fog";
+export { VirtualGeometrySettings, VirtualGeometrySystem, type VirtualGeometryStats } from "./vgeo";
 export { VirtualTextureSystem, VirtualTextureSettings, type VirtualTextureStats } from "./vtex";
 export { Caustics, isCausticCaster, CAUSTIC_MAX_ROUGHNESS, type CausticStats, type CausticBox, type CausticLight, type CausticScene } from "./caustics";
 

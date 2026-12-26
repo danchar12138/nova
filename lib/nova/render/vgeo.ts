@@ -1,7 +1,6 @@
-import { applyRenderSettings } from "./settings";
+import { applyRenderSettings, pageBackend } from "./settings";
 // Virtualized geometry runtime: residency of the streamed cluster pages, the GPU traversal of the
 // cluster DAGs, the mesh shader raster pass that writes the renderer's visibility buffer, and the table the material resolve reads.
-import { renderConfig } from "../app";
 import { NovaError } from "../errors";
 import { BufferUsage, ComputePipeline, GraphicsPipeline, GpuBuffer, GpuTexture, TextureUsage, createBuffer, createComputePipeline, createGraphicsPipeline, createTexture, videoMemory } from "../gpu";
 import { Matrix4 } from "../math";
@@ -42,12 +41,10 @@ export class VirtualGeometrySettings {
     evictAfterFrames = 8;
     /** Wait for every requested page each frame (deterministic captures and tests; slow). */
     blocking = false;
-    /**
-     * How pages reach the pool: "auto" (DirectStorage when it is available, else the CPU), "directstorage" or "cpu".
-     * nova.json: `"render": { "vgBackend": "cpu" }`. "cpu" avoids the GPU decompression meta command, a workaround for the rare device removal
-     * seen under VRAM pressure  at a lower page throughput.
-     */
-    backend: "auto" | "directstorage" | "cpu" = (renderConfig.extra.vgBackend as "auto" | "directstorage" | "cpu" | undefined) ?? "auto";
+    private requestedBackend: "auto" | "directstorage" | "cpu" = "auto";
+    /** Select before streaming begins. Auto prefers DirectStorage when available. See stats.backend for the actual loader. */
+    get backend(): "auto" | "directstorage" | "cpu" { return this.requestedBackend; }
+    set backend(value: "auto" | "directstorage" | "cpu") { this.requestedBackend = pageBackend("virtualGeometry", value); }
     /** Turns the whole system off (virtual meshes are not drawn). */
     enabled = true;
     /** Hierarchical occlusion culling of clusters (two passes against a depth pyramid). */
@@ -73,7 +70,7 @@ export interface VirtualGeometryStats {
     poolPages: number;
     poolBytes: number;
     pendingLoads: number;
-    /** "directstorage" or "cpu". */
+    /** Actual loader, empty until the pool is bound. */
     backend: string;
     pagesLoaded: number;
     pagesEvicted: number;
@@ -109,7 +106,7 @@ export class VirtualGeometrySystem {
     readonly settings = new VirtualGeometrySettings();
     readonly stats: VirtualGeometryStats = {
         instances: 0, clusters: 0, triangles: 0, visited: 0, frustumCulled: 0, occluded: 0, blocked: 0, overflow: false, residentPages: 0, poolPages: 0, poolBytes: 0,
-        pendingLoads: 0, backend: "cpu", pagesLoaded: 0, pagesEvicted: 0, pagesFailed: 0, stableFrames: 0,
+        pendingLoads: 0, backend: "", pagesLoaded: 0, pagesEvicted: 0, pagesFailed: 0, stableFrames: 0,
     };
 
     /** Video memory budget in MB (set by the renderer); the automatic pool size is derived from it. */

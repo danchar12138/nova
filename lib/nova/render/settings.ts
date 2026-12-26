@@ -3,6 +3,13 @@ import { NovaError } from "../errors";
 
 /** @internal The actual write list also drives API discovery. Only claim keys inside the named group. */
 export function applyRenderSettings<T extends object>(group: string, target: T, ...keys: (keyof T & string)[]): void {
+    if (!group) {
+        // Native project fields have already been checked. Use the public setters for conversions
+        // and capability checks. Never assign unrelated project data from the open render section.
+        for (const key of keys) if (Object.hasOwn(renderConfig.extra, key))
+            target[key] = renderConfig.extra[key] as T[typeof key];
+        return;
+    }
     const options = renderConfig.extra[group];
     if (options === undefined) return;
     const path = `render.${group}`;
@@ -22,4 +29,10 @@ export function applyRenderSettings<T extends object>(group: string, target: T, 
         }
     }
     Object.assign(target, options);
+}
+
+/** @internal Both streaming systems accept the same explicit backends. Only auto authorizes a hardware choice. */
+export function pageBackend(group: string, value: unknown) {
+    if (value === "cpu" || value === "auto" || value === "directstorage") return value;
+    throw new NovaError("NV-RENDER-0001", `render.${group}.backend expects auto, cpu or directstorage. See nova api nova.json.render.${group}.backend`);
 }

@@ -133,6 +133,44 @@ class PackageDestinationTests(unittest.TestCase):
             else:
                 self.assertIsNone(prepared)
 
+    @unittest.skipUnless((pkg.REPO / 'build/dev/bin/nova.exe').is_file(), 'requires Dev')
+    def test_virtual_texture_recording_tracks_source_bytes_and_keeps_runtime_overrides(self):
+        import numpy as np
+        from .pngio import write_png
+        image = self.project / 'input.png'
+        (self.project / 'nova.json').write_text(json.dumps({'render': {'virtualTextures': {
+            'enabled': False, 'backend': 'cpu', 'poolMB': 6, 'lodBias': 1.75}}}), encoding='utf8')
+        (self.project / 'src/main.ts').write_text("""import {VirtualTextureSystem,VirtualTextureSet} from 'nova';
+            const set = VirtualTextureSet.bake('.nova/vt/color.nvt', [{file:'input.png'}]);
+            const vt = VirtualTextureSystem.shared, t = set.texture(0);
+            if (vt.settings.lodBias !== 1.75 || vt.slotWord(t) !== null) throw Error('late settings');
+            vt.settings.enabled = true; vt.settings.lodBias = .375;
+            if (vt.slotWord(t) === null || vt.settings.lodBias !== .375) throw Error('override lost');
+            set.dispose();""", encoding='utf8')
+        take = self.root / 'take'
+        cache = take / 'rec/shadercache'
+        cache.mkdir(parents=True)
+        (cache / 'pipelines.txt').touch()
+        log = take / 'bakes.txt'
+        paths = []
+        for level in (0, 0, 255):
+            write_png(image, np.full((128,128,3), level, dtype=np.uint8))
+            # Same length, same timestamp. PNG permits trailing data after IEND.
+            image.write_bytes(image.read_bytes().ljust(1024, b'\0'))
+            os.utime(image, (1700000000,1700000000))
+            rc, _, _, err = pkg.run_exe(pkg.REPO/'build/dev/bin/nova.exe', ['run', str(self.project),
+                'headless=1','ctl=0','hot=0','frames=1','res=32x32'], env=dict(os.environ, NOVA_RECORD_BAKES=str(log)))
+            self.assertEqual(rc, 0, err[-1000:])
+            paths.append(log.read_text(encoding='utf8').splitlines()[-1].split('\t'))
+            if level == 0:
+                files, _ = pkg.recorded_files(take, self.project)
+                self.assertEqual(files['/vt/' + paths[-1][0][3:] + '.nvt'], Path(paths[-1][1]))
+        self.assertEqual(paths[0], paths[1])
+        self.assertEqual(paths[1][0], paths[2][0])
+        self.assertNotEqual(paths[1][1], paths[2][1])
+        with self.assertRaisesRegex(ValueError, 'conflicting virtual texture'):
+            pkg.recorded_files(take, self.project)
+
     def test_recording_generation_is_complete_or_unchanged(self):
         opts = pkg.parse([str(self.project)])
         stage = self.project / '.nova/package-stage'

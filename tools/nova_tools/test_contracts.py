@@ -275,6 +275,25 @@ print(json.dumps(list(root['commands'])))
             with self.assertRaises(ValueError):
                 cli.normalize('run', ['res=' + value])
 
+    def test_render_setters_link_the_same_project_rule_to_the_runtime_member(self):
+        prefix = 'nova.json.render.'
+        names = ['toneMapping', 'vramBudget', 'peakNits', 'paperWhiteNits', 'denoiser',
+                 'virtualGeometry.backend', 'virtualTextures.backend']
+        fields = self.invoke('api', 'batch', *(prefix + k for k in names))['results']
+        members = [r['next']['declaration'][1] for r in fields]
+        self.assertEqual(members, ['Renderer.' + k for k in names[:5]] +
+                         ['VirtualGeometrySettings.backend', 'VirtualTextureSettings.backend'])
+        self.assertEqual(fields[0]['rule']['run'], 'tonemap')
+        self.assertEqual(fields[1]['rule']['min'], 0)
+        for key, row in zip(names, self.invoke('api', 'batch', *members)['results']):
+            self.assertEqual(row['matches'][0]['next']['config'], ['api', prefix + key])
+        config = self.invoke('api', 'nova.json.render')
+        self.assertFalse(set(config['script_fields']).intersection(config['fields']))
+        with patch.object(cmd_api, 'typescript_lookup', side_effect=ValueError('syntax error')):
+            rule = cmd_api.config_lookup(prefix + 'toneMapping')
+            self.assertEqual(rule['rule']['run'], 'tonemap')
+            self.assertEqual(rule['script_fields_unavailable'], 'syntax error')
+
     def test_script_settings_follow_runtime_writes_in_both_directions(self):
         prefix = 'nova.json.render.'
         render = self.invoke('api', 'nova.json.render')
@@ -313,12 +332,16 @@ print(json.dumps(list(root['commands'])))
                 if (r.ssr.source !== 'current' || new ScreenSpaceReflections().source !== 'previous' ||
                     r.ao.radius !== 1.25 || r.gi.counts[1] !== 7 || r.reference.maxRadiance !== 3 ||
                     r.restir.candidates !== 6 || r.virtualGeometry.settings.errorPixels !== 2 ||
+                    r.virtualTextures.settings.enabled || r.virtualTextures.settings.lodBias !== 1.75 ||
+                    r.virtualTextures.settings.backend !== 'cpu' || r.virtualGeometry.settings.backend !== 'cpu' ||
                     renderConfig.extra.custom.value !== 9) throw Error('script setting lost');
                 r.dispose();""", encoding='utf8')
             render = dict(ssr={'source': 'current'}, ao={'radius': 1.25}, gi={'counts': [8, 7, 8]},
-                          reference={'maxRadiance': 3}, restir={'candidates': 6}, virtualGeometry={'errorPixels': 2}, custom={'value': 9})
+                          reference={'maxRadiance': 3}, restir={'candidates': 6}, virtualGeometry={'errorPixels': 2, 'backend': 'cpu'},
+                          virtualTextures={'enabled': False, 'lodBias': 1.75, 'backend': 'cpu'}, custom={'value': 9})
             for group, options in [('', {}), ('gi', {'frames': 13}), ('gi', {'counts': [8, 7]}), ('ao', {'enabled': 'yes'}),
-                                   ('restir', {'candidate': 8}), ('reference', {'maxRadaince': 2}), ('ssr', {'reset': 1})]:
+                                   ('virtualTextures', {'backend': 'gpu'}), ('virtualGeometry', {'backend': 'invalid'}),
+                                   ('virtualTextures', {'anisotropic': 1}), ('restir', {'candidate': 8}), ('reference', {'maxRadaince': 2}), ('ssr', {'reset': 1})]:
                 with self.subTest(group=group, options=options):
                     path.write_text(json.dumps({'render': {**render, **({group: options} if group else {})}}), encoding='utf8')
                     rc, _, err = run_engine(project, ['headless=1', 'frames=1', 'hot=0', 'ctl=0', 'res=96x64'])
@@ -339,6 +362,8 @@ print(json.dumps(list(root['commands'])))
                                ('render.mode', 'bad'), ('render.hdr', 1), ('render.frameGeneration', '5x'),
                                ('render.denoiser', 'bogus'), ('render.spf', -1), ('render.spp', 1000001),
                                ('render.spf', 0.5), ('render.peakNits', 79), ('render.paperWhiteNits', True),
+                               ('render.toneMapping', 'bad'), ('render.toneMapping', 8), ('render.vramBudget', -1),
+                               ('render.vramBudget', '1024'), ('render.vtBackend', 'cpu'), ('render.vgBackend', 'cpu'),
                                ('render.reflex', 1), ('render.vsync', 'off'), ('window.width', 0),
                                ('window.height', 16385), ('window.mode', 'invalid'), ('window.wdith', 800)]:
                 section, name = key.split('.')
@@ -354,12 +379,17 @@ print(json.dumps(list(root['commands'])))
                     self.assertIn(key, result['message'])
             spec = {'window': {'width': 96, 'height': 64, 'mode': 'windowed'},
                     'render': {'reflex': False, 'peakNits': 'auto', 'paperWhiteNits': 203.5, 'spp': 0, 'spf': 1,
-                               'vsync': True, 'quality': 'balanced', 'frameGeneration': 'off', 'myPass': {'id': 3}}}
+                               'toneMapping': 'agx', 'vramBudget': 1024.25, 'vsync': True, 'quality': 'balanced', 'frameGeneration': 'off', 'myPass': {'id': 3}}}
             path.write_text(json.dumps(spec), encoding='utf8')
-            (project / 'src/main.ts').write_text('import {renderConfig} from "nova"; '
-                'if (renderConfig.extra.myPass.id !== 3) throw Error("extension lost");', encoding='utf8')
+            (project / 'src/main.ts').write_text("""import {Renderer, renderConfig, Scene, PerspectiveCamera} from 'nova';
+                const renderer = new Renderer(); renderer.render(new Scene(), new PerspectiveCamera());
+                const snap = renderer.graphicsSnapshot();
+                if (renderConfig.extra.myPass.id !== 3 || renderer.paperWhiteNits !== 203.5 ||
+                    snap.vramBudgetMB !== 1024.25 || snap.videoMemory.budgetMB !== 1024.25 ||
+                    snap.toneMapping !== (renderConfig.quality === 'balanced' ? 'agx' : 'none')) throw Error('config lost');
+                renderer.dispose();""", encoding='utf8')
             self.assertEqual(check_nova_json(project), [])
-            for overrides, size, quality in [([], [96, 64], 'balanced'), (['res=64x48', 'quality=ultra'], [64, 48], 'ultra')]:
+            for overrides, size, quality in [([], [96, 64], 'balanced'), (['res=64x48', 'quality=ultra', 'tonemap=none'], [64, 48], 'ultra')]:
                 rc, result, err = run_engine(project, [*args, *overrides])
                 self.assertEqual(rc, 0, err[-1200:])
                 self.assertEqual(result['display']['requested']['size_px'], size)

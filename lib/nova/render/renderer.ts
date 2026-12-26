@@ -274,10 +274,11 @@ export class Renderer {
     private scaleOverride: number | undefined;
     private upscalerName: Upscaler = "taa";
     private qualityName: UpscalerQuality = "quality";
-    private toneOp = tone(renderConfig.extra.toneMapping === undefined ? ACES2ToneMapping : renderConfig.extra.toneMapping);
-    /** Output transform. Invalid choices throw before changing the current operator. */
+    private toneOp = tone(ACES2ToneMapping);
+    /** Output transform. Set a {@link ToneMapping} constant or a tonemap name (see the linked config choices).
+     * Reads return the numeric constant. {@link Renderer.graphicsSnapshot} reports the name. */
     get toneMapping(): ToneMapping { return this.toneOp[1]; }
-    set toneMapping(value: ToneMapping) { this.toneOp = tone(value); }
+    set toneMapping(value: ToneMapping | typeof TONES[number][0]) { this.toneOp = tone(value); }
     /** Multiplier applied to scene radiance before tone mapping (Three.js `toneMappingExposure`). */
     toneMappingExposure = 1;
     /** Anti-aliasing (抗锯齿、远景细线、几何覆盖). "taa" uses history, "none" disables it. In raster supply shifts in render
@@ -625,7 +626,7 @@ export class Renderer {
      */
     get paperWhiteNits(): number { return this.paperWhite; }
     set paperWhiteNits(value: number) { this.paperWhite = checkedNits("paperWhiteNits", value, 20, 1000); }
-    private paperWhite = renderConfig.extra.paperWhiteNits === undefined ? 203 : checkedNits("paperWhiteNits", renderConfig.extra.paperWhiteNits, 20, 1000);
+    private paperWhite = 203;
     /**
      * Peak brightness in nits (80..10000) that HDR highlights roll off toward. Default: the display's reported peak when it is in HDR10 mode,
      * else 1000. `nova.json` `"render": { "peakNits": 1500 }` (or `"auto"`), `nova ctl set render.peakNits=1500`. Values at or below `paperWhiteNits` leave no headroom (the SDR curve).
@@ -634,9 +635,11 @@ export class Renderer {
      * renderer.peakNits = 1500;   // an HDR display that reaches 1500 nits in a small highlight
      */
     get peakNits(): number { return this.peak; }
-    set peakNits(value: number) { this.peak = checkedNits("peakNits", value, 80, 10000); }
-    private peak = renderConfig.extra.peakNits === undefined || renderConfig.extra.peakNits === "auto"
-        ? (renderConfig.displayPeakNits >= 400 && renderConfig.displayPeakNits <= 10000 ? renderConfig.displayPeakNits : 1000) : checkedNits("peakNits", renderConfig.extra.peakNits, 80, 10000);
+    set peakNits(value: number | "auto") { this.peak = value === "auto" ? this.displayPeak : checkedNits("peakNits", value, 80, 10000); }
+    private get displayPeak(): number {
+        return renderConfig.displayPeakNits >= 400 && renderConfig.displayPeakNits <= 10000 ? renderConfig.displayPeakNits : 1000;
+    }
+    private peak = this.displayPeak;
     /** HDR output encoding of the run: "scrgb" (default with `hdr=on`) or "pq" (`hdr=pq`, HDR10 code values of Rec.2020, 16-bit PNG screenshots). */
     readonly hdrFormat: "scrgb" | "pq" = renderConfig.hdrFormat;
     private dfg!: GpuTexture;
@@ -760,7 +763,7 @@ export class Renderer {
         this.upscalerName = requested;
         applyRenderSettings("ssr", this.ssr, "enabled", "source", "maxDistance", "maxSteps");
         this.ssr.validate();
-        this.denoiser = (renderConfig.extra.denoiser as "auto" | "rr" | "nrd" | undefined) ?? "auto";
+        applyRenderSettings("", this, "toneMapping", "vramBudget", "paperWhiteNits", "peakNits", "denoiser");
         if (this.upscalerName === "off") this.antialiasing = "none";
         this.qualityName = options.quality === undefined ? renderConfig.quality : options.quality;
         this.scale = this.computeScale();
@@ -962,7 +965,7 @@ export class Renderer {
     }
 
     private budgetMs = 0;
-    private vramBudgetMb = Number(renderConfig.extra.vramBudget ?? 0) || 0;
+    private vramBudgetMb = 0;
     private vramChecked = -100;
     /** Video memory usage and budget (MB). `degraded` is a legacy name for budget pressure, not a resolution change. */
     readonly videoMemory = { usageMB: 0, budgetMB: 0, degraded: false };
@@ -972,13 +975,19 @@ export class Renderer {
      * virtual geometry pool sizing. Subsequent pressure is reported and does not shrink the pool or change render scale.
      */
     get vramBudget(): number { return this.vramBudgetMb; }
-    set vramBudget(megabytes: number) { this.vramBudgetMb = Number.isFinite(megabytes) && megabytes > 0 ? megabytes : 0; }
+    set vramBudget(megabytes: number) {
+        if (!Number.isFinite(megabytes) || megabytes < 0)
+            throw new NovaError("NV-RENDER-0001", "vramBudget expects a non-negative finite number of MB, 0 for automatic");
+        if (this.vramBudgetMb === megabytes) return;
+        this.vramBudgetMb = megabytes;
+        this.vramChecked = -100;
+    }
 
     private updateVideoMemory(): void {
         if (this.frameIndex - this.vramChecked < 16) return;
-        this.vramChecked = this.frameIndex;
         let info;
         try { info = videoMemory(); } catch { return; }
+        this.vramChecked = this.frameIndex;
         const budget = this.vramBudgetMb > 0 ? this.vramBudgetMb : info.budgetMB * 0.8;
         const vm = this.videoMemory;
         vm.usageMB = info.usageMB;
@@ -1345,6 +1354,10 @@ export class Renderer {
             ao,
             /** Actual float32 input to the separate visibility pass. */
             aoRadiusMeters: ao ? Math.fround(this.ao.radius) : null,
+            /** Requested budget in MB. Zero selects automatic sizing. See {@link Renderer.vramBudget}. */
+            vramBudgetMB: this.vramBudget,
+            /** Last successful device reading, refreshed every sixteen frames or after a budget change. */
+            videoMemory: this.vramChecked < 0 ? null : Object.freeze({ ...this.videoMemory, ageFrames: this.frameIndex - 1 - this.vramChecked }),
             toneMapping: this.toneOp[0], requestedMode: renderConfig.mode, mode: this.modeName, packageModes: renderConfig.packageModes,
             upscaler: reference || this.lookData ? "off" : vendor ? this.upscalerName : this.temporal ? "taa" : this.upscaling ? "spatial" : "off",
             /** Linear HDR area reduction or null. See {@link Renderer.renderScale}. */
