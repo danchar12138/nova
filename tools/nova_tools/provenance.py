@@ -114,6 +114,8 @@ def _inputs(root, copies):
                 raise ValueError('invalid FidelityFX header path: ' + name)
             files.add(SDK + 'fidelityfx/' + name)
     binary = set(copies.values()) | {SDK + path for path in LIBS}
+    if (root / SDK / 'kit').exists():
+        binary.add(SDK + 'kit/bin/cmcldeps.exe')
     with ThreadPoolExecutor(max_workers=4) as pool:
         jobs = {name: pool.submit(file_digest, root / name) for name in binary}
         prefix = str(root) + os.sep

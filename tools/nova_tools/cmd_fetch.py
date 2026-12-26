@@ -145,9 +145,10 @@ def restore(root, *, binaries=True):
             joined.seek(0)
             _extract(joined, deps, {'.': dest})
         installs.append(name)
-    if not (deps / 'kit').exists():
-        _extract(_archive(third, locks, 'kit'), deps, {'.': deps / 'kit'})
-        installs.append('kit')
+    for key in ('kit', 'analysis'):
+        if not (deps / key).exists():
+            _extract(_archive(third, locks, key), deps, {'.': deps / key})
+            installs.append(key)
     if binaries and 'windows-x64' in locks:
         installs.extend(restore_release(root, locks))
     return installs

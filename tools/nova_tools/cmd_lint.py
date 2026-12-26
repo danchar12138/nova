@@ -155,7 +155,7 @@ def check_content_boundary(root, findings):
     if sealed.is_file():
         import hashlib
         locks = json.loads(sealed.read_bytes())
-        for key in ('sources', 'kit', 'python', 'windows-x64'):
+        for key in ('sources', 'kit', 'python', 'analysis', 'windows-x64'):
             if key == 'windows-x64' and key not in locks:
                 continue
             name = f'third_party/vendor/{key}.zip'

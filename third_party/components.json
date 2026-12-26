@@ -242,7 +242,7 @@
     "version": "4.4.5",
     "license": "BSD-3-Clause",
     "source": "https://pypi.org/project/cmake/4.4.5/",
-    "pin": "f1594416a611f9ade151c64c0e7a79d1311751a76029776027e0d3273107c2f4",
+    "pin": "705c9c5e31a6429ea617fe32d0b1bc674774b7b42121a6d68fe125046b96e9d2",
     "file": "third_party/vendor/kit.zip",
     "development": true
   },
@@ -251,7 +251,7 @@
     "version": "1.13.2",
     "license": "Apache-2.0",
     "source": "https://pypi.org/project/ninja/1.13.2/",
-    "pin": "f1594416a611f9ade151c64c0e7a79d1311751a76029776027e0d3273107c2f4",
+    "pin": "705c9c5e31a6429ea617fe32d0b1bc674774b7b42121a6d68fe125046b96e9d2",
     "file": "third_party/vendor/kit.zip",
     "development": true
   }
