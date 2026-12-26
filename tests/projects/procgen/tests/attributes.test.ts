@@ -35,6 +35,20 @@ function verify(g: BufferGeometry, cuts = 0) {
 }
 
 describe("editable attributes",()=>{
+    it("requires an explicit resolution of custom values at a dissolved seam",()=>{
+        const g = paint(EditableMesh.extrude(square,1,{holes:[hole]}).toGeometry());
+        const input = EditableMesh.fromGeometry(g), ids = input.coplanarFaces(0);
+        verify(input.dissolveFaces(ids).mesh.toGeometry());
+        const samples = input.toGeometry();
+        samples.setAttribute("label",new BufferAttribute(samples.attributes.faceId.array.slice(),1));
+        const edit = EditableMesh.fromGeometry(samples);
+        expect(()=>edit.dissolveFaces(ids)).toThrow("ambiguous label");
+        const {mesh,faceId} = edit.dissolveFaces(ids,{materialId:9,interpolate:{label:()=>[33]}});
+        expect(mesh.toMaterialGroups().get(9)!.attributes.label.array.every(v=>v===33)).toBe(true);
+        edit.setMaterial([ids[0]],24);
+        expect(mesh.face(faceId).materialId).toBe(9);
+    });
+
     it("preserves raw seam samples through import, hole wall creation, splitting, merging and subdivision",()=>{
         for (const region of [true,false]) {
             const source = paint(EditableMesh.extrude(square,1,{holes:[hole]}).toGeometry());

@@ -37,6 +37,50 @@ function volume(mesh: EditableMesh, flat = true): number {
 }
 
 describe("editable solids", () => {
+    it("edits a triangulated annulus without internal walls or losing the selected faces", () => {
+        const make = () => EditableMesh.extrude(box(-3,-3,6),2,{holes:[box(-1,-1,2)]});
+        const solid = make(), cap = solid.triangulateFaces([0]).reverse();
+        const before = solid.toStaticMesh();
+        expect(()=>solid.bevelFace(cap,1.1,1,3)).toThrow("flips");
+        expect(solid.toStaticMesh()).toEqual(before);
+        for (const i of cap) solid.setMaterial([i],i+1);
+        const sides = solid.bevelFace(cap,.5,1,8);
+        expect(sides.length).toBe(64);
+        expect(solid.coplanarFaces(0).length).toBe(cap.length);
+        for (const i of cap) expect(solid.face(i).materialId).toBe(i+1);
+        for (const i of sides) expect(cap.includes(solid.face(i).materialId-1)).toBe(true);
+        const reference = make();
+        reference.bevelFace(0,.5,1,8);
+        expect(volume(solid,false)).toBeCloseTo(volume(reference,false),5);
+        expect(solid.insetFace(cap,.1).length).toBe(8);
+        expect(volume(solid,false)).toBeCloseTo(volume(reference,false),5);
+    });
+
+    it("replaces diagonals after repeated cuts, then rounds both openings and the outline", () => {
+        const circle = (cx:number,r:number,n:number) => Array.from({length:n},(_,i):[number,number] =>
+            [cx+r*Math.cos(i*Math.PI*2/n),r*Math.sin(i*Math.PI*2/n)]);
+        const outer = circle(0,1.65,96), holes = [circle(0,.48,48),circle(1.09,.16,20)];
+        let cut = EditableMesh.extrude(outer,.32).setMaterial([0],9);
+        for (const hole of holes) cut = cut.boolean(EditableMesh.extrude(hole,.76),"subtract");
+        const hit = new Raycaster(new Vector3(-1,0,2)).intersectObject(new Mesh(cut.toGeometry()))[0];
+        const ids = cut.coplanarFaces(hit.faceId!), before = cut.toStaticMesh();
+        const {mesh,faceId,faceIds,vertexIds} = cut.dissolveFaces(ids);
+        expect(mesh.face(faceId).rings.length).toBe(3);
+        expect(mesh.face(faceId).materialId).toBe(9);
+        expect(ids.every(i=>faceIds[i]===faceId)).toBe(true);
+        expect(new Set(faceIds).size).toBe(mesh.faceCount);
+        for (const [i,k] of vertexIds.entries()) if (k>=0) expect(mesh.vertex(k)).toEqual(cut.vertex(i));
+        expect(volume(mesh)).toBeCloseTo(volume(cut),5);
+        mesh.bevelFace(faceId,.145,.145,6);
+        const reference = EditableMesh.extrude(outer,.32,{holes});
+        reference.bevelFace(0,.145,.145,6);
+        expect(volume(mesh,false)).toBeCloseTo(volume(reference,false),5);
+        expect(mesh.toGeometry({requireUvArea:true}).uvPrecision.first).toBe(undefined);
+        expect(cut.toStaticMesh()).toEqual(before);
+        mesh.setMaterial([0],33);
+        expect(cut.face(0).materialId===33).toBe(false);
+    });
+
     it("combines overlapping solids with source-face provenance and a closed collider", () => {
         const left = EditableMesh.extrude(box(0, 0, 2), 2);
         const right = EditableMesh.extrude(box(1, 0, 2), 2);

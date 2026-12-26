@@ -122,3 +122,18 @@ it("skin field > rounded strips preserve joint weights across normal and materia
     }
     expect(EditableMesh.fromGeometry(mesh,{polygons:true}).isClosed).toBe(true);
 });
+
+it("skin field > compacts interior poles and keeps boundary weights when dissolving a gridded surface", () => {
+    const sheet = EditableMesh.fromGeometry(bind(new PlaneGeometry(2,2,2,2)),{allowBoundary:true});
+    const ids = sheet.coplanarFaces(0);
+    sheet.setMaterial([0],2);
+    expect(()=>sheet.dissolveFaces(ids)).toThrow("mixed materials");
+    const {mesh,faceId,vertexIds} = sheet.dissolveFaces(ids,{materialId:6});
+    expect(mesh.faceCount).toBe(1);
+    expect(mesh.face(faceId).materialId).toBe(6);
+    expect(mesh.vertexCount).toBe(8);
+    expect(vertexIds.filter(k=>k===-1).length).toBe(1);
+    check(mesh.toGeometry());
+    mesh.extrudeFace(faceId,.3);
+    check(mesh.toGeometry());
+});

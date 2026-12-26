@@ -5,7 +5,7 @@ import { JointWeights, SkinBuilder } from "../scene/skin-weights";
 import { controlFaces, convexParts } from "../scene/control-faces";
 import { Vector3 } from "../math/vector";
 import { BufferAttribute, BufferGeometry, type TypedArray } from "../scene/geometry";
-import { invalid, offsetLoop, outlineLoops, triangulateFace } from "./polygon";
+import { area2, invalid, offsetLoop, outlineLoops, triangulateFace } from "./polygon";
 import type { XY } from "./polygon";
 
 type Outline = readonly XY[];
@@ -26,7 +26,7 @@ interface Face {
     sourceFace: number;
 }
 
-/** Project rules for custom attributes (自定义通道) on {@link EditableMesh.boolean} and {@link EditableMesh.fillBoundary}.
+/** Project rules for custom attributes (自定义通道) on {@link EditableMesh.boolean}, {@link EditableMesh.fillBoundary} and {@link EditableMesh.dissolveFaces}.
  * Return one raw tuple of the original width and storage range. Values are detached, position is in local metres.
  * Cuts supply three triangle corners and barycentric weights, or two empty lists for a missing operand channel.
  * Caps supply the two adjacent boundary samples and no weights. Return null to keep the standard interpolation
@@ -284,15 +284,13 @@ function inherit(face: Face, parent: Face): void {
     face.materialId = parent.materialId;
 }
 
-function walls(vertices: Vector3[], bottom: number[][], top: number[][], firstId: number, parent?: Face): Face[] {
+function walls(vertices: Vector3[], bottom: number[][], top: number[][], firstId: number): Face[] {
     const sides: Face[] = [];
-    let offset = 0;
     for (const [l, ring] of bottom.entries()) {
         for (const [i, a] of ring.entries()) {
             const j = (i + 1) % ring.length, b = ring[j], c = top[l][j], d = top[l][i];
-            sides.push(wall(vertices, a,b,c,d, firstId + sides.length, parent, offset+i, offset+j));
+            sides.push(wall(vertices, a,b,c,d, firstId + sides.length));
         }
-        offset += ring.length;
     }
     return sides;
 }
@@ -693,7 +691,7 @@ export class EditableMesh {
     /** Edge-connected coplanar selection (共面选区) from a picked faceId. Tolerance in metres.
      * Defaults to float32 coordinate precision for imported surfaces, otherwise arithmetic roundoff.
      * Use 0 for strict comparison. Faces must agree in orientation within 0.01 radians.
-     * Pass the returned IDs to {@link EditableMesh.extrudeRegion} or {@link EditableMesh.setMaterial}. */
+     * Pass the returned IDs to {@link EditableMesh.bevelFace}, {@link EditableMesh.insetFace}, {@link EditableMesh.extrudeRegion} or {@link EditableMesh.setMaterial}. */
     coplanarFaces(id: number, tolerance?: number): number[] {
         const seed = this.getFace(id), neighbour = this.topology().neighbour;
         // A picked sliver can have a noisy normal. Walk to a wider adjacent reference
@@ -738,22 +736,104 @@ export class EditableMesh {
      * @example const ids = solid.coplanarFaces(hit.faceId!); solid.extrudeRegion(ids, 0.02);
      */
     extrudeRegion(ids: readonly number[], distance: number, tolerance?: number): number[] {
+        positive(distance, ids[0] ?? null, "distance");
+        return this.raise(ids, 0, distance, 1, tolerance);
+    }
+
+    /** Extrude one mesh face (沿法线向外挤出单个面) by positive metres along its outward normal. Returns the new wall IDs. */
+    extrudeFace(id: number, distance: number): number[] {
+        positive(distance, id, "distance");
+        return this.raise([id], 0, distance, 1);
+    }
+
+    /** Inset a face or coplanar region (区域内缩) in its plane by positive metres, expanding holes.
+     * Returns the new rim IDs. Same selection and topology constraints as {@link EditableMesh.bevelFace}. */
+    insetFace(selection: number | readonly number[], width: number): number[] {
+        const ids = typeof selection === "number" ? [selection] : selection;
+        positive(width, ids[0] ?? null, "width");
+        return this.raise(ids, width, 0, 1);
+    }
+
+    /** Raise a chamfer or rounded rim (区域倒角、圆角) on a face or coplanar selection including holes.
+     * Width is the final inset and height is added along the normal, both in metres. One segment is flat.
+     * Multiple segments sample a quarter ellipse from vertical to horizontal, with mitered corners.
+     * Use {@link smoothNormals} with source:"corners" across seams. Returns IDs by segment then exposed
+     * edge in selection order. Internal edges stay internal. Cap IDs and imported corner samples follow
+     * the deformed faces. Interior vertices rise without lateral displacement. An inverted triangle or
+     * collapsed boundary fails the edit. Use {@link EditableMesh.dissolveFaces} to replace unsuitable diagonals.
+     * Requires clearance for the full sweep. Does not trim adjacent walls.
+     * @example const rim = cut.bevelFace(cut.coplanarFaces(hit.faceId!), 0.01, 0.01, 6);
+     */
+    bevelFace(selection: number | readonly number[], width: number, height: number, segments = 1): number[] {
+        const ids = typeof selection === "number" ? [selection] : selection, id = ids[0] ?? null;
+        positive(width, id, "width");
+        positive(height, id, "height");
+        if (!Number.isSafeInteger(segments) || segments < 1) invalid(id, "segments must be a positive integer");
+        return this.raise(ids, width, height, segments);
+    }
+
+    /** Dissolve internal edges of one coplanar region (溶解边、合并共面、布尔后重建端盖) into a new polygon
+     * with holes. Returns an independent mesh. faceIds maps old faces to new IDs, vertexIds maps old vertices
+     * to new IDs or -1 for removed interior vertices. The new face starts its own provenance, planar normals
+     * and metric UVs. Interior seams and their samples are discarded. Mixed materials require materialId.
+     * Boundary joint weights survive. Resolve conflicting custom corner values with {@link MeshAttributeRules}.
+     * @example const {mesh,faceId} = cut.dissolveFaces(cut.coplanarFaces(hit.faceId!)); mesh.bevelFace(faceId,0.01,0.01,6);
+     */
+    dissolveFaces(ids: readonly number[], options: {materialId?: number; tolerance?: number; interpolate?: MeshAttributeRules} = {}) {
+        const {selected,first,seed,boundary,moves,loops} = this.region(ids,options.tolerance);
+        if (options.materialId === undefined && ids.some(id => this.faces[id].materialId !== seed.materialId))
+            invalid(first,"mixed materials, specify materialId for the new face");
+        const slot = uint(options.materialId ?? seed.materialId,"materialId");
+        const vertices: Vector3[] = [], skin: JointWeights[] | undefined = this.skin && [];
+        const vertexIds = new Int32Array(this.vertices.length).fill(-1);
+        for (const [k,p] of this.vertices.entries()) {
+            if (moves.has(k) && !boundary.has(k)) continue;
+            vertexIds[k] = vertices.push(p)-1;
+            if (skin) skin.push(this.skin![k]);
+        }
+        const faces: Face[] = [], faceIds = new Uint32Array(this.faces.length), faceId = this.faces.length-selected.size;
+        const remap = (ring:number[]) => ring.map(i=>vertexIds[i]);
+        for (const [id,old] of this.faces.entries()) {
+            faceIds[id] = selected.has(id) ? faceId : faces.push({...old,rings:old.rings.map(remap)})-1;
+        }
+        const rings: number[][] = [];
+        for (const {ring,xy} of loops()) {
+            if (area2(xy) > 0) rings.unshift(ring); else rings.push(ring);
+        }
+        const cap = makeFace(vertices,rings.map(remap),seed.normal,faceId);
+        cap.materialId = slot;
+        cap.imported = seed.imported;
+        if (this.channels.size || options.interpolate) {
+            const channels = layout([this.channels],options.interpolate);
+            cap.data = rings.flatMap(ring=>ring.map((k,i)=>{
+                const a = boundary.get(ring[(i+ring.length-1)%ring.length])!, b = boundary.get(k)!;
+                return sampleData(channels,this.channels,options.interpolate,this.vertices[k],
+                    [a.parent.data![a.j],b.parent.data![b.i]],[],faceId);
+            }));
+        }
+        faces.push(cap);
+        const mesh = new EditableMesh(vertices,faces,this.withTangents,this.channels,skin);
+        mesh.topology();
+        return {mesh,faceId,faceIds,vertexIds};
+    }
+
+    private region(ids: readonly number[], tolerance?: number) {
         const selected = new Set(ids);
         if (!ids.length || selected.size !== ids.length) invalid(null, "expected distinct region faces");
         const first = ids.reduce((best,i) => span(this.getFace(i)) > span(this.getFace(best)) ? i : best);
         const seed = this.getFace(first);
-        positive(distance, first, "distance");
-        const boundary = new Map<number, {b:number; parent:Face; i:number; j:number}>(), neighbour = this.topology().neighbour;
+
+        const boundary = new Map<number, {b:number; parent:Face; i:number; j:number}>(), neighbour = ids.length > 1 ? this.topology().neighbour : undefined;
         const moves = new Set<number>();
         for (const id of ids) {
             const f = this.getFace(id);
-            if (!this.inPlane(seed, f, tolerance)) invalid(id, "region faces must be coplanar");
+            if ((ids.length > 1 || tolerance !== undefined) && !this.inPlane(seed, f, tolerance)) invalid(id, "region faces must be coplanar");
             let offset = 0;
             for (const ring of f.rings) {
                 for (const [i,a] of ring.entries()) {
                     moves.add(a);
                     const j = (i+1) % ring.length, b = ring[j];
-                    if (selected.has(neighbour(a,b))) continue;
+                    if (neighbour && selected.has(neighbour(a,b))) continue;
                     if (boundary.has(a)) invalid(id, `pinched region at vertex ${a}`);
                     boundary.set(a, {b, parent:f, i:offset+i, j:offset+j});
                 }
@@ -761,98 +841,65 @@ export class EditableMesh {
             }
         }
         if (!boundary.size) invalid(first, "region needs a boundary");
-        checkClearance(this.vertices, this.faces, first, distance, selected);
-        const vertices = this.vertices.slice(), moved = new Map<number, number>();
-        for (const a of moves) {
-            const k = boundary.has(a) ? vertices.length : a;
-            vertices[k] = vertices[a].clone().addScaledVector(seed.normal, distance);
-            moved.set(a,k);
+        // Follow the directed boundary, independent of input face order. Hole edges have opposite
+        // winding, so the same left offset expands holes while shrinking the exterior.
+        const loops = () => {
+            const result: {ring:number[]; xy:XY[]}[] = [], remaining = new Set(boundary.keys());
+            for (const a of remaining) {
+                const ring: number[] = [], origin = this.vertices[a];
+                let k = a;
+                do {
+                    if (!remaining.delete(k)) invalid(first, `broken region at vertex ${k}`);
+                    ring.push(k);
+                    k = boundary.get(k)!.b;
+                } while (k !== a);
+                const xy = ring.map((i): XY => {
+                    const p = this.vertices[i].clone().sub(origin);
+                    return [p.dot(seed.u),p.dot(seed.v)];
+                });
+                result.push({ring,xy});
+            }
+            return result;
+        };
+        return {selected,first,seed,boundary,moves,loops};
+    }
+
+    private raise(ids: readonly number[], width: number, height: number, segments: number, tolerance?: number): number[] {
+        const {selected,first,seed,boundary,moves,loops} = this.region(ids,tolerance);
+        const count = boundary.size, start = this.faces.length;
+        if (Math.max(start, this.vertices.length) + count * segments > 0xffffffff) invalid(first, "rim exceeds uint32 topology");
+        if (height) checkClearance(this.vertices, this.faces, first, height, selected);
+
+        const offsets = new Map<number,Vector3>();
+        if (width) for (const {ring,xy} of loops()) {
+            const shifted = offsetLoop(xy,width,first);
+            shifted.forEach(([x,y],i) => offsets.set(ring[i],seed.u.clone().multiplyScalar(x-xy[i][0]).addScaledVector(seed.v,y-xy[i][1])));
         }
-        const faces = this.faces.slice(), sides: number[] = [];
-        for (const id of ids) {
-            const old = faces[id], rings = old.rings.map(r => r.map(k => moved.get(k)!));
-            const cap = makeFace(vertices, rings, old.normal, id, old.triangles);
-            inherit(cap, old);
-            cap.data = old.data;
-            cap.imported = old.imported;
-            cap.texcoords = old.texcoords;
-            cap.cornerNormals = old.cornerNormals;
-            cap.tangents = old.tangents;
-            faces[id] = cap;
+        const vertices = this.vertices.slice(), faces = this.faces.slice(), moved = new Map<number,number>();
+        for (const k of moves) {
+            moved.set(k,k);
+            if (!boundary.has(k)) vertices[k] = vertices[k].clone().addScaledVector(seed.normal,height);
         }
-        for (const [a, {b,parent,i,j}] of boundary) {
-            sides.push(faces.length);
-            faces.push(wall(vertices, a,b,moved.get(b)!,moved.get(a)!,faces.length,parent,i,j));
-        }
-        if (this.skin) for (const [a,k] of moved) this.skin[k] = this.skin[a];
-        this.neighbours = undefined;
-        this.vertices = vertices;
-        this.faces = faces;
-        return sides;
-    }
-
-    /** Extrude one mesh face (沿法线向外挤出单个面) by positive metres along its outward normal. Returns the new wall IDs. */
-    extrudeFace(id: number, distance: number): number[] {
-        positive(distance, id, "distance");
-        return this.raise(id, 0, distance);
-    }
-
-    /** Inset a face in its plane by positive metres, expanding holes. Returns the new rim IDs. */
-    insetFace(id: number, width: number): number[] {
-        positive(width, id, "width");
-        return this.raise(id, width, 0);
-    }
-
-    /** Raise a chamfer or rounded rim (倒角、圆角) on the outer loop and holes. Width is the final
-     * inset and height is added along the normal, both in metres. One segment is flat. Multiple segments sample a
-     * quarter ellipse from vertical to horizontal, with smooth profile normals and mitered corners.
-     * Use {@link smoothNormals} with source:"corners" across seams. Returns face IDs in segment then loop/edge order. Needs clearance for the full straight sweep.
-     * Adjacent walls are not trimmed. For a fixed outer height, subtract height from the initial extrusion.
-     * @example const rim = solid.bevelFace(0, 0.01, 0.01, 6);
-     */
-    bevelFace(id: number, width: number, height: number, segments = 1): number[] {
-        positive(width, id, "width");
-        positive(height, id, "height");
-        if (!Number.isSafeInteger(segments) || segments < 1) invalid(id, "segments must be a positive integer");
-        return this.raise(id, width, height, segments);
-    }
-
-    private raise(id: number, width: number, height: number, segments = 1): number[] {
-        const f = this.getFace(id), vertices = this.vertices.slice();
-        const first = this.faces.length, count = f.uv.length;
-        if (Math.max(first, vertices.length) + count * segments > 0xffffffff) invalid(id, "rim exceeds uint32 topology");
-        if (height) checkClearance(this.vertices, this.faces, id, height);
-        // Compute the final miter once. Intermediate rings interpolate from the original
-        // face, avoiding cumulative offsets and any partial edit on a late failure.
-        let start = 0;
-        const offsets = f.rings.map(ring => {
-            const xy = f.uv.slice(start, start + ring.length);
-            start += ring.length;
-            const shifted = width ? offsetLoop(xy, width, id) : xy;
-            return shifted.map(([x,y], i) => f.u.clone().multiplyScalar(x-xy[i][0]).addScaledVector(f.v, y-xy[i][1]));
-        });
-        const sides: Face[] = [];
-        let bottom = f.rings;
         for (let step = 1; step <= segments; step++) {
             const angle = Math.PI * 0.5 * step / segments;
             const sin = step === segments ? 1 : Math.sin(angle), cos = step === segments ? 0 : Math.cos(angle);
-            const top = f.rings.map((ring,l) => ring.map((index,i) => {
-                const base = vertices[index].clone().addScaledVector(offsets[l][i], 1 - cos);
-                const p = base.clone().addScaledVector(f.normal, height * sin);
-                // A nonzero inset keeps the strip triangles alive even when the entire
-                // rise flattens onto the starting plane in both render and collision data.
-                if (width && height && step === segments && !(rounded(p).sub(rounded(base)).dot(f.normal) > 0))
-                    invalid(id, `height collapses at float32 precision at vertex ${index}`);
-                return vertices.push(p) - 1;
-            }));
-            const strip = walls(vertices, bottom, top, first + sides.length, f);
-            for (const side of strip) {
+            const bottom = new Map(moved);
+            for (const k of boundary.keys()) {
+                const base = vertices[k].clone();
+                if (width) base.addScaledVector(offsets.get(k)!,1-cos);
+                const p = base.clone().addScaledVector(seed.normal,height*sin);
+                if (width && height && step === segments && !(rounded(p).sub(rounded(base)).dot(seed.normal) > 0))
+                    invalid(first, `height collapses at float32 precision at vertex ${k}`);
+                moved.set(k,vertices.push(p)-1);
+            }
+            for (const [a,{b,parent,i,j}] of boundary) {
+                const side = wall(vertices,bottom.get(a)!,bottom.get(b)!,moved.get(b)!,moved.get(a)!,faces.length,parent,i,j);
                 if (segments > 1) {
-                    const prev = sides[sides.length - count];
-                    const outward = side.u.clone().cross(f.normal).normalize();
+                    const prev = step > 1 ? faces[faces.length-count] : undefined;
+                    const outward = side.u.clone().cross(seed.normal).normalize();
                     const lo = prev?.cornerNormals?.[3] ?? outward;
-                    const hi = step === segments ? f.normal : outward.clone().multiplyScalar(height*cos)
-                        .addScaledVector(f.normal, width*sin).normalize();
+                    const hi = step === segments ? seed.normal : outward.clone().multiplyScalar(height*cos)
+                        .addScaledVector(seed.normal, width*sin).normalize();
                     side.cornerNormals = [lo,lo,hi,hi];
                     // Unroll each strip in metres. The two corners shared with the
                     // previous segment reuse its UVs exactly, including at miters.
@@ -863,26 +910,28 @@ export class EditableMesh {
                             [u+side.uv[3][0],v+side.uv[3][1]]];
                     }
                 }
-                sides.push(side);
+                faces.push(side);
             }
-            bottom = top;
         }
-        const cap = makeFace(vertices, bottom, f.normal, id, width ? undefined : f.triangles);
-        inherit(cap, f);
-        cap.data = f.data;
-        cap.imported = f.imported;
-        cap.texcoords = f.texcoords;
-        cap.cornerNormals = f.cornerNormals;
-        if (!width) cap.tangents = f.tangents;
+        for (const id of ids) {
+            const old = faces[id], rings = old.rings.map(r => r.map(k => moved.get(k)!));
+            const cap = makeFace(vertices, rings, old.normal, id, width ? undefined : old.triangles);
+            inherit(cap, old);
+            cap.data = old.data;
+            cap.imported = old.imported;
+            cap.texcoords = old.texcoords;
+            cap.cornerNormals = old.cornerNormals;
+            if (!width) cap.tangents = old.tangents;
+            faces[id] = cap;
+        }
         if (this.skin) {
-            const source = f.rings.flat();
+            const source = [...boundary.keys()];
             for (let i = this.vertices.length; i < vertices.length; i++) this.skin[i] = this.skin[source[(i-this.vertices.length)%count]];
         }
         this.neighbours = undefined;
         this.vertices = vertices;
-        this.faces[id] = cap;
-        for (const side of sides) this.faces.push(side);
-        return sides.map((_, i) => first + i);
+        this.faces = faces;
+        return Array.from({length:faces.length-start},(_,i)=>start+i);
     }
 
     /** One independent geometry per project material slot. Use new Mesh(geometry, materials[slot]).
