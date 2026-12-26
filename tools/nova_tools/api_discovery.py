@@ -39,6 +39,22 @@ CLUES = {
 }
 
 
+# Map broad topics only in combination. A single noun must not displace a
+# more precise member, a specialised route or an unsupported-action check.
+TOPICS = {
+    '资产导入': (r'\b(?:gltf|glb)\b|导入模型', 'ctl.scene.dump', '加载后核对场景中的实例和节点。'),
+    '角色移动': (r'角色(?:移动|自动寻路|行走)|\bcharacters?\b', 'Character.state', '检查移动后的角色状态。'),
+    '导航寻路': (r'寻路|导航网格|\b(?:navigation|navmesh|path[ -]?finding)\b', 'DebugView.nav', '核对导航网格范围和路径端点。'),
+    '物理碰撞': (r'物理(?:碰撞|模拟)|\bphysics\b', 'DebugView.physics', '核对碰撞体与可见模型是否对齐。'),
+    '动画混合': (r'动画混合|\banimation blending\b', 'DebugView.skeleton', '检查过渡期间的骨骼姿态。'),
+    '体积雾': (r'体积雾|\b(?:volumetric )?fog\b', 'ctl.graphics.get', '核对运行中的雾开关和画面。'),
+    'UI 布局': (r'界面布局|\b(?:ui|hud)\b', 'run.autoshot', '在目标分辨率下截图核对布局。'),
+    '音频混音': (r'音频|音效|混音|\baudio\b', 'DebugView.audio', '检查混音器和活动声源。'),
+    '性能测量': (r'测量性能|性能(?:测试|测量|检查|分析)|\bbenchmarks?\b', 'ctl.perf.get', '固定输入和帧区间再比较耗时。'),
+    '发布打包': (r'打包发布|发布打包|\bpackag(?:e|ing)\b', 'check', '先检查项目，再验证发布产物。'),
+}
+
+
 def search_plan(text):
     clues = {key: m[0] for key, pattern in CLUES.items() if (m := re.search(pattern, text, re.I | re.ASCII))}
     plans = []
@@ -80,6 +96,16 @@ def search_plan(text):
     offer('gpu block overflow', 'GPU 参数容量', 'createBuffer GpuBuffer', 'ctl.log.tail',
           '先核对报错参数、实际字节数与限制，检查调用点和着色器绑定。缓冲区需显式管理生命周期。')
     offer('sequence', '连续画面检查', 'record.probe', 'record look', '抽帧只覆盖采样点，连续动作仍需观看完整区间。')
+    topics = {goal: m[0] for goal, (pattern, _, _) in TOPICS.items()
+              if (m := re.search(pattern, text, re.I | re.ASCII))}
+    shot = re.search(r'截图|截屏|\bscreen[ -]?shots?\b', text, re.I | re.ASCII)
+    if len(topics) + bool(shot) >= 2:
+        for goal, term in topics.items():
+            _, check, constraint = TOPICS[goal]
+            plans.append(dict(goal=goal, matched=[term], implementation=[GOALS[goal]],
+                              verification=[check], constraints=[constraint], ambiguous=False))
+        if shot and not any(p['goal'] == '多机位检查' for p in plans):
+            offer('capture', '单帧截图', 'run.autoshot', 'look', '帧号从 1 开始，检查项目 .nova/shots 下的图像。')
     if not plans and re.fullmatch(r'(?:请|怎么|如何|帮我)?(?:录制|录下来|回放|重放|记录|打滑|recording|replay|sliding)[?？]?', text, re.I):
         return dict(ambiguous='请明确对象，例如输入事件、音画、角色移动或骨骼动画。')
     return dict(routes=plans)
@@ -184,11 +210,15 @@ def discover(path, lookup, *, preview=False):
     # Never pass task text as command line options, paths to resolve, or project code.
     with path.open('rb') as file:
         data = file.read(1024 * 1024 + 1)
+    return discover_content(data, str(path), lookup, preview=preview)
+
+
+def discover_content(data, origin, lookup, *, preview=False):
     if len(data) > 1024 * 1024 or b'\0' in data:
         raise ValueError('expected a UTF-8 text task of at most 1 MiB')
     from itertools import islice
     pieces = list(islice(segments(data.decode('utf-8-sig')), 33 if preview else None))
-    result = dict(mode='discover', task=str(path), items=[], next={'map': ['api', 'map']})
+    result = dict(mode='discover', task=origin, items=[], next={'map': ['api', 'map']})
     if preview and len(pieces) > 32:
         result['truncated'] = True
         pieces = pieces[:32]

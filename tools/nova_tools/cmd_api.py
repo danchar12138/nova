@@ -182,7 +182,7 @@ def discover_task(path, *, preview=False):
 
 
 MODES = {'map': 'Show goals and local entry points. Runtime prerequisites are not execution evidence.',
-         'discover': 'Pair implementation and verification candidates for a local UTF-8 task file. No task commands are executed.',
+         'discover': 'Pair implementation and verification candidates from quoted text, --text TEXT or --task FILE (UTF-8). No task commands are executed.',
          'batch': f'Resolve up to {BATCH_LIMIT} symbols in one compiler pass.',
          'search': 'Rank public capabilities, engine, shaders, dependencies and project sources. --source expands grouped evidence. --live adds graphics observations. Local semantic.suggestions are approximate. NOVA_API_MODEL accepts a replacement NVEC1Q8 file or off.'}
 
@@ -194,7 +194,9 @@ def command_parser(mode=''):
     p.add_argument('--json', action='store_true', help='JSON is already the default')
     if mode in ('map', 'discover'):
         if mode == 'discover':
-            p.add_argument('--task', type=Path, required=True, metavar='FILE', help='local UTF-8 requirements, one intent per line or sentence')
+            p.add_argument('words', nargs='*', metavar='TEXT', help='inline requirements instead of a file')
+            p.add_argument('--text', metavar='TEXT', help='inline requirements, e.g. "导入模型，添加体积雾并截图"')
+            p.add_argument('--task', type=Path, metavar='FILE', help='local UTF-8 requirements, one intent per line or sentence')
         return p
     p.add_argument('words', nargs='+' if mode else '*', metavar='SYMBOL' if mode != 'search' else 'WORD')
     if mode == 'search':
@@ -226,13 +228,29 @@ def main(args):
         return explain(rest[0])
     try:
         mode = rest.pop(0) if rest and rest[0] in MODES else ''
-        opts = vars(command_parser(mode).parse_intermixed_args(rest))
+        parser = command_parser(mode)
+        opts = vars(parser.parse_intermixed_args(rest))
         opts.pop('json', None)
+        if mode == 'discover':
+            words, text, path = opts['words'], opts['text'], opts['task']
+            if sum((bool(words), text is not None, path is not None)) != 1:
+                raise ValueError('provide exactly one of TEXT, --text TEXT or --task FILE')
+            if path is None:
+                text = ' '.join(words) if words else text
+                if not text.strip():
+                    raise ValueError('expected nonempty task text')
         if mode in ('map', 'discover'):
             try:
-                result = capability_map() if mode == 'map' else discover_task(opts['task'])
+                if mode == 'map':
+                    result = capability_map()
+                elif path is not None:
+                    result = discover_task(path)
+                else:
+                    from .api_discovery import discover_content
+                    result = discover_content(text.encode('utf-8'), '<inline>', typescript_lookup)
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
-                return summary('api', 'error', EXIT_ERROR, mode=mode, message=str(exc))
+                hint = ' Use --text TEXT for inline requirements.' if mode == 'discover' and isinstance(exc, OSError) else ''
+                return summary('api', 'error', EXIT_ERROR, mode=mode, message=str(exc) + hint)
             return summary('api', result.pop('status', 'ok'), 0, **result)
         words = opts.pop('words')
         project = opts.pop('project', None)
@@ -258,7 +276,8 @@ def main(args):
         if not query and options and not (options.get('module') or options.get('members')):
             raise ValueError(USAGE)
     except ValueError as exc:
-        return summary('api', 'usage-error', EXIT_USAGE, message=str(exc), usage=USAGE)
+        return summary('api', 'usage-error', EXIT_USAGE, message=str(exc), usage=parser.format_usage().strip(),
+                       next={'help': ['api', *([mode] if mode else []), '-h', '--json']})
     try:
         if source:
             from .api_sources import evidence, source_project
@@ -282,7 +301,7 @@ def main(args):
         if result['mode'] == 'catalog':
             result.update(usage=USAGE, tools='nova --help --json', runtime='nova ctl list',
                           example='nova api --module scene', guide='ENGINE-GUIDE.md',
-                          expand='nova api --module NAME | --members SYMBOL | SYMBOL | map | discover --task FILE | search WORDS [--source|--live] | batch SYMBOL ...')
+                          expand='nova api --module NAME | --members SYMBOL | SYMBOL | map | discover TEXT | discover --task FILE | search WORDS [--source|--live] | batch SYMBOL ...')
         if result.get('match_type') == 'ambiguous':
             result['status'] = 'ambiguous'
         elif result.get('total') == 0 and result.get('semantic', {}).get('suggestions'):

@@ -58,7 +58,7 @@ def runtime_binding(command, key, domain):
 
 
 def build_parser():
-    parser = Parser(prog="nova", description="Nova tools. Use nova search WORDS for capabilities and source, nova api map for an overview. Pair implementation and verification with nova api discover --task FILE.",
+    parser = Parser(prog="nova", description="Nova tools. Use nova search WORDS for capabilities and source, nova api map for an overview. Pair implementation and verification with nova api discover TEXT or nova api discover --task FILE.",
                     epilog="nova COMMAND -h for details. Add --json for a machine-readable contract.", allow_abbrev=False)
     parser.add_argument("--version", action="store_true", help="print the source engine version as JSON")
     sub = parser.add_subparsers(dest="command", metavar="<command>")

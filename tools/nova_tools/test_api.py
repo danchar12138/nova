@@ -213,6 +213,22 @@ class SourceEvidenceTests(unittest.TestCase):
 
 
 class TaskDiscoveryTests(unittest.TestCase):
+    def test_discover_accepts_inline_multicapability_requirements(self):
+        request = '\u5bfc\u5165 glTF \u6a21\u578b\uff0c\u8ba9\u89d2\u8272\u81ea\u52a8\u5bfb\u8def\u5e76\u5904\u7406\u7269\u7406\u78b0\u649e\uff0c\u6dfb\u52a0\u4f53\u79ef\u96fe\u3001UI \u548c\u97f3\u9891\uff0c\u8fd0\u884c\u540e\u622a\u56fe\u5e76\u6d4b\u91cf\u6027\u80fd\u3002'
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(main(SimpleNamespace(rest=['discover', '--text', request, '--json'])), 0)
+        data = json.loads(output.getvalue())
+        self.assertEqual(data['mode'], 'discover')
+        self.assertEqual(data['task'], '<inline>')
+        goals = {item['goal'] for item in data['items'] if item.get('goal')}
+        expected = {'\u8d44\u4ea7\u5bfc\u5165', '\u89d2\u8272\u79fb\u52a8', '\u5bfc\u822a\u5bfb\u8def', '\u7269\u7406\u78b0\u649e', '\u4f53\u79ef\u96fe',
+                    'UI \u5e03\u5c40', '\u97f3\u9891\u6df7\u97f3', '\u6027\u80fd\u6d4b\u91cf'}
+        self.assertTrue(expected <= goals)
+        for item in data['items']:
+            for card in item['implementation'] + item['verification']:
+                self.assertTrue((cmd_api.REPO / card['source']).is_file(), card)
+
     def test_repeated_key_events_do_not_imply_replay(self):
         cases = [('按住键盘会反复触发，只在刚按下一帧怎么处理', 'input.wasPressed'),
                  ('动画播放到指定秒数时需要触发回调', 'Animator.onMarker')]
