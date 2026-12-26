@@ -88,7 +88,7 @@ export class ReferenceTracer {
     maxRadiance = 0;
 
     constructor() {
-        applyRenderSettings("reference", this, "maxBounces", "maxRadiance");
+        applyRenderSettings("reference", this);
     }
 
     /**

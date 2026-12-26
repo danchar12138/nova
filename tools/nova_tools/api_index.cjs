@@ -263,18 +263,56 @@ module.exports = function compile(ts, input, rootPath, references) {
             doc:row?.doc ?? declarationDocs(symbol, decl)});
     }
     const render = path.join(rootPath, "lib/nova/render");
-    const helper = program.getSourceFile(path.join(render, "settings.ts"));
-    const binding = helper?.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === "applyRenderSettings");
+    const rulesFile = program.getSourceFile(path.join(render, "setting-rules.ts"));
+    const ruleObjects = new Map();
+    if (rulesFile) for (const statement of rulesFile.statements) {
+        if (!ts.isVariableStatement(statement)) continue;
+        for (const declaration of statement.declarationList.declarations) {
+            const initializer = unwrap(declaration.initializer);
+            if (ts.isIdentifier(declaration.name) && initializer && ts.isObjectLiteralExpression(initializer))
+                ruleObjects.set(declaration.name.text, initializer);
+        }
+    }
+    function unwrap(expression) {
+        while (expression && (ts.isAsExpression(expression) || ts.isTypeAssertionExpression(expression) || ts.isParenthesizedExpression(expression))) expression = expression.expression;
+        return expression;
+    }
+    function objectFields(object) {
+        object = unwrap(object);
+        const fields = [];
+        for (const property of object.properties) {
+            if (ts.isSpreadAssignment(property) && ts.isIdentifier(property.expression)) {
+                const nested = ruleObjects.get(property.expression.text);
+                if (nested) fields.push(...objectFields(nested));
+            } else if (ts.isPropertyAssignment(property) || ts.isMethodDeclaration(property) || ts.isGetAccessorDeclaration(property) || ts.isSetAccessorDeclaration(property)) {
+                const name = property.name && (ts.isIdentifier(property.name) || ts.isStringLiteral(property.name)) ? property.name.text : null;
+                if (name) fields.push(name);
+            }
+        }
+        return [...new Set(fields)];
+    }
+    const groups = new Map();
+    const rules = rulesFile?.statements.find(n => ts.isVariableStatement(n) && n.declarationList.declarations.some(d => ts.isIdentifier(d.name) && d.name.text === "renderGroups"));
+    const groupsObject = unwrap(rules?.declarationList.declarations.find(d => ts.isIdentifier(d.name) && d.name.text === "renderGroups")?.initializer);
+    if (groupsObject && ts.isObjectLiteralExpression(groupsObject)) for (const property of groupsObject.properties) {
+        const name = property.name && (ts.isIdentifier(property.name) || ts.isStringLiteral(property.name)) ? property.name.text : null;
+        const value = ts.isPropertyAssignment(property) ? unwrap(property.initializer) : null;
+        if (name && value && ts.isObjectLiteralExpression(value)) groups.set(name, objectFields(value));
+    }
     const extra = rows.find(r => r.name === "renderConfig.extra");
     function visitBinding(node) {
-        if (binding && ts.isCallExpression(node) && ts.isIdentifier(node.expression) &&
-            checker.getResolvedSignature(node)?.getDeclaration() === binding) {
+        if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "applyRenderSettings") {
             const [group, target, ...keys] = node.arguments;
             const type = checker.getTypeAtLocation(target);
-            for (const key of keys) {
-                const member = type.getProperty(key.text);
-                if (!ts.isStringLiteral(group) || !ts.isStringLiteral(key) || !member) throw Error(`Invalid binding ${node.getText()}`);
-                bind(group.text ? `${group.text}.${key.text}` : key.text, member);
+            if (!ts.isStringLiteral(group)) throw Error(`Invalid binding ${node.getText()}`);
+            const names = keys.length ? keys.map(key => {
+                if (!ts.isStringLiteral(key)) throw Error(`Invalid binding ${node.getText()}`);
+                return key.text;
+            }) : groups.get(group.text) || [];
+            for (const name of names) {
+                const member = type.getProperty(name);
+                if (!member) throw Error(`Invalid binding ${node.getText()}: ${name}`);
+                bind(group.text ? `${group.text}.${name}` : name, member);
             }
         }
         if (extra && ts.isPropertyDeclaration(node) && node.initializer && !isHidden(node)) {

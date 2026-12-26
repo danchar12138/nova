@@ -196,7 +196,7 @@ def startup_frames(spec):
     return spec.get('package', {}).get('frames', PACKAGE_FRAMES)
 
 
-def graphics_config(spec):
+def graphics_config(spec, *, validate_render=True):
     if not isinstance(spec, dict):
         raise ValueError("nova.json must contain a JSON object")
     from .contracts import validate_project
@@ -206,6 +206,11 @@ def graphics_config(spec):
     default = render.get("mode", "raster")
     if "modes" in graphics and default not in modes:
         raise ValueError(f"graphics.modes must include render.mode ({default}). See nova api nova.json.graphics.modes")
+    if validate_render:
+        from .cmd_check import render_contract_errors
+        issues = render_contract_errors(spec)
+        if issues:
+            raise ValueError(issues[0]["message"])
     runtime = pkg.get("runtime", fields['package']['runtime']['default'])
     return {"modes": modes, "default": default, "runtime": runtime}
 

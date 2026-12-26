@@ -1,4 +1,4 @@
-import { applyRenderSettings } from "./settings";
+import { applyRenderSettings, validateRenderSettings } from "./settings";
 import { BUILTIN_MATERIAL_DEFINES } from "./material-defines";
 // Dynamic diffuse global illumination: a grid of light probes around the camera, updated every frame with DXR inline ray
 // queries. Probes store cosine convolved radiance and distance moments in octahedral atlases; the lighting pass reads them for diffuse
@@ -12,7 +12,6 @@ import type { SceneAccel } from "./accel";
 const DDGI_STRIDE = 224;
 const IRR_TILE = 10;   // 8 interior texels + border
 const VIS_TILE = 14;   // 12 + border
-const MAX_CASCADES = 3;
 
 /** GPU resources the probe update reads (all owned by the renderer). */
 export interface DdgiInputs {
@@ -50,7 +49,7 @@ export class GlobalIllumination {
     cascadeScale = 4;
     /** Probes per axis (x, y, z). */
     counts: [number, number, number] = [24, 12, 24];
-    /** Rays per probe per frame (a multiple of 32). */
+    /** Rays per probe per frame. The dispatcher pads only the final 32-thread group and the shader discards its excess lanes. */
     raysPerProbe = 64;
     /**
      * Rays per probe per frame while the hybrid renderer traces its own diffuse bounce for every pixel (`traced`): the probes then only supply the
@@ -86,8 +85,7 @@ export class GlobalIllumination {
     private wasEnabled = false;
 
     constructor() {
-        applyRenderSettings("gi", this, "enabled", "cascades", "spacing", "cascadeScale", "counts", "raysPerProbe",
-            "tracedRaysPerProbe", "hysteresis", "normalBias", "viewBias");
+        applyRenderSettings("gi", this);
         this.enabled = GlobalIllumination.initialEnabled();
         this.data = createBuffer({ size: DDGI_STRIDE, stride: DDGI_STRIDE, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova ddgi" });
         this.data.write(new Uint8Array(DDGI_STRIDE));
@@ -104,10 +102,10 @@ export class GlobalIllumination {
     }
 
     private ensure(sampler: GpuSampler): boolean {
+        validateRenderSettings("gi", this);
         const [nx, ny, nz] = this.counts;
-        const cascades = Math.max(1, Math.min(MAX_CASCADES, Math.round(this.cascades)));
-        this.raysPerProbe = Math.max(32, Math.round(this.raysPerProbe / 32) * 32);
-        const rays = this.traced ? Math.min(this.raysPerProbe, Math.max(32, Math.round(this.tracedRaysPerProbe / 32) * 32)) : this.raysPerProbe;
+        const cascades = this.cascades;
+        const rays = this.traced ? Math.min(this.raysPerProbe, this.tracedRaysPerProbe) : this.raysPerProbe;
         this.activeRays = rays;
         const signature = `${nx}x${ny}x${nz}x${cascades}x${rays}`;
         if (signature === this.signature && this.rays) return false;
@@ -195,7 +193,7 @@ export class GlobalIllumination {
             instances: inputs.instances, materials: inputs.materials, lights: inputs.lights, env: inputs.env, tlas: accel!.tlas,
             frame: inputs.frame, ddgi: this.data, rays: this.rays!.uav, dfg: inputs.dfg, linearClamp: inputs.linearClamp,
             irradiance: this.irradiance, visibility: this.visibility,
-        }, [this.activeRays / 32, probes]);
+        }, [Math.ceil(this.activeRays / 32), probes]);
         const blendOne = (target: GpuTexture, mode: number): void => {
             const rows = Math.ceil((target.height * updated) / this.cascades);   // the atlas stacks the cascades along y
             this.blend!.dispatchThreads({

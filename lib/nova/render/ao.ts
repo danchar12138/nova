@@ -48,7 +48,7 @@ export class AmbientOcclusion {
     steps = 8;
 
     constructor() {
-        applyRenderSettings("ao", this, "enabled", "radius", "intensity", "falloff", "slices", "steps");
+        applyRenderSettings("ao", this);
         this.validateSampling();
     }
 

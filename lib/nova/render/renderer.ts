@@ -761,7 +761,7 @@ export class Renderer {
             throw new NovaError("NV-UPSCALE-0003", `upscaler=${requested} was not initialized at startup (active: ${renderConfig.upscaler})`);
         }
         this.upscalerName = requested;
-        applyRenderSettings("ssr", this.ssr, "enabled", "source", "maxDistance", "maxSteps");
+        applyRenderSettings("ssr", this.ssr);
         this.ssr.validate();
         applyRenderSettings("", this, "toneMapping", "vramBudget", "paperWhiteNits", "peakNits", "denoiser");
         if (this.upscalerName === "off") this.antialiasing = "none";

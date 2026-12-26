@@ -159,8 +159,7 @@ export class VirtualGeometrySystem {
     private readonly sphere = { x: 0, y: 0, z: 0, r: 0 };
 
     constructor() {
-        applyRenderSettings("virtualGeometry", this.settings, "errorPixels", "poolMB", "maxLoadsPerFrame", "maxPending",
-            "maxUploadsPerFrame", "evictAfterFrames", "blocking", "backend", "enabled", "occlusionCulling");
+        applyRenderSettings("virtualGeometry", this.settings);
     }
 
     /** True while virtual meshes are being drawn. */

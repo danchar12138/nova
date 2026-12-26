@@ -1,10 +1,6 @@
-"""nova check <project>: TypeScript compiler diagnostics and nova.json validation.
-
-Diagnostics are printed as `file:line:col: error TSnnnn: message` on stderr and listed in the JSON summary. Exit code 1
-when anything is wrong, 4 when the portable Node/TypeScript download is missing, 5 on usage errors.
-"""
-import json
 from pathlib import Path
+import json
+import re
 
 from .common import EXIT_ENV, EXIT_ERROR, EXIT_OK, EXIT_USAGE, REPO, log, run, summary
 
@@ -17,6 +13,26 @@ def node_exe():
 def tsc_js():
     path = REPO / "third_party" / "_downloads" / "typescript" / "package" / "lib" / "typescript.js"
     return path if path.exists() else None
+
+
+def render_contract_errors(spec):
+    """Run the executable render rules once and return compact rule errors."""
+    render = spec.get("render") if isinstance(spec, dict) else None
+    if not isinstance(render, dict):
+        return []
+    node = node_exe()
+    script = Path(__file__).with_name("check_render_settings.cjs")
+    module = REPO / "lib" / "nova" / "render" / "setting-rules.ts"
+    if not node or not script.is_file() or not module.is_file():
+        return []
+    rc, output = run([str(node), str(script), str(module)], input_text=json.dumps(spec, ensure_ascii=False, separators=(",", ":")), timeout=30)
+    if rc:
+        return [{"group": "", "key": "", "message": "cannot execute render setting rules: " + output.strip()[-500:], "lookup": "nova.json.render"}]
+    try:
+        result = json.loads(output)
+    except json.JSONDecodeError:
+        return [{"group": "", "key": "", "message": "render setting rules returned invalid JSON", "lookup": "nova.json.render"}]
+    return result if isinstance(result, list) else []
 
 
 def run_tsc(tsconfig, cwd, *, inspect=False, entry=None):
@@ -46,12 +62,23 @@ def project_context(project):
                 entry=None, entry_source=None, entry_is_file=None)
 
 
+def _json_field_location(text, group, key):
+    needle = key or group
+    match = re.search(rf'"{re.escape(needle)}"\s*:', text)
+    if not match:
+        return 1, 1
+    line = text.count("\n", 0, match.start()) + 1
+    column = match.start() - text.rfind("\n", 0, match.start())
+    return line, column
+
+
 def check_nova_json(project, context=None):
     path = project / "nova.json"
     if not path.exists():
         return []
     try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
+        raw = path.read_text(encoding="utf-8")
+        doc = json.loads(raw)
     except (OSError, UnicodeError) as exc:
         return [{"file": path.as_posix(), "line": 1, "column": 1, "severity": "error", "code": "NOVA-JSON",
                  "message": f"cannot read nova.json as UTF-8: {exc}"}]
@@ -64,9 +91,13 @@ def check_nova_json(project, context=None):
     else:
         from .cmd_package import graphics_config
         try:
-            graphics_config(doc)
+            graphics_config(doc, validate_render=False)
         except ValueError as exc:
             problems.append(str(exc))
+        for issue in render_contract_errors(doc):
+            line, column = _json_field_location(raw, issue.get("group", ""), issue.get("key", ""))
+            problems.append({"file": path.as_posix(), "line": line, "column": column, "severity": "error", "code": "NOVA-RENDER",
+                             "message": issue["message"], "api": {"lookup_args": ["api", issue.get("lookup", "nova.json.render")]}})
         entry = doc.get("entry", "src/main.ts")
         if not isinstance(entry, str):
             problems.append("nova.json: 'entry' must be a string")
@@ -85,8 +116,13 @@ def check_nova_json(project, context=None):
             if context is not None:
                 context.update(entry=entry, entry_source='nova.json' if 'entry' in doc else 'default',
                                entry_is_file=is_file)
-    return [{"file": path.as_posix(), "line": 1, "column": 1, "severity": "error", "code": "NOVA-JSON", "message": m}
-            for m in problems]
+    diagnostics = []
+    for problem in problems:
+        if isinstance(problem, dict):
+            diagnostics.append(problem)
+        else:
+            diagnostics.append({"file": path.as_posix(), "line": 1, "column": 1, "severity": "error", "code": "NOVA-JSON", "message": problem})
+    return diagnostics
 
 
 def command_parser():

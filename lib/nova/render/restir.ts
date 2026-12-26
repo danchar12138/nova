@@ -2,7 +2,7 @@ import { BUILTIN_MATERIAL_DEFINES } from "./material-defines";
 // ReSTIR DI for the hybrid renderer: direct light from very many small lights (a LightCloud of point lights) and from the
 // triangles of emissive meshes, sampled with spatiotemporal reservoir resampling and ray traced shadows. Shaders: restir_grid, restir_a, restir_b
 // (design notes at the top of nova/restirdata.slang). Own implementation of the algorithm (Bitterli et al. 2020); no RTXDI SDK.
-import { applyRenderSettings } from "./settings";
+import { applyRenderSettings, validateRenderSettings } from "./settings";
 import {
     BufferUsage, ComputePipeline, GpuBuffer, GpuSampler, GpuTexture, TextureUsage, createBuffer, createComputePipeline, createTexture,
 } from "../gpu";
@@ -40,8 +40,7 @@ export class RestirSettings {
     emissiveRange = 8;
 
     constructor() {
-        applyRenderSettings("restir", this, "enabled", "candidates", "cellSize", "lightsPerCell", "spatialRadius",
-            "maxHistory", "emissiveMeshes", "emissiveRange");
+        applyRenderSettings("restir", this);
     }
 }
 
@@ -233,6 +232,7 @@ export class RestirDI {
     /** Builds the light grid and runs the two ReSTIR passes; the results are read through {@link outputs}. */
     run(inputs: RestirInputs, size: readonly [number, number], camera: readonly [number, number, number]): void {
         this.ran = false;
+        validateRenderSettings("restir", this.settings);
         if (!this.active) return;
         const s = this.settings;
         const [width, height] = size;
@@ -255,7 +255,7 @@ export class RestirDI {
         ];
         const pf = new Float32Array(16), pu = new Uint32Array(pf.buffer);
         pf.set([origin[0]!, origin[1]!, origin[2]!, cell]);
-        pu.set([GRID_X, GRID_Y, GRID_Z, s.lightsPerCell, this.cloudCount, this.triCount, Math.max(1, Math.round(s.candidates)), this.fresh ? 1 : 0], 4);
+        pu.set([GRID_X, GRID_Y, GRID_Z, s.lightsPerCell, this.cloudCount, this.triCount, s.candidates, this.fresh ? 1 : 0], 4);
         pf.set([s.spatialRadius, s.maxHistory, 60000, 0], 12);
         this.params!.write(pf);
         const t = new Uint32Array(16).fill(0xffffffff);

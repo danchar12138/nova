@@ -72,12 +72,12 @@ def summary(command, result, exit_code, **extra):
     return exit_code
 
 
-def run(cmd, cwd=None, env=None, timeout=None):
+def run(cmd, cwd=None, env=None, timeout=None, input_text=None):
     """Run a command; returns (returncode, combined output). Never raises on a non-zero exit."""
     try:
         proc = subprocess.run(
             cmd, cwd=str(cwd) if cwd else None, env=env, timeout=timeout,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, input=input_text, encoding="utf-8", errors="replace")
         return proc.returncode, (proc.stdout or "")
     except FileNotFoundError as exc:
         return 127, f"command not found: {exc}"

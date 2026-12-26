@@ -140,9 +140,7 @@ export class VirtualTextureSystem {
         this.runtime = kind === "generated";
         this.settings = kind === "bc5" ? VirtualTextureSystem.shared.settings : new VirtualTextureSettings();
         if (kind === "bc7") {
-            applyRenderSettings("virtualTextures", this.settings, "poolMB", "maxTextures",
-                "pageTableMillions", "maxLoadsPerFrame", "maxPending", "maxUploadsPerFrame", "evictAfterFrames",
-                "anisotropy", "lodBias", "feedbackStep", "backend", "enabled");
+            applyRenderSettings("virtualTextures", this.settings);
         }
         if (this.runtime) {
             const s = this.settings;
