@@ -107,9 +107,27 @@ def differences(original, other, start):
     return changes
 
 
-def compare(project, args, root, report):
-    change = args.pop('branch')
-    frame = int(change.partition(':')[0])
+def interventions(change):
+    head, _, raw = change.partition('=')
+    if not raw.lstrip().startswith('['):
+        return {'changed': change}
+    try:
+        values = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise UsageError('branch expects a JSON array such as [2,4,8]. Quote a literal string starting with [.') from exc
+    if not values or any(type(value) not in (int, float, bool, str) for value in values):
+        raise UsageError('branch values need a nonempty JSON array of numbers, booleans or strings')
+    return {f'changed-{i}': head + '=' + json.dumps(value, allow_nan=False)
+            for i, value in enumerate(values, 1)}
+
+
+def compare(project, args, root, report, changes):
+    frame_text, _, assignment = args.pop('branch').partition(':')
+    frame, key = int(frame_text), assignment.partition('=')[0]
+    multiple = 'changed' not in changes
+    if multiple:
+        report['scope'] += ' All candidates share the same opening and closing baseline.'
+        report['variants'] = {name: {'requested': json.loads(arg.partition('=')[2])} for name, arg in changes.items()}
     frames = int(args.pop('frames'))
     replay = args.pop('input', None)
     flags = [f'{k}={v}' for k, v in args.items()]
@@ -120,23 +138,42 @@ def compare(project, args, root, report):
         flags.append(f'input={snapshot}')
     runtime = runtime_identity(runtime_snapshot())
     report['runtime_sha256'] = runtime
-    errors, evidence = {}, {}
+    errors, baseline = {}, None
+    runs = report['runs']
     with tempfile.TemporaryDirectory(prefix='nova-prefix-') as temp:
         source = Path(temp) / 'source'
         snapshot = inputs(project, source)
         write(root / 'inputs.json', snapshot)
         if inputs(project) != snapshot:
             raise ValueError('project changed while freezing inputs')
-        for name in ('baseline', 'changed', 'repeat'):
+        for name in ('baseline', *changes, 'repeat'):
             if replay and file_digest(root / 'input.json') != report['input_sha256']:
                 raise ValueError('frozen replay changed during comparison')
             if runtime != runtime_identity(runtime_snapshot()):
                 raise ValueError('binary or library changed during comparison')
             try:
-                info, rows = run_copy(source, root / name, frames, flags, frame, change if name == 'changed' else None)
+                info, rows = run_copy(source, root / name, frames, flags, frame, changes.get(name))
                 info['mixer'] = 'mix' in rows[0]
-                report['runs'][name] = info
-                evidence[name] = rows
+                runs[name] = info
+                if name == 'baseline':
+                    baseline = rows
+                    continue
+                delta = differences(baseline, rows, frame)
+                if name == 'repeat':
+                    report['repeat_delta'] = delta
+                    report['repeat_exact'] = (not any(d['count'] for d in delta.values()) and
+                                              all(runs['baseline'][k] == info[k] for k in info if k != 'cost'))
+                    continue
+                item = report['variants'][name] if multiple else report
+                item['change_delta'] = delta
+                item['prefix_exact'] = not any(d['before'] for d in delta.values()) if frame > 1 else None
+                first = delta['png']['first']
+                if first and flip_path().is_file():
+                    file = f'frame-{first:04d}.png'
+                    output = root / (f'difference-{name}.png' if multiple else 'difference.png')
+                    item['first_png_flip'] = flip_compare(root / 'baseline' / file, root / name / file, output)
+                    if output.is_file():
+                        item['difference_image'] = output.name
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
                 errors[name] = str(exc)
                 if name == 'baseline':
@@ -147,32 +184,25 @@ def compare(project, args, root, report):
     if errors:
         report['errors'] = errors
         report['next'] = {'parameters': ['ctl', 'param.list'], 'help': ['bench', '-h', '--json']}
-    runs = report['runs']
-    if 'repeat' in evidence:
-        delta = report['repeat_delta'] = differences(evidence['baseline'], evidence['repeat'], frame)
-        report['repeat_exact'] = (not any(d['count'] for d in delta.values()) and
-                                  all(runs['baseline'][k] == runs['repeat'][k] for k in runs['baseline'] if k != 'cost'))
-    if 'changed' in evidence:
-        delta = report['change_delta'] = differences(evidence['baseline'], evidence['changed'], frame)
-        report['prefix_exact'] = not any(d['before'] for d in delta.values()) if frame > 1 else None
-        if first := delta['png']['first']:
-            if flip_path().is_file():
-                file = f'frame-{first:04d}.png'
-                report['first_png_flip'] = flip_compare(root / 'baseline' / file, root / 'changed' / file, root / 'difference.png')
-    if errors:
         return 'incomplete', EXIT_ERROR
+    if multiple:
+        report['prefix_exact'] = all(row['prefix_exact'] for row in report['variants'].values()) if frame > 1 else None
     if not report['original_unchanged'] or not report['runtime_unchanged'] or any(
-            runs['baseline'][k] != runs['changed'][k] for k in ('adapter', 'seed', 'events', 'checks')):
+            runs['baseline'][k] != runs[name][k] for name in changes for k in ('adapter', 'seed', 'events', 'checks')):
         return 'inputs-changed', EXIT_CHECK_FAILED
     if not report['repeat_exact'] or report['prefix_exact'] is False:
         return 'diverged', EXIT_CHECK_FAILED
     if any(r['failed'] for r in runs.values()):
         return 'replay-failed', EXIT_CHECK_FAILED
-    intervention = runs['changed']['set_at']
-    if intervention['frame'] != frame or intervention['key'] != change.partition(':')[2].partition('=')[0]:
-        return 'intervention-mismatch', EXIT_CHECK_FAILED
-    if intervention['requested'] != intervention['readback']:
-        return 'readback-mismatch', EXIT_CHECK_FAILED
+    for name in changes:
+        intervention = runs[name]['set_at']
+        if (intervention['frame'] != frame or intervention['key'] != key or
+                (multiple and intervention['requested'] != report['variants'][name]['requested'])):
+            report['failed_run'] = name
+            return 'intervention-mismatch', EXIT_CHECK_FAILED
+        if intervention['requested'] != intervention['readback']:
+            report['failed_run'] = name
+            return 'readback-mismatch', EXIT_CHECK_FAILED
     if any(r['cost']['gpu_samples'] != r['cost']['frames'] for r in runs.values()):
         return 'timings-incomplete', EXIT_CHECK_FAILED
     return 'ok', 0
@@ -181,6 +211,8 @@ def compare(project, args, root, report):
 def branch(project, rest):
     try:
         args = dict(a.split('=', 1) for a in rest)
+        if len(args) != len(rest):
+            raise UsageError('use one branch option with a JSON array for multiple values, and each other option once')
         unsupported = set(args) & {'speed', 'fps', 'windowed', 'runs', 'sim', 'record-input', 'run-dir', 'state-log',
                                    'shots', 'shots-dir', 'mix', 'autoshot', 'deterministic', 'inject', 'crash-test', 'inspect'}
         if unsupported:
@@ -189,6 +221,7 @@ def branch(project, rest):
         if (not when.isascii() or not when.isdecimal() or not 1 <= int(when) <= int(args.get('frames', 0))
                 or '=' not in setting or setting.startswith('=')):
             raise UsageError('branch=FRAME:PARAM=VALUE needs frames=N, 1 <= FRAME <= N. Use ctl param.list for keys.')
+        changes = interventions(args['branch'])
         if 'entry' in args:
             entry = (project / args['entry']).resolve()
             if not entry.is_relative_to(project) or not entry.is_file():
@@ -203,7 +236,7 @@ def branch(project, rest):
         return summary('bench', 'usage-error', EXIT_USAGE, message=str(exc))
     report = dict(scope=SCOPE, dir=str(root), args=rest, runs={})
     try:
-        status, code = compare(project, args, root, report)
+        status, code = compare(project, args, root, report, changes)
         write(root / 'comparison.json', dict(result=status, assessment=technical_assessment(), **report))
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         return summary('bench', 'error', EXIT_ERROR, message=str(exc), **report)

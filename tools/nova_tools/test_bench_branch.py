@@ -34,7 +34,45 @@ class BranchTests(unittest.TestCase):
                          ['branch=2:x=1', 'frames=2', 'state-log=../bad'], ['branch=2:x=1', 'frames=2', 'entry=../bad']):
                 with redirect_stdout(StringIO()):
                     self.assertEqual(bench_branch.branch(root, args), 5)
+            for raw in ('[]', '[[]]', '[{}]', '[null]', '[2,NaN]', '[broken'):
+                with redirect_stdout(StringIO()):
+                    self.assertEqual(bench_branch.branch(root, ['branch=2:x=' + raw, 'frames=2']), 5)
             self.assertFalse((root / '.nova').exists())
+
+    def test_values_stay_json_scalars_and_keep_the_same_key(self):
+        self.assertEqual(bench_branch.interventions('7:x=[false,2.5,"a=b:c"]'),
+                         {'changed-1':'7:x=false', 'changed-2':'7:x=2.5', 'changed-3':'7:x="a=b:c"'})
+        self.assertEqual(bench_branch.interventions('7:x="[abc]"'), {'changed':'7:x="[abc]"'})
+
+    @unittest.skipUnless(exe_path().is_file(), 'build Nova first')
+    def test_multiple_values_share_controls_and_keep_other_candidates_on_partial_failure(self):
+        with TemporaryDirectory(prefix='nova-branch-values-') as folder:
+            root = Path(folder).resolve()
+            (root / 'nova.json').write_text('{"name":"variants","entry":"main.ts"}')
+            (root / 'main.ts').write_text('''import {onFrame, param, registerState, createTexture, TextureUsage, present} from "nova";
+const p=param("gain",0);
+registerState("value",()=>p.value);
+const t=createTexture({width:64,height:64,usage:TextureUsage.Storage|TextureUsage.Sampled});
+onFrame(()=>{t.clear([p.value,0,0,1]);present(t)});''')
+            for values, status in [('[0,1]', 'ok'), ('[0,"invalid",1]', 'incomplete')]:
+                with redirect_stdout(StringIO()) as out:
+                    rc = bench_branch.branch(root, ['frames=4', 'branch=3:gain=' + values, 'res=64x64'])
+                result = json.loads(out.getvalue())
+                self.assertEqual(result['result'], status, result)
+                self.assertEqual(rc == 0, status == 'ok')
+                self.assertTrue(result['repeat_exact'] and result['original_unchanged'])
+                self.assertEqual(len(result['runs']), 4)
+                variants = result['variants']
+                self.assertEqual(variants['changed-1']['change_delta']['png']['count'], 0)
+                last = f'changed-{len(variants)}'
+                self.assertTrue(variants[last]['prefix_exact'])
+                self.assertEqual(variants[last]['change_delta']['png']['first'], 3)
+                self.assertEqual(result['runs'][last]['set_at']['readback'], 1)
+                if status == 'incomplete':
+                    self.assertEqual(set(result['errors']), {'changed-2'})
+                    self.assertNotIn('prefix_exact', result)
+                else:
+                    self.assertTrue(result['prefix_exact'])
 
     @unittest.skipUnless(exe_path().is_file(), 'build Nova first')
     def test_input_state_pixels_sound_and_save_are_isolated(self):
