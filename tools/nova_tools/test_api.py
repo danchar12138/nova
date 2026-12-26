@@ -236,7 +236,7 @@ class TaskDiscoveryTests(unittest.TestCase):
         self.assertEqual(catalog['mode'], 'map')
         self.assertLess(len(json.dumps(catalog, ensure_ascii=False)), 3000)
         rows = {r['name']: r for r in catalog['categories']}
-        self.assertTrue({'Scene.add', 'UI', 'bench', 'check', 'run.input', 'ctl.perf.get', 'package'} <= rows.keys())
+        self.assertTrue({'Scene.add', 'UI', 'VolumetricFog', 'bench', 'check', 'run.input', 'ctl.perf.get', 'package'} <= rows.keys())
         self.assertTrue(all(r['lookup_args'] and r['availability'] != 'unavailable' for r in rows.values()))
         with patch.object(cmd_api, 'node_exe', return_value=None):
             degraded = cmd_api.capability_map()
@@ -622,6 +622,14 @@ class ApiLookupTests(unittest.TestCase):
         self.assertIn("input", result["matches"][0]["doc"])
         self.assertNotIn("domElement", result["matches"][0]["signature"])
 
+    def test_symbol_lookup_accepts_json_flag_promised_by_help(self):
+        output = io.StringIO()
+        with redirect_stdout(output):
+            code = main(SimpleNamespace(rest=['AudioSystem', '--json']))
+        self.assertEqual(code, 0)
+        data = json.loads(output.getvalue())
+        self.assertEqual(data['mode'], 'exact')
+        self.assertEqual(data['matches'][0]['name'], 'AudioSystem')
     def test_no_arguments_discovers_live_exports(self):
         output = io.StringIO()
         with redirect_stdout(output):

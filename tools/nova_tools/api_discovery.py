@@ -89,7 +89,7 @@ def search_plan(text):
 GOALS = {
     '场景组织': 'Scene.add', '几何编辑': 'EditableMesh', '资产导入': 'GLTFLoader',
     '角色移动': 'Character.move', '动画混合': 'Animator', '物理碰撞': 'Physics',
-    '导航寻路': 'NavMesh.findPath', '渲染画面': 'Renderer.render', '材质分层': 'layerMaterials',
+    '导航寻路': 'NavMesh.findPath', '渲染画面': 'Renderer.render', '体积雾': 'VolumetricFog', '材质分层': 'layerMaterials',
     '音频混音': 'AudioSystem', 'UI 布局': 'UI', 'GPU 缓冲': 'createBuffer',
     '工程检查': 'check', '实时调试': 'ctl.perf.get', '输入回放': 'run.input',
     '性能测量': 'bench', '多机位检查': 'shots', '音画录制': 'record', '发布打包': 'package',

@@ -191,8 +191,8 @@ def command_parser(mode=''):
     from .contracts import Parser
     p = Parser(prog=('nova api ' + mode).strip(), description=MODES.get(mode,
                'No arguments lists live modules. Query nova.json[.section.field], SYMBOL, Class.member, NV-... or use map / discover / search / batch.'))
+    p.add_argument('--json', action='store_true', help='JSON is already the default')
     if mode in ('map', 'discover'):
-        p.add_argument('--json', action='store_true', help='JSON is already the default')
         if mode == 'discover':
             p.add_argument('--task', type=Path, required=True, metavar='FILE', help='local UTF-8 requirements, one intent per line or sentence')
         return p
@@ -227,6 +227,7 @@ def main(args):
     try:
         mode = rest.pop(0) if rest and rest[0] in MODES else ''
         opts = vars(command_parser(mode).parse_intermixed_args(rest))
+        opts.pop('json', None)
         if mode in ('map', 'discover'):
             try:
                 result = capability_map() if mode == 'map' else discover_task(opts['task'])
