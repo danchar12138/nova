@@ -151,6 +151,17 @@ def check_content_boundary(root, findings):
     media = set(".png .tga .jpg .jpeg .gif .bmp .webp .exr .dds .hdr .ktx .ktx2 .svg .glb .gltf .fbx .obj .blend .nwm .nvg .nvt .ogg .flac .wav .mp3 .mp4 .mov .webm .zip .pak".split())
     allowed = {name for names in BINARY_ROWS.values() for name in names}
     archives = {f"third_party/vendor/{name}.zip" for name in allowed if name != "streamline"}
+    sealed = root / "third_party/bootstrap.json"
+    if sealed.is_file():
+        import hashlib
+        locks = json.loads(sealed.read_bytes())
+        for key in ('sources', 'kit', 'python', 'windows-x64'):
+            if key == 'windows-x64' and key not in locks:
+                continue
+            name = f'third_party/vendor/{key}.zip'
+            archives.add(name)
+            if not (root / name).is_file() or hashlib.sha256((root / name).read_bytes()).hexdigest() != locks.get(key, {}).get('sha256'):
+                reject(f'{name}: missing or differs from pinned offline input')
     archives.update({"third_party/vendor/streamline.zip.part000", "third_party/vendor/streamline.zip.part001"})
     for path in repo_files(root):
         rel = path.relative_to(root).as_posix()

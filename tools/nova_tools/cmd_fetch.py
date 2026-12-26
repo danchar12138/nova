@@ -1,20 +1,12 @@
-"""nova fetch: initialise source submodules and download prebuilt dependencies.
-
-Prebuilt downloads are described in third_party/downloads.json (name, url, sha256, dest, phase) and go to
-third_party/_downloads/, which is not tracked by git. Every entry is also vendored in the repository as third_party/vendor/<name>.zip (split into
-.partNNN files of at most 90 MB; "vendor_sha256" in the manifest is the hash of the joined zip): `nova fetch` extracts the vendored archive first and only
-goes to the network when it is missing, so a clone builds offline and the entries without a public download (Streamline) are not lost.
-`nova fetch --vendor` (re)writes the vendored archives from what is in third_party/_downloads. Entries with "files" are sets of single files; "manual": true marks a set that
-cannot be downloaded and is only verified. Archives (zip, nupkg, tgz) are extracted into their dest folder.
-"""
+"""Restore pinned repository inputs offline. Never fetch or update source checkouts implicitly."""
+import tempfile
+from pathlib import Path
 import hashlib
 import json
 import shutil
-import tarfile
-import urllib.request
 import zipfile
 
-from .common import EXIT_ERROR, EXIT_OK, REPO, log, run, summary
+from .common import EXIT_OK, REPO, log, summary
 
 MANIFEST = REPO / "third_party" / "downloads.json"
 DEST_ROOT = REPO / "third_party" / "_downloads"
@@ -37,25 +29,6 @@ def _joined_sha256(parts):
             for chunk in iter(lambda: handle.read(1 << 20), b""):
                 digest.update(chunk)
     return digest.hexdigest()
-
-
-def _extract_vendor(entry, dest):
-    """Extracts the vendored archive of `entry` into `dest`. Returns False when there is none or its hash differs."""
-    parts = _vendor_parts(entry)
-    want = entry.get("vendor_sha256")
-    if not parts or not want or _joined_sha256(parts) != want:
-        return False
-    import io
-    import tempfile
-    dest.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryFile() as joined:
-        for part in parts:
-            with open(part, "rb") as handle:
-                shutil.copyfileobj(handle, joined)
-        joined.seek(0)
-        with zipfile.ZipFile(joined) as bundle:
-            bundle.extractall(dest)
-    return True
 
 
 def _entry_files(entry):
@@ -109,87 +82,102 @@ def _sha256(path):
 
 
 def main(args):
-    fetched, up_to_date, manual_missing = [], [], []
+    entries = json.loads(MANIFEST.read_bytes())["downloads"]
+    if args.vendor:
+        return summary('fetch', 'ok', EXIT_OK, vendored=vendor_all(entries))
+    installed = restore(REPO)
+    return summary('fetch', 'ok', EXIT_OK, installed=installed, network=False)
 
-    if (REPO / ".gitmodules").exists():
-        log("> git submodule update --init --depth 1")
-        rc, out = run(["git", "submodule", "update", "--init", "--depth", "1"], cwd=REPO)
-        if rc != 0:
-            log(out)
-            return summary("fetch", "failed", EXIT_ERROR, error="submodule update failed", log_tail=out[-2000:])
 
-    entries = json.loads(MANIFEST.read_text(encoding="utf-8"))["downloads"] if MANIFEST.exists() else []
-    if getattr(args, "vendor", False):
-        written = vendor_all(entries)
-        return summary("fetch", "ok", EXIT_OK, vendored=written)
-    for entry in entries:
-        dest = DEST_ROOT / entry["dest"]
-        if "files" in entry:
-            have = [(dest / item["path"]).exists() and _sha256(dest / item["path"]) == item["sha256"] for item in entry["files"]]
-            if not all(have) and _extract_vendor(entry, dest):
-                log(f"> {entry['name']}: extracted from third_party/vendor")
-        elif not entry.get("manual"):
-            marker = dest / MARKER
-            current = marker.exists() and marker.read_text(encoding="utf-8").strip() == entry["sha256"]
-            if not current and _extract_vendor(entry, dest):
-                marker.write_text(entry["sha256"], encoding="utf-8")
-                log(f"> {entry['name']}: extracted from third_party/vendor")
-        if entry.get("manual"):
-            # Not downloadable (no public release): verified by sha256 only.
-            bad = [item["path"] for item in entry["files"] if not (dest / item["path"]).exists() or _sha256(dest / item["path"]) != item["sha256"]]
-            if bad:
-                log(f"! {entry['name']}: {len(bad)} file(s) missing or different (first: {bad[0]}). {entry.get('note', '')}")
-                manual_missing.append(entry["name"])
-            else:
-                up_to_date.append(entry["name"])
+def _extract(bundle, parent, destinations):
+    # Materialize into private space first. An existing source directory belongs to its editor.
+    parent.mkdir(parents=True, exist_ok=True)
+    if parent.resolve() != parent:
+        raise ValueError('linked offline destination: ' + str(parent))
+    with tempfile.TemporaryDirectory(dir=parent) as tmp:
+        stage = Path(tmp) / 'contents'
+        with zipfile.ZipFile(bundle) as archive:
+            archive.extractall(stage)
+        for name, destination in destinations.items():
+            source = stage / name
+            if not source.is_dir():
+                raise ValueError('incomplete offline input: ' + name)
+            if destination.exists():
+                if destination.resolve() != destination or not destination.is_dir() or any(destination.iterdir()):
+                    raise ValueError('refusing to replace ' + str(destination))
+                destination.rmdir()  # empty gitlink left by an ordinary clone
+            source.rename(destination)
+
+
+def _archive(third, locks, name):
+    archive = third / 'vendor' / (name + '.zip')
+    if archive.resolve() != archive or _sha256(archive) != locks[name]['sha256']:
+        raise ValueError('offline SHA256 mismatch: ' + str(archive))
+    return archive
+
+
+def restore(root, *, binaries=True):
+    """No implicit network, repairs of edited files, shared links or dependency on the parent checkout."""
+    third = root / 'third_party'
+    locks = json.loads((third / 'bootstrap.json').read_bytes())
+    deps = third / '_downloads'
+    installs = []
+    missing = {name: third / name for name in locks['sources']['pins']
+               if not (third / name).exists() or not any((third / name).iterdir())}
+    if missing:
+        _extract(_archive(third, locks, 'sources'), third, missing)
+        installs.extend(missing)
+    for entry in json.loads((third / 'downloads.json').read_bytes())['downloads']:
+        name = entry['name']
+        dest = deps / entry['dest']
+        if dest.is_dir():
             continue
-        if "files" in entry:
-            # A set of individual files: each is verified by sha256 and skipped when already present.
-            missing = 0
-            for item in entry["files"]:
-                target = dest / item["path"]
-                if target.exists() and _sha256(target) == item["sha256"]:
-                    continue
-                missing += 1
+        parts = sorted((third / 'vendor').glob(name + '.zip.part*')) or [third / 'vendor' / (name + '.zip')]
+        if _joined_sha256(parts) != entry['vendor_sha256']:
+            raise ValueError('offline SHA256 mismatch: ' + name)
+        deps.mkdir(exist_ok=True)
+        if deps.resolve() != deps or dest.parent != deps:
+            raise ValueError('invalid download destination: ' + str(dest))
+        with tempfile.TemporaryFile() as joined:
+            for part in parts:
+                with part.open('rb') as f:
+                    shutil.copyfileobj(f, joined)
+            joined.seek(0)
+            _extract(joined, deps, {'.': dest})
+        installs.append(name)
+    if not (deps / 'kit').exists():
+        _extract(_archive(third, locks, 'kit'), deps, {'.': deps / 'kit'})
+        installs.append('kit')
+    if binaries and 'windows-x64' in locks:
+        installs.extend(restore_release(root, locks))
+    return installs
+
+
+def restore_release(root, locks):
+    from .provenance import _copies, _read
+    from .common import WORKSPACE_CONFIGS
+    build = root / 'build'
+    build.mkdir(exist_ok=True)
+    if build.resolve() != build:
+        raise ValueError('linked build destination')
+    needed = [c for c in WORKSPACE_CONFIGS if not (build / c).exists()]
+    if not needed:
+        return []
+    archive = _archive(root / 'third_party', locks, 'windows-x64')
+    with tempfile.TemporaryDirectory(dir=build) as tmp:
+        stage = Path(tmp)
+        with zipfile.ZipFile(archive) as bundle:
+            bundle.extractall(stage)
+        for config in needed:
+            directory = stage / config
+            record = _read(directory, config)
+            for name, source in _copies(root, config).items():
+                target = directory / 'bin' / name
                 target.parent.mkdir(parents=True, exist_ok=True)
-                log(f"> download {entry['name']}/{item['path']}")
-                try:
-                    urllib.request.urlretrieve(item["url"], target)
-                except OSError as exc:
-                    return summary("fetch", "failed", EXIT_ERROR, error=f"download failed for {entry['name']}/{item['path']}: {exc}")
-                if _sha256(target) != item["sha256"]:
-                    target.unlink()
-                    return summary("fetch", "failed", EXIT_ERROR, error=f"sha256 mismatch for {entry['name']}/{item['path']}")
-            (fetched if missing else up_to_date).append(entry["name"])
-            continue
-        marker = dest / ".nova-fetched"
-        if marker.exists() and marker.read_text(encoding="utf-8").strip() == entry["sha256"]:
-            up_to_date.append(entry["name"])
-            continue
-        archive = DEST_ROOT / (entry["name"] + ".download")
-        archive.parent.mkdir(parents=True, exist_ok=True)
-        log(f"> download {entry['name']} from {entry['url']}")
-        try:
-            urllib.request.urlretrieve(entry["url"], archive)
-        except OSError as exc:
-            return summary("fetch", "failed", EXIT_ERROR, error=f"download failed for {entry['name']}: {exc}")
-        if _sha256(archive) != entry["sha256"]:
-            archive.unlink()
-            return summary("fetch", "failed", EXIT_ERROR, error=f"sha256 mismatch for {entry['name']}")
-        dest.mkdir(parents=True, exist_ok=True)
-        if zipfile.is_zipfile(archive):
-            with zipfile.ZipFile(archive) as bundle:
-                bundle.extractall(dest)
-            archive.unlink()
-        elif tarfile.is_tarfile(archive):
-            with tarfile.open(archive) as bundle:
-                bundle.extractall(dest, filter="data")
-            archive.unlink()
-        else:
-            archive.replace(dest / entry.get("filename", entry["name"]))
-        marker.write_text(entry["sha256"], encoding="utf-8")
-        fetched.append(entry["name"])
-
-    if not entries:
-        log("no prebuilt dependencies are listed")
-    return summary("fetch", "ok", EXIT_OK, fetched=fetched, up_to_date=up_to_date, manual_missing=manual_missing)
+                shutil.copyfile(root / source, target)
+            for name, digest in record['artifacts'].items():
+                if _sha256(directory / 'bin' / name) != digest:
+                    raise ValueError('release hash mismatch: ' + name)
+            (directory / '.release').write_text(locks['windows-x64']['sha256'], encoding='ascii')
+            directory.rename(build / config)
+    return needed

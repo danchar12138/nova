@@ -227,5 +227,32 @@
       "model.safetensors": "14b5eb39cb4ce5666da8ad1f3dc6be4346e9b2d601c073302fa0a31bf7943397",
       "tokenizer.json": "19f1909063da3cfe3bd83a782381f040dccea475f4816de11116444a73e1b6a1"
     }
+  },
+  {
+    "name": "CPython",
+    "version": "3.13.10",
+    "license": "PSF",
+    "source": "https://www.python.org/ftp/python/3.13.10/python-3.13.10-embed-amd64.zip",
+    "pin": "e0780912ee37496035bfc81120cc18a0d93921842012d5e83a71b42110452965",
+    "file": "third_party/vendor/python.zip",
+    "development": true
+  },
+  {
+    "name": "CMake",
+    "version": "4.4.5",
+    "license": "BSD-3-Clause",
+    "source": "https://pypi.org/project/cmake/4.4.5/",
+    "pin": "f1594416a611f9ade151c64c0e7a79d1311751a76029776027e0d3273107c2f4",
+    "file": "third_party/vendor/kit.zip",
+    "development": true
+  },
+  {
+    "name": "Ninja",
+    "version": "1.13.2",
+    "license": "Apache-2.0",
+    "source": "https://pypi.org/project/ninja/1.13.2/",
+    "pin": "f1594416a611f9ade151c64c0e7a79d1311751a76029776027e0d3273107c2f4",
+    "file": "third_party/vendor/kit.zip",
+    "development": true
   }
 ]
