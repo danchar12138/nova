@@ -820,7 +820,8 @@ export interface ComputePipelineDesc {
  * `sources` starts with the actual entry, followed by compiler dependencies. `shaders/` belongs to the
  * project, `lib/shaders/` to the engine. Packaged bytecode omits source paths and reports null.
  * A failed reload leaves the previous version and files active. This reports installed code, not draws.
- * Queries all live pipelines on demand. See {@link ComputePipelineDesc.file} for import precedence.
+ * `ctl perf.get sources=true` lists same-packet draw/dispatch programs before the last blit, with versions, paths and writer references.
+ * See {@link ComputePipelineDesc.file} for import precedence.
  * @example console.log(shaderSources("nova/resolve.slang").map(p => p.sources));
  */
 export function shaderSources(file?: string): {

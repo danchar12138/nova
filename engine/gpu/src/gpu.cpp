@@ -87,6 +87,7 @@ struct PipelineRes {
     ComputePipelineDesc compute;
     GraphicsPipelineDesc graphics;
     std::vector<fs::path> deps;
+    std::shared_ptr<const Gpu::Presentation::Program> program;
     nvrhi::ComputePipelineHandle computePipeline;
     nvrhi::GraphicsPipelineHandle graphicsPipeline;
     nvrhi::MeshletPipelineHandle meshletPipeline;
@@ -727,6 +728,30 @@ struct Gpu::Impl {
                        "Warnings do not stop the shader from working; fix them to keep the log clean.", diagnosticSource(program.diagnostics));
         }
         out.deps = program.dependencies;
+        // Freeze the exact installed program, including import overrides, before publishing it.
+        const auto source = [&](const fs::path& path) {
+            for (const auto& root : {desc.shaderDir, desc.engineShaderDir}) {
+                if (root.empty())
+                    continue;
+                const auto relative = path.lexically_relative(root);
+                if (!relative.empty() && *relative.begin() != "..")
+                    return (root == desc.shaderDir ? "shaders/" : "lib/shaders/") + relative.generic_string();
+            }
+            return path.generic_string();
+        };
+        auto provenance = std::make_shared<Gpu::Presentation::Program>();
+        provenance->shader = out.isGraphics ? out.graphics.file : out.compute.file;
+        provenance->entry = out.isGraphics ? out.graphics.pixelEntry : out.compute.entry;
+        provenance->version = out.version;
+        provenance->defines = defines;
+        if (!desc.packagedShaders) {
+            for (const auto& dep : out.deps) {
+                auto path = source(dep);
+                if (std::ranges::find(provenance->sources, path) == provenance->sources.end())
+                    provenance->sources.push_back(std::move(path));
+            }
+        }
+        out.program = std::move(provenance);
         out.layoutJson = program.layoutJson;
         for (int i = 0; i < 3; ++i) out.threadGroup[i] = program.entryPoints[0].threadGroupSize[i];
         std::lock_guard createLock(createMutex);
@@ -1533,6 +1558,7 @@ Gpu::ReloadStats Gpu::shadersChanged(const std::vector<fs::path>& files) {
         }
         auto started = std::chrono::steady_clock::now();
         PipelineRes fresh = copy;
+        fresh.version = copy.version + 1;
         fresh.computePipeline = nullptr;
         fresh.graphicsPipeline = nullptr;
         fresh.meshletPipeline = nullptr;
@@ -1545,7 +1571,6 @@ Gpu::ReloadStats Gpu::shadersChanged(const std::vector<fs::path>& files) {
                        err::SHADER_1.hint, diagnosticSource(built.error().message));
             continue;
         }
-        fresh.version = copy.version + 1;
         {
             std::lock_guard lock(d.mutex);
             if (auto* p = d.findAs<PipelineRes>(id)) {
@@ -1740,12 +1765,18 @@ static void setParams(nvrhi::ICommandList* cmd, const void* data, size_t size) {
     cmd->setPushConstants(words, kMaxParamBytes);
 }
 
+// Retain the version taken under the same lock as the bound GPU handle. A hot
+// reload can replace the live slot before the blit or a later inspection.
+struct RecordedWriter {
+    const Command* command;
+    size_t program = SIZE_MAX;
+};
+
 // Find the last declared writer before each consumer. No inference about pixel coverage,
 // shader branches, previous packets, indirect descriptor tables or native output roles.
-template <typename TextureLookup, typename PipelineLookup>
-static void traceBlit(Gpu::Presentation::Blit& blit, Id source, const std::vector<const Command*>& writers,
-                      const std::unordered_map<const CmdNative*, NativeResult>& nativeResults, TextureLookup texture,
-                      PipelineLookup pipeline) {
+template <typename TextureLookup>
+static void traceBlit(Gpu::Presentation::Blit& blit, Id source, const std::vector<RecordedWriter>& writers,
+                      const std::unordered_map<const CmdNative*, NativeResult>& nativeResults, TextureLookup texture) {
     blit.source = source;
     if (const auto* t = texture(source))
         blit.sourceName = t->desc.name;
@@ -1769,7 +1800,8 @@ static void traceBlit(Gpu::Presentation::Blit& blit, Id source, const std::vecto
                 break;
             }
             --budget;
-            const Command& command = *writers[--pos];
+            const auto& writer = writers[--pos];
+            const Command& command = *writer.command;
             auto contains = [id](const std::vector<Id>& values) {
                 return std::find(values.begin(), values.end(), id) != values.end();
             };
@@ -1803,19 +1835,13 @@ static void traceBlit(Gpu::Presentation::Blit& blit, Id source, const std::vecto
                 if (!contains(compute->writes))
                     continue;
                 step.operation = compute->indirectBuffer ? "dispatch-indirect" : "dispatch";
-                if (const auto* p = pipeline(compute->pipeline)) {
-                    step.shader = p->compute.file;
-                    step.entry = p->compute.entry;
-                }
+                step.program = writer.program;
                 for (Id resource : compute->reads) input(resource);
             } else if (const auto* draw = std::get_if<CmdDraw>(&command)) {
                 if (!contains(draw->colorTargets) && !contains(draw->writes) && draw->depthTarget != id)
                     continue;
                 step.operation = draw->indirectBuffer ? "draw-indirect" : "draw";
-                if (const auto* p = pipeline(draw->pipeline)) {
-                    step.shader = p->graphics.file;
-                    step.entry = p->graphics.pixelEntry;
-                }
+                step.program = writer.program;
                 for (Id resource : draw->reads) input(resource);
             } else if (const auto* native = std::get_if<CmdNative>(&command)) {
                 if (!contains(native->textures))
@@ -1855,7 +1881,16 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
     FrameActivity local{};
     auto& recorded = activity ? *activity : local;
     // Immutable packet entries, appended only after reaching command-list recording.
-    std::vector<const Command*> writers;
+    std::vector<RecordedWriter> writers;
+    std::vector<Presentation::ProgramUse> programs;
+    std::unordered_map<const Presentation::Program*, size_t> indices;
+    auto recordProgram = [&](const Command& command, Id id, std::shared_ptr<const Presentation::Program> program) {
+        const auto [it, added] = indices.try_emplace(program.get(), programs.size());
+        if (added)
+            programs.push_back({id, std::move(program)});
+        ++programs[it->second].commands;
+        writers.push_back({&command, it->second});
+    };
     std::unordered_map<const CmdNative*, NativeResult> nativeResults;
     recorded = {};
     if (frame.list.empty()) return;
@@ -1936,7 +1971,7 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                 } else {
                     cmd->writeTexture(t, c.layer, c.mip, c.data.data(), rowPitch, rowPitch * rows);
                     if (!c.mip && !c.layer)
-                        writers.push_back(&command);
+                        writers.push_back({&command});
                 }
             }
             else missing("writeTexture", c.texture);
@@ -1944,7 +1979,7 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
             if (nvrhi::ITexture* t = textureOf(c.texture)) {
                 const nvrhi::FormatInfo& info = nvrhi::getFormatInfo(t->getDesc().format);
                 ++recorded.textureClears;
-                writers.push_back(&command);
+                writers.push_back({&command});
                 if (info.hasDepth) {
                     cmd->clearDepthStencilTexture(t, nvrhi::AllSubresources, true, c.depth, false, 0);
                 } else if (info.kind == nvrhi::FormatKind::Integer) {
@@ -1957,9 +1992,13 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
             }
         } else if constexpr (std::is_same_v<T, CmdDispatch>) {
             nvrhi::ComputePipelineHandle pipeline;
+            std::shared_ptr<const Presentation::Program> program;
             {
                 std::lock_guard lock(d.mutex);
-                if (auto* p = d.recorded<PipelineRes>(c.pipeline)) pipeline = p->computePipeline;
+                if (auto* p = d.recorded<PipelineRes>(c.pipeline)) {
+                    pipeline = p->computePipeline;
+                    program = p->program;
+                }
             }
             if (!pipeline) {
                 missing("dispatch", c.pipeline);
@@ -1980,15 +2019,17 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                 cmd->dispatch(c.x, c.y, c.z);
             }
             ++recorded.dispatches;
-            writers.push_back(&command);
+            recordProgram(command, c.pipeline, std::move(program));
         } else if constexpr (std::is_same_v<T, CmdDraw>) {
             nvrhi::GraphicsPipelineHandle gp;
             nvrhi::MeshletPipelineHandle mp;
+            std::shared_ptr<const Presentation::Program> program;
             {
                 std::lock_guard lock(d.mutex);
                 if (auto* p = d.recorded<PipelineRes>(c.pipeline)) {
                     gp = p->graphicsPipeline;
                     mp = p->meshletPipeline;
+                    program = p->program;
                 }
             }
             if (!gp && !mp) {
@@ -2061,7 +2102,7 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                 }
             }
             ++recorded.draws;
-            writers.push_back(&command);
+            recordProgram(command, c.pipeline, std::move(program));
         } else if constexpr (std::is_same_v<T, CmdBuildAccel>) {
             auto a = accelOf(c.as);
             if (!a) {
@@ -2112,10 +2153,10 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                 to.x = c.dstX; to.y = c.dstY; to.z = 0; to.width = c.width; to.height = c.height; to.depth = 1; to.mipLevel = c.dstMip; to.arraySlice = 0;
                 cmd->copyTexture(dst, to, src, from);
                 if (!c.dstMip)
-                    writers.push_back(&command);
+                    writers.push_back({&command});
             } else if (src && dst) {
                 cmd->copyTexture(dst, nvrhi::TextureSlice(), src, nvrhi::TextureSlice());
-                writers.push_back(&command);
+                writers.push_back({&command});
             } else
                 missing("copyTexture", src ? c.dst : c.src);
         } else if constexpr (std::is_same_v<T, CmdReadBuffer>) {
@@ -2281,7 +2322,7 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                 for (auto& p : probes) d.probes.push_back(std::move(p));
             }
             nativeResults.emplace(&c, std::move(call.result));
-            writers.push_back(&command);
+            writers.push_back({&command});
         } else if constexpr (std::is_same_v<T, CmdPresent>) {
             nvrhi::ITexture* src = textureOf(c.texture);
             if (!src) {
@@ -2344,11 +2385,10 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
             blit.targetWidth = ct.width;
             blit.targetHeight = ct.height;
             blit.sourceName.clear();
+            blit.programs = programs;
             blit.producers.clear();
             blit.truncated = false;
-            traceBlit(
-                blit, c.texture, writers, nativeResults, [&](Id id) { return d.recorded<TextureRes>(id); },
-                [&](Id id) { return d.recorded<PipelineRes>(id); });
+            traceBlit(blit, c.texture, writers, nativeResults, [&](Id id) { return d.recorded<TextureRes>(id); });
         }
       }, command);
     }
@@ -2366,18 +2406,6 @@ void Gpu::registerService(const std::string& name, ServiceHandler handler) {
 
 Result<std::string> Gpu::callService(const std::string& name, const std::string& requestJson) {
     if (name == "gpu.shaders") {
-        // Report the files used by the installed program. The tree on disk may already
-        // contain a newer override which failed to compile, or no longer contain one.
-        const auto source = [&](const fs::path& path) {
-            for (const auto& root : {impl_->desc.shaderDir, impl_->desc.engineShaderDir}) {
-                if (root.empty())
-                    continue;
-                const auto relative = path.lexically_relative(root);
-                if (!relative.empty() && *relative.begin() != "..")
-                    return (root == impl_->desc.shaderDir ? "shaders/" : "lib/shaders/") + relative.generic_string();
-            }
-            return path.generic_string();
-        };
         nlohmann::json result = {{"pipelines", nlohmann::json::array()}};
         auto& rows = result["pipelines"];
         std::lock_guard lock(impl_->mutex);
@@ -2387,11 +2415,8 @@ Result<std::string> Gpu::callService(const std::string& name, const std::string&
             if (!p)
                 continue;
             nlohmann::json files;
-            for (const auto& dep : p->deps) {
-                const auto file = source(dep);
-                if (std::find(files.begin(), files.end(), file) == files.end())
-                    files.push_back(file);
-            }
+            if (p->program && !p->program->sources.empty())
+                files = p->program->sources;
             rows.push_back({{"id", makeId(static_cast<uint32_t>(i), slot.generation)},
                             {"name", p->isGraphics ? p->graphics.name : p->compute.name},
                             {"file", p->isGraphics ? p->graphics.file : p->compute.file},

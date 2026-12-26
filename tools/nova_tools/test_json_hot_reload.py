@@ -88,18 +88,21 @@ bindParams(Object.keys(values).map(name => ({name, get:()=>values[name], set:(v:
                 project = Path(directory) / name
                 (project / 'shaders/nova').mkdir(parents=True)
                 (project / 'nova.json').write_text('{"name":"probe","entry":"main.ts"}', encoding='utf8')
-                (project / 'main.ts').write_text('''import {createComputePipeline,createTexture,TextureUsage,onFrame,shaderSources} from "nova";
+                (project / 'main.ts').write_text('''import {createComputePipeline,createTexture,TextureUsage,onFrame,shaderSources,present} from "nova";
 const pipeline=createComputePipeline({file:"nova/hybrid_composite.slang",name:"import-probe"});
 const desc={width:1,height:1,format:"rgba32float"};
 const src=createTexture({...desc,usage:TextureUsage.Sampled|TextureUsage.CopyDst});
-const dst=createTexture({...desc,usage:TextureUsage.Storage|TextureUsage.CopySrc});
+const dst=createTexture({...desc,usage:TextureUsage.Storage|TextureUsage.CopySrc|TextureUsage.Sampled});
 src.write(new Float32Array([1,1,1,1]));
 let pending=false;
 globalThis.active=()=>shaderSources("nova/hybrid_composite.slang").find(p=>p.id===pipeline.id);
 globalThis.red=-1;
 onFrame(()=>{
     if(pending)return;
-    pipeline.dispatchThreads({diffuse:src,specular:src,diffuseFactor:src,specularFactor:src,emission:src,viewZ:src,output:dst.uav,size:[1,1]},[1,1]);
+    const issue=()=>pipeline.dispatchThreads({diffuse:src,specular:src,diffuseFactor:src,specularFactor:src,emission:src,viewZ:src,output:dst.uav,size:[1,1]},[1,1]);
+    issue(); issue();
+    present(dst);
+    issue(); // after this blit, excluded from its program count
     pending=true;
     dst.read().then(r=>{globalThis.red=new Float32Array(r.data)[0];pending=false;});
 });''', encoding='utf8')
@@ -118,6 +121,18 @@ onFrame(()=>{
                         prefix = 'lib/' if value == 3 else ''
                         self.assertIn(prefix + 'shaders/nova/hybrid.slang', installed['sources'])
                         self.assertNotIn(('' if prefix else 'lib/') + 'shaders/nova/hybrid.slang', installed['sources'])
+                        def trace(expand):
+                            response = engine.ctl.call('perf.get', {'sources': expand})
+                            return response['display']['present']['sdr']
+                        self.assertNotIn('programs', trace(False))
+                        blit = trace(True)
+                        step = blit['trace'][0]
+                        self.assertEqual(step['op'], 'dispatch')
+                        program = blit['programs'][step['program']]
+                        self.assertEqual(program['commands'], 2)
+                        self.assertEqual(program['pipeline'], str(installed['id']))
+                        for key in ('sources', 'defines', 'version'):
+                            self.assertEqual(program[key], installed[key])
                         return installed
 
                     first = check_red(expected)

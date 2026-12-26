@@ -127,7 +127,7 @@ def command_parser(mode=''):
     if mode == 'search':
         p.add_argument('--source', action='store_true', help='show TypeScript declaration references plus project, engine, shader and test text')
         p.add_argument('--project', metavar='DIR', help='include sources of this project (defaults to current or paired workspace project)')
-        p.add_argument('--live', action='store_true', help='also read related graphics.get fields from the running project')
+        p.add_argument('--live', action='store_true', help='read graphics.get fields and match shader paths to recorded programs and texture writers via perf.get sources=true')
     if not mode:
         p.add_argument('--members', metavar='SYMBOL', help='page through direct members, including inherited API')
     p.add_argument('--module', metavar='NAME')
@@ -200,7 +200,8 @@ def main(args):
                           expand='nova api --module NAME | --members SYMBOL | SYMBOL | search WORDS [--source|--live] | batch SYMBOL ...')
         if result.get('total') == 0 and result.get('semantic', {}).get('suggestions'):
             result['status'] = 'suggestions'
-        if source and not result['total'] and result['evidence']['groups']:
+        if source and not result['total'] and (result['evidence']['groups'] or
+                result['evidence'].get('live', {}).get('presentation', {}).get('status') == 'matched'):
             result['status'] = 'source-matches'
         status = result.pop('status', 'no-match' if result.get('total') == 0 else 'partial' if result.get('partial') else 'ok')
         return summary('api', status, 0, **result)

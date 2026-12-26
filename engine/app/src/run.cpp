@@ -914,7 +914,7 @@ int runProject(const std::vector<std::string>& args) {
                            timeState.paused ? "true" : "false", timeState.scale, deterministic ? "true" : "false");
     };
 
-    auto displayRatesJson = [&]() -> nlohmann::json {
+    auto displayRatesJson = [&](bool sources = false) -> nlohmann::json {
         double renderFps = 0, displayFps = 0;
         {
             std::lock_guard lock(statsMutex);
@@ -1026,14 +1026,20 @@ int runProject(const std::vector<std::string>& args) {
         }
         if (gpuLayer) {
             const auto stats = gpuLayer->presentation();
-            auto describe = [](const gpu::Gpu::Presentation::Blit& b, bool hdr) -> nlohmann::json {
+            auto describe = [sources](const gpu::Gpu::Presentation::Blit& b, bool hdr) -> nlohmann::json {
                 if (!b.count)
                     return nullptr;
                 auto steps = nlohmann::json::array();
                 for (const auto& step : b.producers) {
                     nlohmann::json item = {{"texture", std::to_string(step.texture)}, {"op", step.operation}};
-                    if (!step.shader.empty())
-                        item["shader"] = step.shader;
+                    if (step.program < b.programs.size()) {
+                        const auto& program = *b.programs[step.program].program;
+                        item["shader"] = program.shader;
+                        if (!program.entry.empty())
+                            item["entry"] = program.entry;
+                        if (sources)
+                            item["program"] = step.program;
+                    }
                     if (!step.entry.empty())
                         item["entry"] = step.entry;
                     if (!step.inputs.empty())
@@ -1052,6 +1058,22 @@ int runProject(const std::vector<std::string>& args) {
                     {"target_px", {b.targetWidth, b.targetHeight}},
                     {"scaled", b.width != b.targetWidth || b.height != b.targetHeight},
                     {"aspect_changed", uint64_t(b.width) * b.targetHeight != uint64_t(b.height) * b.targetWidth}};
+                if (sources) {
+                    auto programs = nlohmann::json::array();
+                    for (const auto& use : b.programs) {
+                        const auto& p = *use.program;
+                        programs.push_back(
+                            {{"pipeline", std::to_string(use.pipeline)},
+                             {"version", p.version},
+                             {"shader", p.shader},
+                             {"entry", p.entry},
+                             {"defines", p.defines},
+                             {"commands", use.commands},
+                             {"sources", p.sources.empty() ? nlohmann::json(nullptr) : nlohmann::json(p.sources)}});
+                    }
+                    report["program_scope"] = "same-packet-draw-dispatch-before-blit";
+                    report["programs"] = std::move(programs);
+                }
                 if (b.width > b.targetWidth || b.height > b.targetHeight) {
                     report["minification"] = "linear-sampler";
                     if (!hdr && b.width >= b.targetWidth && b.height >= b.targetHeight &&
@@ -1088,7 +1110,10 @@ int runProject(const std::vector<std::string>& args) {
             const render::LatencyReport lat = sl->latency();
             j["frame_generation"] = sl->frameGeneration();
             j["reflex"] = sl->reflex();
-            if (lat.valid) j["latency_ms"] = {{"sim_to_gpu_end", lat.simToGpuEndMs}, {"render_submit", lat.renderSubmitMs}, {"gpu_frame", lat.gpuFrameMs}};
+            if (lat.valid)
+                j["latency_ms"] = {{"sim_to_gpu_end", lat.simToGpuEndMs},
+                                   {"render_submit", lat.renderSubmitMs},
+                                   {"gpu_frame", lat.gpuFrameMs}};
         }
         return j;
     };
@@ -1107,7 +1132,7 @@ int runProject(const std::vector<std::string>& args) {
         }
         return script;
     };
-    auto perfJson = [&] {
+    auto perfJson = [&](bool sources = false) {
         double renderCpu, gpuTotal, scriptMs;
         {
             std::lock_guard lock(statsMutex);
@@ -1138,7 +1163,7 @@ int runProject(const std::vector<std::string>& args) {
             {"passes_available", passesAvailable},
             {"passes_frame", passesAvailable ? nlohmann::json(timings.frame) : nlohmann::json(nullptr)},
             {"passes_gpu_ms_sum", passesAvailable ? nlohmann::json(sum) : nlohmann::json(nullptr)},
-            {"display", displayRatesJson()},
+            {"display", displayRatesJson(sources)},
             {"script", scriptJson()},
             {"input", inputReport()},
             {"vram_mb", device->videoMemoryUsageMB()},
@@ -1280,7 +1305,7 @@ int runProject(const std::vector<std::string>& args) {
             req.respond(std::format("{{\"events\":{},\"checks\":{},\"last_frame\":{}}}", replay.events.size(), replay.checks.size(),
                                     replay.lastFrame() + replayBase));
         } else if (m == "perf.get") {
-            req.respond(perfJson());
+            req.respond(perfJson(params.at("sources").get<bool>()));
         } else if (m == "log.tail") {
             req.respond(logTail(params.at("n").get<size_t>(), params.at("level").get<std::string>()));
         } else if (m == "reload") {

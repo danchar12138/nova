@@ -16,7 +16,7 @@ R"nova({
     "param.list": {"description": "all registered parameters", "readOnly": true, "script": true, "fields": {}},
     "param.get": {"description": "Read a registered parameter", "readOnly": true, "script": true, "fields": {"key": {"type": "string"}}},
     "param.set": {"description": "Set a registered parameter", "readOnly": false, "script": true, "fields": {"key": {"type": "string"}, "value": {"type": "json"}}},
-    "perf.get": {"description": "CPU segments, GPU time per pass, memory, input queues and script frame acknowledgements (not gameplay)", "readOnly": true, "script": false, "fields": {}},
+    "perf.get": {"description": "CPU segments, GPU time per pass, memory, input queues and script frame acknowledgements. sources expands display.present with draw/dispatch programs before each last blit, recorded versions, imports and texture writer indices. Paths do not prove current file contents or pixel coverage.", "readOnly": true, "script": false, "fields": {"sources": {"type": "boolean", "default": false}}},
     "graph.get": {"description": "render graphs and their passes", "readOnly": true, "script": true, "fields": {}},
     "log.tail": {"description": "recent log records", "readOnly": true, "script": false, "fields": {"n": {"type": "uint", "default": 20, "max": 2147483647}, "level": {"type": "string", "default": "info", "choices": ["trace", "debug", "info", "warn", "error", "fatal"]}}},
     "reload": {"description": "what=ts|shaders|assets|all; queued changes need simulation ticks. Check perf.get script.reload, log.tail for assets", "readOnly": false, "script": false, "fields": {"what": {"type": "string", "default": "all", "choices": ["ts", "shaders", "assets", "all"]}}},

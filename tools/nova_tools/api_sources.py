@@ -160,12 +160,71 @@ def snippets(rows, words, project, groups):
             groups.setdefault(kind, []).append((-score, path, number, item))
 
 
-def live_graphics(project, words):
+def presentation(perf, paths, query):
+    """Join only on the recorded path, never the requested shader or a matching basename in a different root."""
+    data = dict(method='perf.get', scope='Draw/dispatch commands before each last blit in the same packet. '
+                'Writers follow direct texture bindings. Disk contents may differ. No proof of shader branches, '
+                'pixel coverage or sync with graphics.get.', expand=['ctl', 'perf.get', 'sources=true'], targets={})
+    present = perf.get('display', {}).get('present', {})
+    filename = query.replace('\\', '/')
+    by_file = filename.lower().endswith(('.slang', '.hlsl'))
+    for target in ('sdr', 'hdr'):
+        blit = present.get(target)
+        if not blit:
+            continue
+        if 'programs' not in blit:
+            return dict(data, status='unavailable', reason='runtime did not report recorded programs')
+        writers = {}
+        for index, step in enumerate(blit['trace']):
+            if 'program' in step:
+                writers.setdefault(step['program'], []).append(dict(step=index, op=step['op'], texture=step['texture']))
+        matches, missing = [], 0
+        for number, program in enumerate(blit['programs']):
+            files = program['sources']
+            if not files:
+                missing += 1
+                continue
+            found = []
+            for i, path in enumerate(files):
+                if by_file:
+                    relative = path.removeprefix('lib/shaders/') if path.startswith('lib/shaders/') else path.removeprefix('shaders/')
+                    if filename not in (path, path.split('/')[-1], relative):
+                        continue
+                    via = 'filename'
+                elif path in paths:
+                    via = paths[path]
+                else:
+                    continue
+                found.append(dict(path=path, role='import' if i else 'entry', via=via))
+            if found:
+                matches.append(dict(program=number, pipeline=program['pipeline'], version=program['version'],
+                                    commands=program['commands'], shader=files[0], entry=program['entry'],
+                                    writers=writers.get(number, []), files=found[:3], omitted_files=max(0, len(found)-3)))
+        matches.sort(key=lambda row: (not row['writers'], row['files'][0]['role'] != 'entry', -row['commands']))
+        data['targets'][target] = dict(frame=blit['last_frame'], source=blit['source_id'],
+                                       trace_truncated=blit['trace_truncated'], unknown_sources=missing,
+                                       matches=matches[:3], omitted_matches=max(0, len(matches)-3))
+    data['status'] = ('matched' if any(t['matches'] for t in data['targets'].values()) else
+                      'no-path-match' if data['targets'] else 'no-blit')
+    return data
+
+
+def live_graphics(project, words, groups, query):
     data = dict(method='graphics.get', status='unavailable')
+    paths = {}
+    for kind in ('shader', 'project'):
+        for _, path, _, item in sorted(groups.get(kind, [])):
+            if path.startswith('lib/shaders/' if kind == 'shader' else 'shaders/'):
+                paths.setdefault(path, item['via'])
     try:
         with CtlClient.connect_project(project, timeout=2, wait=0.25) as client:
-            graphics = client.call('graphics.get')
             data['pipe'] = client.pipe
+            if paths or query.lower().endswith(('.slang', '.hlsl')):
+                try:
+                    data['presentation'] = presentation(client.call('perf.get', {'sources': True}), paths, query)
+                except (OSError, ValueError, CtlError) as exc:
+                    data['presentation'] = dict(method='perf.get', status='unavailable', reason=str(exc))
+            graphics = client.call('graphics.get')
     except (OSError, ValueError, CtlError) as exc:
         return dict(data, reason=str(exc))
     if not isinstance(graphics, dict):
@@ -216,5 +275,5 @@ def evidence(query, result, project, live):
     if 'references' in result:
         report['references'] = result.pop('references')
     if live:
-        report['live'] = live_graphics(project, words)
+        report['live'] = live_graphics(project, words, groups, query)
     return report

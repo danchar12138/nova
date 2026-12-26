@@ -437,9 +437,20 @@ public:
     uint64_t commandErrorCount() const;
     /// Render-thread blits recorded by present(), not proof of image content or OS display.
     struct Presentation {
+        struct Program {
+            std::string shader, entry;
+            uint32_t version = 0;
+            std::vector<std::string> sources, defines;
+        };
+        struct ProgramUse {
+            Id pipeline;
+            std::shared_ptr<const Program> program;
+            size_t commands = 0;
+        };
         struct TextureStep {
             Id texture = 0;
-            std::string operation, shader, entry;
+            std::string operation, entry;
+            size_t program = SIZE_MAX;
             std::vector<size_t> inputs;  // indices in this trace, not resource ids (the same texture can be reused)
         };
         struct Blit {
@@ -447,6 +458,7 @@ public:
             uint32_t width = 0, height = 0, targetWidth = 0, targetHeight = 0;
             Id source = 0;
             std::string sourceName;
+            std::vector<ProgramUse> programs;  // draw/dispatch commands before this blit in this packet
             std::vector<TextureStep> producers;
             bool truncated = false;
         } sdr, hdr;

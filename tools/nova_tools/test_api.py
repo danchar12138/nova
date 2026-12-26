@@ -72,12 +72,39 @@ class SourceEvidenceTests(unittest.TestCase):
             self.assertEqual(evidence['live']['fields'], {'volumetricFog': False})
             self.assertEqual(evidence['live']['frame'], 9)
             self.assertEqual(evidence['references']['status'], 'unavailable')
-            client.call.assert_called_once_with('graphics.get')
+            client.call.assert_any_call('perf.get', {'sources': True})
+            client.call.assert_called_with('graphics.get')
+            self.assertEqual(evidence['live']['presentation']['status'], 'no-blit')
             exact = invoke('Renderer.fog', '--limit', '1', '--project', folder, '--live')
             self.assertEqual(exact['evidence']['live']['fields'], {'volumetricFog': False})
             connect.side_effect = CtlError(-1, 'offline')
             live = invoke('体积雾', '--project', folder, '--live')['evidence']['live']
             self.assertEqual(live['status'], 'unavailable')
+
+    def test_last_blit_separates_commands_writers_overrides_and_unavailable_paths(self):
+        from .api_sources import presentation
+        engine, project = 'lib/shaders/a.slang', 'shaders/a.slang'
+        program = dict(pipeline='12', version=3, commands=2, entry='main', sources=['lib/shaders/b.slang', project])
+        blit = dict(last_frame=7, source_id='32', trace_truncated=True,
+                    programs=[program, dict(program, pipeline='13', sources=None)], trace=[])
+        hdr = dict(blit, last_frame=8, trace=[dict(program=0, texture='33', op='dispatch')])
+        perf = dict(display=dict(present=dict(sdr=blit, hdr=hdr)))
+        for query in (engine, 'symbol'):
+            self.assertEqual(presentation(perf, {engine: 'literal'}, query)['status'], 'no-path-match')
+        for query in (project, 'a.slang', 'symbol'):
+            targets = presentation(perf, {project: 'literal'}, query)['targets']
+            sdr, hdr = targets['sdr'], targets['hdr']
+            self.assertEqual((sdr['frame'], hdr['frame']), (7, 8))
+            self.assertEqual(sdr['unknown_sources'], 1)
+            self.assertTrue(sdr['trace_truncated'])
+            match = sdr['matches'][0]
+            self.assertEqual(match['writers'], [])
+            self.assertEqual(match['commands'], 2)
+            self.assertEqual(match['files'][0]['role'], 'import')
+            self.assertEqual(match['files'][0]['path'], project)
+            self.assertEqual(hdr['matches'][0]['writers'][0]['texture'], '33')
+        del blit['programs']
+        self.assertEqual(presentation(perf, {}, 'a.slang')['status'], 'unavailable')
 
     def test_typed_references_follow_imports_and_reject_same_spelling(self):
         with tempfile.TemporaryDirectory() as folder:
