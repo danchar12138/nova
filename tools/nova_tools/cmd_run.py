@@ -11,12 +11,18 @@ from .common import ALL_CONFIGS as CONFIGS, EXIT_ENV, EXIT_USAGE, REPO, log, sum
 RESERVED = set()
 EXTRA = {}
 FLAGS = {'config': '|'.join(CONFIGS)}
+BINDINGS = {
+    'set-at': dict(description='定帧改参。Dev/Debug sets a registered parameter once before the requested simulation tick. '
+                               'Use ctl param.list for keys or bench branch for an isolated comparison.',
+                   lookup_args=['ctl', 'param.set', '-h', '--json']),
+    'state-log': dict(description='逐帧状态哈希。Write frame and state hash per line. The run result adds GPU timings '
+                                  'by packet and game timings in simulation order.', lookup_args=['api', 'stateHash'])}
+
 HELP = ('autoshot=N saves frame N and ends the run unless frames=M is set. Do not overlap shots. Use res=1280x720. '
         'Append :frame to shots to name PNGs by simulation frame (frame-NNNN) instead of contact ordinal. '
         'mix=1 writes interleaved stereo float32 mix.f32 at 48 kHz in a fresh shots-dir when a mixer exists. '
         'Use shots, frames, hot=0, seed or input and speed=1|max. For MP4 use record. '
-        'Dev/Debug set-at=FRAME:PARAM=VALUE sets a registered parameter once before that tick. '
-        'Use bench branch=FRAME:PARAM=VALUE for an isolated comparison. state-log=FILE adds packet timings to the run result.')
+        'For a scheduled change use set-at in Dev/Debug. bench branch runs an isolated comparison.')
 
 
 def main(args):

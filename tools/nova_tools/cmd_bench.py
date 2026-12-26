@@ -21,11 +21,14 @@ EXIT_BENCH = 3
 
 RESERVED = {'headless', 'hot', 'ctl', 'set-at'}
 EXTRA = {'branch': native_options()['set-at'], 'runs': 'uint:1..', 'windowed': '0|1|true|false|on|off'}
-HELP = ('Defaults to three runs of 300 frames each. branch=FRAME:PARAM=VALUE instead runs baseline, change and '
-        'baseline again from frame 1 in fresh copies including saves, excluding .git and .nova. The parameter is '
-        'set before the specified tick like ctl param.set. Use ctl param.list for keys. Supply frames=N. '
-        'Checks each state hash, SDR PNG and available stereo mix. Saves all three sequences in .nova/bench. '
-        'Costs include capture from the change frame onward. See run set-at for a single pass.')
+BINDINGS = {'branch': dict(
+    description='同输入对照。Run baseline, parameter change and baseline again from frame 1 in separate copies '
+                'including saves, excluding .git and .nova. Write before the specified tick. Supply frames=N. '
+                'Checks state hashes, SDR PNGs and available stereo mix in .nova/bench. Costs include capture '
+                'from the change frame onward. Use ctl param.list for keys.',
+    requires=['frames'], lookup_args=['run', 'set-at', '-h', '--json'])}
+HELP = ('Defaults to three runs of 300 frames each. branch=' + EXTRA['branch'] + ' selects isolated replays. '
+        'See nova bench branch -h before capturing all three sequences.')
 
 
 def main(args):

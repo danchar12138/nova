@@ -246,6 +246,43 @@ print(json.dumps(list(root['commands'])))
         self.assertEqual(page['matches'] + second['matches'], compound['matches'])
         self.assertIn('audio', self.invoke(*video['matches'][0]['lookup_args'])['bindings'])
 
+    def test_option_search_reuses_dispatch_domains_and_focused_help(self):
+        queries = {'branch':'bench.branch', '同输入对照':'bench.branch', 'set-at':'run.set-at',
+                   '定帧改参':'run.set-at', '混音断言':'record.audio-checks', '抽帧':'record.probe', 'record set-at':'record.set-at', 'record.audio':'record.audio',
+                   'bench branch':'bench.branch', 'branch=12:render.reflectionSamples=4':'bench.branch', 'audio-checks':'record.audio-checks', 'sim.jobs':'sim.jobs'}
+        requests = ['search ' + q for q in queries]
+        for model in ('off', ''):
+            with patch.dict('os.environ', NOVA_API_MODEL=model):
+                rows = cmd_api.lookup(requests)['results']
+            for row, expected in zip(rows, queries.values()):
+                best = row['matches'][0]
+                self.assertEqual(best['name'], expected, row['query'])
+                command, key = expected.split('.')
+                self.assertEqual(best['kind'], 'option')
+                topic = self.invoke(*best['lookup_args'])
+                self.assertEqual(topic['option'], key)
+                self.assertEqual(topic['binding'], self.invoke(command, '-h', '--json')['bindings'][key])
+                self.assertEqual(topic['domain'], cli.runtime_options(command)[key])
+                self.assertNotIn('options', topic)
+        for q in ('record.shots-dir', 'bench.set-at', 'review.mix', 'sim.run-dir'):
+            self.assertNotIn(q, [r['name'] for r in cmd_api.lookup('search ' + q)['matches']])
+        self.assertFalse(any(m['kind']=='option' for m in cmd_api.lookup('search branch',module='scene')['matches']))
+        self.assertEqual(cmd_api.lookup('search input')['matches'][0]['name'], 'input')
+
+    def test_all_runtime_options_share_their_executable_contract(self):
+        options = {f'{cmd}.{key}': (cmd, key, domain) for cmd in sorted(cli.RUNTIME)
+                   for key, domain in cli.runtime_options(cmd).items()}
+        indexed = {r['name']:r for r in cmd_api.discovery_rows() if r['kind'] == 'option'}
+        self.assertEqual(options.keys(), indexed.keys())
+        contracts_by_cmd = {cmd:self.invoke(cmd, '-h', '--json')['bindings'] for cmd in cli.RUNTIME}
+        for name, (cmd, key, domain) in options.items():
+            item = self.invoke(*indexed[name]['lookup_args'])
+            self.assertEqual(item['binding'], contracts_by_cmd[cmd][key])
+            self.assertEqual(item['contract_source'], indexed[name]['source'])
+            self.assertEqual(indexed[name]['signature'], f'{key}={domain}')
+        for q in ('set-at', 'record set-at', 'state-log', 'bench.branch', 'audio-checks'):
+            self.assertEqual(cmd_api.lookup('search ' + q)['total'], 1)
+
     def test_search_routes_reach_the_declared_configuration_tool_and_api(self):
         start = self.invoke('api')['next']['config']
         self.assertEqual(self.invoke('run', '-h', '--json')['config_args'], start)

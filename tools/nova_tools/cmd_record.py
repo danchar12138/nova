@@ -294,10 +294,16 @@ BINDINGS = {'frames': dict(required_unless=['retry', 'recover']),
             'fps': dict(default=record_audio.FPS),
             'pipeline': dict(default='auto', native_overlap_min_frame_pixels=media_process.MIN_FRAME_PIXELS,
                              native_overlap_min_total_pixels=media_process.MIN_TOTAL_PIXELS),
+            'probe': dict(description='抽帧。Save selected PNGs in .nova/probe separately from full recording. '
+                                      'No MP4. Audio follows the full simulation interval.', requires=['frames'],
+                          fps=record_audio.FPS),
             'audio': dict(default=DEFAULT_AUDIO, lookup_args=['api', 'AudioSystem.render'],
+                          description='混音采集。Auto follows AudioSystem initialization, 1 requires a mixer, 0 forces silence. '
+                                      'A mixed full recording includes WAV and AAC in MP4.',
                           mix=dict(fps=record_audio.FPS, speed=MIX_SPEEDS, sample_rate=record_audio.RATE,
                                    sample_frames_per_step=record_audio.STEP, channels=2, device=False)),
-            'audio-checks': dict(requires_audio=True)}
+            'audio-checks': dict(requires_audio=True, description='混音断言。Project JSON array of inclusive start/end '
+                                 'simulation frames with one or more limits.', limits=sorted(record_audio.LIMITS))}
 MIX_CONTRACT = (f"Mix requires fps={record_audio.FPS}, speed={'|'.join(MIX_SPEEDS)} and an offline "
                 f"{record_audio.RATE} Hz mixer. Use audio=0 for other rates.")
 HELP = (f'Default audio={DEFAULT_AUDIO} mixes an initialized AudioSystem, 1 requires it, 0 forces silence. '

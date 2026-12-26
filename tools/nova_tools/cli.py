@@ -47,6 +47,16 @@ def runtime_options(command):
     return {k: v for k, v in native_options().items() if k not in module.RESERVED} | module.EXTRA
 
 
+def runtime_binding(command, key, domain):
+    module = handler(command)
+    owner = module if key in module.EXTRA else handler('run')
+    rule = option_rule(domain)
+    rule.update(getattr(owner, 'BINDINGS', {}).get(key, {}))
+    if module is not owner:
+        rule.update(getattr(module, 'BINDINGS', {}).get(key, {}))
+    return rule
+
+
 def build_parser():
     parser = Parser(prog="nova", description="Nova tools. Start with nova api or ENGINE-GUIDE.md.",
                     epilog="nova COMMAND -h for details. Add --json for a machine-readable contract.", allow_abbrev=False)
@@ -103,6 +113,16 @@ def contract(command, rest, parser):
             parser.add_argument('--' + key, **({'action': 'store_true'} if not domain else
                 {'choices': domain.split('|')} if '|' in domain else {'metavar': domain}))
         options = runtime_options(name)
+        if len(words) == 1 and words[0] in options:
+            key = words[0]
+            rule = runtime_binding(name, key, options[key])
+            source = data['source'] if key in module.EXTRA else RUN
+            syntax = f'nova {command} [project] {key}={options[key]}'
+            data.update(option=key, domain=options[key], binding=rule, contract_source=source)
+            if key != 'input':
+                if not machine:
+                    syntax += '\n' + json.dumps(rule, ensure_ascii=False) + f'\nSee nova {command} -h for related options.'
+                return dict(text=syntax, parameters={}, help_args={'command':help_args(command)}, **data)
         branches['input'] = help_args(command, 'input')
         if name == 'record':
             branches['recover'] = help_args(command, 'recover')
@@ -123,10 +143,8 @@ def contract(command, rest, parser):
                 data['config_args'] = ['api', 'nova.json']
                 lines.append('nova api nova.json shows project settings and runtime overrides.')
             data['options'] = options
-            data['bindings'] = {k: option_rule(v) for k, v in options.items()}
+            data['bindings'] = {k: runtime_binding(name, k, v) for k, v in options.items()}
             if name == 'record':
-                for key, detail in module.BINDINGS.items():
-                    data['bindings'][key].update(detail)
                 lines.append('Supply frames=N, or use retry=NAME or recover alone.')
             syntax = ['key=value', '--key=value', '--key value']
             if machine:
@@ -134,7 +152,7 @@ def contract(command, rest, parser):
             else:
                 lines.append('Use ' + ', '.join(syntax) + '. ' + ' '.join(f'{k}={v}' for k, v in options.items()))
                 lines.append(f'Replay format and valid JSON: nova {command} input -h.')
-            lines.append('Frames start at 1. spf=0 adapts sampling.')
+            lines.append(f'nova {command} OPTION -h shows one binding. Frames start at 1. spf=0 adapts sampling.')
             if name != 'sim':
                 lines.append('input=FILE uses the replay seed unless seed=N overrides it.')
     elif module:

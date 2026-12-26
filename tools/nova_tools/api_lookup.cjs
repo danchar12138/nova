@@ -160,7 +160,7 @@ function partialHits(q, pool) {
     const aliases = Object.entries(hints).filter(([key]) => /\p{Script=Han}/u.test(key) && q.includes(key));
     const candidates = [], locations = new Set(), supported = new Set();
     for (const row of [...pool, ...(input.discovery || [])]) {
-        if (row.module === "nova-native" && input.module !== "nova-native") continue;
+        if (row.qualified_only || (row.module === "nova-native" && input.module !== "nova-native")) continue;
         const terms = (row.doc || row.summary || "").match(/\p{Script=Han}{2,}/gu) || [];
         for (const [key, name] of aliases) if (row.name.toLowerCase() === name) terms.push(key);
         if (!terms.length) continue;
@@ -185,7 +185,7 @@ let vectors;
 function semantic(text, scored, base, limit) {
     try {
         if (!vectors) vectors = require('./api_vectors.cjs').create(rootPath,
-            [...rows.filter(r => r.module !== 'nova-native'), ...(input.discovery || [])]);
+            [...rows.filter(r => r.module !== 'nova-native'), ...(input.discovery || []).filter(r => !r.qualified_only && (r.kind !== "option" || r.summary))]);
         const {nearest, ...info} = vectors;
         base.semantic = info;
         if (!nearest) return;
@@ -249,14 +249,20 @@ function query(text) {
     if (!search && phrase.includes(".") && children.has(ownerOf(phrase))) {
         return {...base, mode:"search", total:0, matches:[], next:{members:["api", "--members", ownerOf(phrase)]}};
     }
-    const tokens = (q.match(/[\p{L}\p{N}_$]+/gu) || []).map(t => Object.hasOwn(hints,t) ? hints[t] : t);
+    // Pasted assignments, command-qualified keys and hyphenated option names
+    // are unambiguous syntax. Do not scatter their parts across unrelated APIs.
+    const syntax = search && input.discovery && q.match(/^(?:([\w-]+)[.\s]+)?(?:--)?([\w-]+)(=.*)?$/u);
+    const direct = syntax && (syntax[1] || syntax[2].includes('-') || syntax[3] || q.startsWith('--')) ?
+        input.discovery.filter(r => r.kind === 'option' && (syntax[1] ? r.name === `${syntax[1]}.${syntax[2]}` :
+            !r.qualified_only && r.name.endsWith(`.${syntax[2]}`))) : [];
+    const tokens = direct.length ? [syntax[2]] : (q.match(/[\p{L}\p{N}_$]+/gu) || []).map(t => Object.hasOwn(hints,t) ? hints[t] : t);
     // A standalone Han term in a contract is more specific than the same
     // characters inside a longer compound. Use the same weight on both surfaces.
     const terms = new Map(tokens.filter(t => /^\p{Script=Han}+$/u.test(t))
         .map(t => [t, new RegExp(`(?:^|[^\\p{Script=Han}])${t}(?!\\p{Script=Han})`, 'u')]));
     const docScore = (doc, t, weight) => !doc.includes(t) ? 0 : terms.get(t)?.test(doc) ? 7 : weight;
     const scored = [], locations = new Set();
-    for (const row of pool) {
+    for (const row of direct.length ? [] : pool) {
         if (row.module === "nova-native" && input.module !== "nova-native" && !input.members) continue;
         if (!input.members && !tokens.length && (phrase || !input.module || row.name.includes("."))) continue;
         const name = row.name.toLowerCase(), leaf = name.split(".").at(-1);
@@ -273,8 +279,15 @@ function query(text) {
     }
     if (search && tokens.length && input.discovery) {
         base.scope = "nova-public";
-        for (const row of input.discovery) {
+        for (const row of direct.length ? direct : input.discovery) {
+            if (direct.length) { scored.push({row, score:1}); continue; }
             const name = row.name.toLowerCase(), doc = row.summary.toLowerCase(), signature = (row.signature || "").toLowerCase();
+            if (row.kind === 'option') {
+                if (row.qualified_only) continue;
+                const score = name.endsWith('.' + q) ? 30 : docScore(doc, q, 5);
+                if (score) scored.push({row, score});
+                continue;
+            }
             const scores = tokens.map(t => name === t ? 36 : name.split(".").includes(t) ? 15 : name.includes(t) ? 8 :
                 docScore(doc, t, 6) || (signature.includes(t) ? 4 : 0));
             if (!scores.includes(0)) scored.push({row, score:scores.reduce((a,b) => a+b,0)});
@@ -285,11 +298,11 @@ function query(text) {
         if (scored.length) base.partial = true;
     }
     const offset = input.offset ?? 0, limit = input.limit ?? 20;
-    if (search && tokens.length && !input.module && !input.members) semantic(phrase, scored, base, limit);
+    if (search && tokens.length && !direct.length && !input.module && !input.members) semantic(phrase, scored, base, limit);
     // Never let term frequency or a similar embedding outrank an exact qualified name.
     const exact = row => row.name.toLowerCase() === q || (row.kind === "control" && row.name.slice(4) === q);
     scored.sort((a,b) => Number(exact(b.row)) - Number(exact(a.row)) || b.score - a.score || (b.similarity || 0) - (a.similarity || 0) || a.row.name.localeCompare(b.row.name));
-    matches = scored.slice(offset, offset + limit).map(({row,matched,similarity}) => row.lookup_args ? {...row,matched,similarity} : ({
+    matches = scored.slice(offset, offset + limit).map(({row,matched,similarity}) => row.lookup_args ? {...row,qualified_only:undefined,matched,similarity} : ({
         matched, similarity,
         lookup_args: ["api", row.name], name: row.name, kind: row.kind, module: row.module, source: row.source, line: row.line,
         signature: row.signature.length > 400 ? row.signature.slice(0,397) + "..." : row.signature,

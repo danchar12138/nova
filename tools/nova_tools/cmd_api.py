@@ -61,10 +61,19 @@ def config_lookup(query, script=None):
 
 
 def discovery_rows():
-    from .cli import TOOLS
-    from .contracts import CONTROL, help_args, native_fields, project_fields, project_source
+    from .cli import TOOLS, RUNTIME, handler, runtime_binding, runtime_options
+    from .contracts import CONTROL, RUN, help_args, native_fields, project_fields, project_source
     for key, purpose in TOOLS.items():
         yield dict(name=key, kind='command', summary=purpose, source='tools/nova_tools/cli.py', lookup_args=help_args(key))
+    for command in sorted(RUNTIME):
+        module = handler(command)
+        for key, domain in runtime_options(command).items():
+            custom = key in module.EXTRA or key in getattr(module, 'BINDINGS', {})
+            rule = runtime_binding(command, key, domain)
+            yield dict(name=f'{command}.{key}', kind='option', summary=rule.get('description', ''),
+                       signature=f'{key}={domain}', lookup_args=help_args(command, key),
+                       qualified_only=not custom and command != 'run',
+                       source=f'tools/nova_tools/cmd_{command}.py' if key in module.EXTRA else RUN)
     for method, spec in native_fields(CONTROL).items():
         yield dict(name='ctl.' + method, kind='control', summary=spec['description'], source=CONTROL,
                    signature=json.dumps(spec['fields'], ensure_ascii=False), lookup_args=help_args('ctl', method))
@@ -116,7 +125,7 @@ def typescript_lookup(query, **options):
     return json.loads(result.stdout)
 
 
-MODES = {'batch': f'Resolve up to {BATCH_LIMIT} symbols in one compiler pass.', 'search': 'Search declarations, commands and settings. Expand local source and live evidence with --source or --live. Local semantic.suggestions are approximate. NOVA_API_MODEL accepts a replacement NVEC1Q8 file or off.'}
+MODES = {'batch': f'Resolve up to {BATCH_LIMIT} symbols in one compiler pass.', 'search': 'Search declarations, commands, runtime options and settings. Use command.option for a specific binding. Expand local source and live evidence with --source or --live. Local semantic.suggestions are approximate. NOVA_API_MODEL accepts a replacement NVEC1Q8 file or off.'}
 
 
 def command_parser(mode=''):
