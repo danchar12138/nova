@@ -1,5 +1,5 @@
 import { applyRenderSettings } from "./settings";
-import { reflectionSampleRule, settingError } from "./setting-rules";
+import { raySampleLimitRule, reflectionSampleRule, settingError } from "./setting-rules";
 import { BUILTIN_MATERIAL_DEFINES, rayPrograms } from "./material-defines";
 // The built-in raster renderer: visibility buffer -> material resolve -> HDR -> tone mapping -> present.
 // Everything here is public API of nova: the passes are ordinary RenderGraph passes and the shaders live in lib/shaders/nova.
@@ -501,6 +501,22 @@ export class Renderer {
      * renderer.reflectionBounces = 6;   // a hall of mirrors
      */
     reflectionBounces = (renderConfig.extra.reflectionBounces as number | undefined) ?? 8;
+    private sampleLimit = 0;
+    /** Optional realtime ray sample luminance limit (光追亮度上限、反射亮点、萤火虫噪点), in scene-linear
+     * cd/m² before exposure. Zero (default) keeps HDR highlights. A positive normal float32 rescales RGB
+     * together above this luminance, biasing energy even on perfect mirrors. Prefer more samples where feasible.
+     * Affects traced reflections, diffuse GI, realtime path samples and radiance-cache updates. Does not limit
+     * final pixels, remove storage or denoiser limits or affect {@link ReferenceTracer.maxRadiance}.
+     * Previously cached lighting may persist. See {@link GraphicsSnapshot.raySampleLimit}.
+     * @example renderer.raySampleLimit = 0;
+     */
+    get raySampleLimit(): number { return this.sampleLimit; }
+    set raySampleLimit(value: number) {
+        const error = settingError(raySampleLimitRule, value);
+        if (error) throw new NovaError("NV-RENDER-0001", `render.raySampleLimit ${error}. See nova api nova.json.render.raySampleLimit`);
+        if (this.sampleLimit !== value) this.hybridReset = this.taaReset = true;
+        this.sampleLimit = value;
+    }
     private reflectionCount = 1;
     /** Raster specular reflection samples (光追反射采样) per eligible opaque shading point, integer 1..64, default 1.
      * Full spatial samples and perSample materials share one shifted Hammersley set across projections
@@ -838,7 +854,7 @@ export class Renderer {
         this.upscalerName = requested;
         applyRenderSettings("ssr", this.ssr);
         this.ssr.validate();
-        applyRenderSettings("", this, "reflectionSamples", "toneMapping", "vramBudget", "paperWhiteNits", "peakNits", "denoiser");
+        applyRenderSettings("", this, "reflectionSamples", "raySampleLimit", "toneMapping", "vramBudget", "paperWhiteNits", "peakNits", "denoiser");
         if (this.upscalerName === "off") this.antialiasing = "none";
         this.qualityName = options.quality === undefined ? renderConfig.quality : options.quality;
         this.scale = this.computeScale();
@@ -922,6 +938,8 @@ export class Renderer {
             { name: "render.paperWhiteNits", get: () => this.paperWhiteNits, set: (v: number) => { this.paperWhiteNits = v; }, options: { min: 20, max: 1000, step: 1, description: "HDR output: luminance of diffuse white and the UI in nits (203 = BT.2408)" } },
             { name: "render.peakNits", get: () => this.peakNits, set: (v: number) => { this.peakNits = v; }, options: { min: 80, max: 10000, step: 10, description: "HDR output: peak luminance in nits the highlights roll off toward" } },
             { name: "render.exposure", get: () => this.toneMappingExposure, set: (v: number) => { this.toneMappingExposure = v; }, options: { min: 0, max: 64, step: 0.1, description: "exposure multiplier before tone mapping" } },
+            { name: "render.raySampleLimit", get: () => this.raySampleLimit, set: (v: number) => { this.raySampleLimit = v; },
+                options: { min: raySampleLimitRule.min, description: "biased realtime ray luminance limit before exposure (cd/m²), 0 disables" } },
             { name: "render.reflectionSamples", get: () => this.reflectionSamples, set: (v: number) => { this.reflectionSamples = v; },
                 options: { min: reflectionSampleRule.min, max: reflectionSampleRule.max, step: 1, description: "raster reflection paths per eligible opaque shading point" } },
             { name: "render.reflectionBounces", get: () => this.reflectionBounces, set: (v: number) => { this.reflectionBounces = Math.round(v); }, options: { min: 0, max: 16, step: 1, description: "segments of a traced reflection ray through smooth surfaces (mirror on mirror depth)" } },
@@ -1535,6 +1553,10 @@ export class Renderer {
             rayTracedTransmission: reference ? null : this.transmissionActive,
             /** Project budget, independent of the active rendering path. */
             reflectionSamplesRequested: this.reflectionSamples,
+            /** Requested scene-linear cap per realtime ray sample. Zero disables it. */
+            raySampleLimitRequested: this.raySampleLimit,
+            /** Float32 submitted to realtime shaders, null in reference mode. Does not prove any ray exceeded it. */
+            raySampleLimit: reference ? null : this.frameFloats[105]!,
             /** Default raster paths per eligible opaque shading point, null when inapplicable. */
             reflectionSamples: rasterReflections ? reflectionBudget & 255 : null,
             /** {@link Renderer.reflectionSampleMask} resource ID and mip-0 dimensions. Bound reports a submitted
@@ -2570,7 +2592,7 @@ export class Renderer {
         f.set([ambientGround.x, ambientGround.y, ambientGround.z, Math.min(1, this.renderWidth / this.width)], 116);
         const metering = this.metering;
         if (metering && this.exposureReset) this.exposureState.write(NEUTRAL_EXPOSURE);
-        f.set([scene.environmentIntensity, 0, metering ? 1 : 0, this.exposureScale], 104);
+        f.set([scene.environmentIntensity, this.modeName === "reference" ? 0 : this.raySampleLimit, metering ? 1 : 0, this.exposureScale], 104);
         const env = this.referenceAtmosphere ? null
             : (this.modeName !== "reference" && atmo ? atmo.update(this.environments, cam.y) : null)
                 ?? (scene.environment ? this.environments.acquire(scene.environment) : null);
@@ -3487,7 +3509,7 @@ export class Renderer {
      */
     resetTemporal(): void { this.taaReset = true; this.ssr.reset(); this.fogState?.reset(); }
 
-    /** Scene radiance after resolve, forward and anti-aliasing, before tone mapping. Linear Rec.709, rgba16float
+    /** Scene color after exposure, resolve, forward and anti-aliasing, before tone mapping. Linear Rec.709, rgba16float
      * (1.0 = diffuse white under exposure 1). See {@link GpuTexture.readFloats} and {@link encodeExrFloat}. */
     get sceneColor(): GpuTexture {
         return this.needsResolve ? this.taaTextures[1 - this.taaIndex] : this.hdr;

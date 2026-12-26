@@ -517,6 +517,48 @@ it("exact graphics > camera features follow the first draw, reflection switches 
     } finally { r.dispose(); clean.dispose(); }
 });
 
+it("exact graphics > raster reflection preserves HDR unless a scene-linear per-ray limit is requested", async () => {
+    const r = view(), scene = new Scene(), camera = new PerspectiveCamera(45,1,.01,40);
+    try {
+        expect(r.raySampleLimit).toBe(0);
+        r.raySampleLimit = 12.3;
+        for (const invalid of [-1,NaN,Infinity,1e-60,1e-40,1e60]) {
+            expect(() => { r.raySampleLimit = invalid; }).toThrow("raySampleLimit");
+            expect(r.raySampleLimit).toBe(12.3);
+        }
+        if (!SceneAccel.supported) return;
+        r.antialiasing = "none"; r.ssr.enabled = r.rayTracedShadows = false;
+        r.rayTracedReflections = true;
+        // A unit-reflectance mirror looking at a uniform emitter in an otherwise dark scene.
+        const mirror = new Mesh(new PlaneGeometry(8,8),new MeshStandardMaterial({color:0xffffff,metalness:1,roughness:.01}));
+        const material = new MeshBasicMaterial({color:0xffffff}), source = new Mesh(new PlaneGeometry(2000,2000),material);
+        source.rayOnly = true; source.rotation.y = Math.PI; source.position.z = 6;
+        camera.position.z = 3; scene.background = new Color(0); scene.add(mirror,source);
+        async function measure(red: number, green = red, blue = red) {
+            material.color.setRGB(red,green,blue); material.needsUpdate = true;
+            r.render(scene,camera);
+            const rgb = await linearSceneRgb(r), snap = r.graphicsSnapshot()!, k = 3*(16*32+16);
+            expect(snap.raySampleLimitRequested).toBe(r.raySampleLimit);
+            expect(snap.raySampleLimit).toBe(Math.fround(r.raySampleLimit));
+            const y = .2126*red + .7152*green + .0722*blue;
+            const scale = r.raySampleLimit > 0 ? Math.min(1,r.raySampleLimit/y) : 1;
+            for (const [c,value] of [red,green,blue].entries())
+                expect(Math.abs(rgb[k+c]! / (value*scale*r.toneMappingExposure) - 1)).toBeLessThan(.002);
+        }
+        await measure(128,64,32);
+        r.toneMappingExposure = .125; r.reflectionSamples = 4;
+        await measure(128,64,32);
+        await measure(1);
+        r.raySampleLimit = 0; r.toneMappingExposure = 1;
+        for (const value of [1,32,1024]) await measure(value);
+        r.raySampleLimit = 20; r.mode = "reference";
+        r.render(scene,camera);
+        await linearSceneRgb(r);
+        expect(r.graphicsSnapshot()!.raySampleLimit).toBe(null);
+        expect(r.graphicsSnapshot()!.raySampleLimitRequested).toBe(20);
+    } finally { r.dispose(); }
+});
+
 it("exact graphics > raster reflection samples reduce variance while preserving half-plane energy", async () => {
     const r = view(), scene = new Scene(), camera = new PerspectiveCamera(45,1,.01,40);
     try {

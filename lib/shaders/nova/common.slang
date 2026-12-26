@@ -22,7 +22,7 @@ struct FrameData
     float4 sunDirection;    // xyz = direction TOWARD the sun (unit), w = angular radius (radians)
     float4 sunRadiance;     // rgb = illuminance (lux), w = shadow enabled
     float4 ambient;         // rgb = uniform ambient illuminance (lux)
-    float4 environment;     // x = intensity, y = reserved, z = automatic exposure enabled, w = fixed exposure
+    float4 environment;     // x = intensity, y = realtime ray sample luminance limit (0 = off), z = automatic exposure enabled, w = fixed exposure
     float4 background;      // rgb = radiance shown where nothing is drawn, a = 1 when set (else black)
     uint lightCount;
     uint frameIndex;

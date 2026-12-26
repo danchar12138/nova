@@ -6,6 +6,8 @@ const nonnegative = { ...float, min: 0 } as const;
 const integer = (min: number, max = 0xffffffff, multiple = 1) => ({ type: "integer" as const, min, max, multiple });
 /** @internal Maximum raster paths per shaded surface in one resolve dispatch. */
 export const reflectionSampleRule = integer(1, 64);
+/** @internal Zero disables the luminance limit. Reject positive values which would silently disable it. */
+export const raySampleLimitRule = { ...nonnegative, minNonzero: 2 ** -126 };
 const streaming = {
     enabled: flag, backend: { choices: ["auto", "cpu", "directstorage"] },
     maxLoadsPerFrame: integer(0), maxPending: integer(0), maxUploadsPerFrame: integer(0), evictAfterFrames: integer(0),
@@ -35,7 +37,7 @@ export const renderGroups = {
 /** Names of engine-owned render setting groups. */
 export type RenderGroup = keyof typeof renderGroups;
 type Rule = { choices: readonly (number | string)[] } | { type: "boolean" | "float32" | "integer";
-    min?: number; max?: number; multiple?: number; length?: number; positive?: boolean };
+    min?: number; minNonzero?: number; max?: number; multiple?: number; length?: number; positive?: boolean };
 /** Returns the local contract failure for one setting, or undefined when the value is valid.
  * @example settingError({ type: "integer", min: 1 }, 0)
  */
@@ -45,10 +47,12 @@ export function settingError(rule: Rule, value: unknown): string | undefined {
     const valid = (n: unknown) => typeof n === "number" &&
         (rule.type === "integer" ? Number.isInteger(n) : Number.isFinite(Math.fround(n))) &&
         (!rule.positive || Math.fround(n) > 0) && (rule.min === undefined || n >= rule.min) &&
+        (rule.minNonzero === undefined || n === 0 || Math.fround(n) >= rule.minNonzero) &&
         (rule.max === undefined || n <= rule.max) && (!rule.multiple || n % rule.multiple === 0);
     if (rule.length ? Array.isArray(value) && value.length === rule.length && Array.from(value).every(valid) : valid(value)) return;
     return `expects ${rule.length ? rule.length + " × " : ""}${rule.positive ? "positive " : ""}${rule.type}` +
         (rule.min === undefined ? "" : ` >= ${rule.min}`) + (rule.max === undefined ? "" : ` <= ${rule.max}`) +
+        (rule.minNonzero === undefined ? "" : `, nonzero >= ${rule.minNonzero}`) +
         (rule.multiple && rule.multiple !== 1 ? `, multiple of ${rule.multiple}` : "");
 }
 
@@ -99,10 +103,10 @@ export function groupErrors(group: RenderGroup, options: unknown, live = false) 
  */
 export function projectErrors(render: Record<string, unknown>) {
     const issues: { group: string; key: string; message: string; lookup: string }[] = [];
-    if (Object.hasOwn(render, "reflectionSamples")) {
-        const problem = settingError(reflectionSampleRule, render.reflectionSamples);
-        if (problem) issues.push({ group: "reflectionSamples", key: "", message: `render.reflectionSamples ${problem}`,
-            lookup: "nova.json.render.reflectionSamples" });
+    const scalar = { reflectionSamples: reflectionSampleRule, raySampleLimit: raySampleLimitRule };
+    for (const [group, rule] of Object.entries(scalar)) if (Object.hasOwn(render, group)) {
+        const problem = settingError(rule, render[group]);
+        if (problem) issues.push({ group, key: "", message: `render.${group} ${problem}`, lookup: `nova.json.render.${group}` });
     }
     for (const group of Object.keys(renderGroups) as RenderGroup[]) if (Object.hasOwn(render, group)) {
         checkGroup(group, render[group], (key, problem) => {

@@ -978,11 +978,12 @@ float3 ptPath<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng rng
 #endif
 }
 
-/// Fireflies of the real-time tracer: one sample is limited to a multiple of the sky's brightness.
+/// Optional biased luminance limit on one realtime path, before exposure. Preserve HDR by default.
 float3 ptClampFireflies(float3 radiance, FrameData f)
 {
+    float cap = f.environment.y;
+    if (cap <= 0.0) return radiance;
     float lum = luminance(radiance);
-    float cap = 40.0 * max(luminance(ambientRadiance(f, float3(0, 1, 0))) + 0.5, 0.1);
     return lum > cap ? radiance * (cap / lum) : radiance;
 }
 

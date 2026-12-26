@@ -156,12 +156,7 @@ float4 traceReflectionSample(RtScene sc, float3 position, float3 geometricNormal
         hitDistance = min(travelled, 1e4);
     if (!all(isfinite(radiance)))
         return float4(0, 0, 0, 0);
-    // Fireflies: a single sample is clamped to a multiple of the sky's brightness.
-    float lum = luminance(radiance);
-    float cap = 40.0 * max(luminance(ambientRadiance(f, float3(0, 1, 0))) + 0.5, 0.1);
-    if (lum > cap)
-        radiance *= cap / lum;
-    return float4(radiance, 1.0);
+    return float4(ptClampFireflies(radiance, f), 1.0);
 }
 
 // Randomly shifted Hammersley points stratify the first visible-normal sample.
@@ -277,11 +272,7 @@ float4 traceDiffuseGiSample(RtScene sc, float3 position, float3 geometricNormal,
     }
     if (!all(isfinite(radiance)))
         return float4(0, 0, 0, 0);
-    float lum = luminance(radiance);
-    float cap = 40.0 * max(luminance(ambientRadiance(f, float3(0, 1, 0))) + 0.5, 0.1);
-    if (lum > cap)
-        radiance *= cap / lum;
-    return float4(radiance, 1.0);
+    return float4(ptClampFireflies(radiance, f), 1.0);
 }
 
 float4 traceDiffuseGi(RtScene sc, float3 position, float3 geometricNormal, float3 normal, uint2 pixel, FrameData f, DdgiData dd, RcView rc, Texture2D<float4> dfg,

@@ -367,24 +367,27 @@ print(json.dumps(list(root['commands'])))
         for value in (0, False, 2.5, 65, None):
             error, = render_contract_errors({'render': {'reflectionSamples': value}})
             self.assertEqual(error['lookup'], 'nova.json.render.reflectionSamples')
-        self.assertFalse(render_contract_errors({'render': {'reflectionSamples': 64}}))
+        for value in (-1, False, 1e-60, 1e-40, 1e80, None):
+            error, = render_contract_errors({'render': {'raySampleLimit': value}})
+            self.assertEqual(error['lookup'], 'nova.json.render.raySampleLimit')
+        self.assertFalse(render_contract_errors({'render': {'reflectionSamples': 64, 'raySampleLimit': 0}}))
         with tempfile.TemporaryDirectory() as temp:
             project = Path(temp) / 'probe'
             self.invoke('new', str(project))
             path = project / 'nova.json'
             (project / 'src/main.ts').write_text("""import {Renderer, renderConfig, ScreenSpaceReflections} from 'nova';
                 const r = new Renderer();
-                if (r.reflectionSamples !== 5 || r.ssr.source !== 'current' || new ScreenSpaceReflections().source !== 'previous' ||
+                if (r.reflectionSamples !== 5 || r.raySampleLimit !== 12.3 || r.ssr.source !== 'current' || new ScreenSpaceReflections().source !== 'previous' ||
                     r.ao.radius !== 1.25 || r.gi.counts[1] !== 7 || r.reference.maxRadiance !== 3 ||
                     r.restir.candidates !== 6 || r.virtualGeometry.settings.errorPixels !== 2 ||
                     r.virtualTextures.settings.enabled || r.virtualTextures.settings.lodBias !== 1.75 ||
                     r.virtualTextures.settings.backend !== 'cpu' || r.virtualGeometry.settings.backend !== 'cpu' ||
                     renderConfig.extra.custom.value !== 9) throw Error('script setting lost');
                 r.dispose();""", encoding='utf8')
-            render = dict(reflectionSamples=5, ssr={'source': 'current'}, ao={'radius': 1.25}, gi={'counts': [8, 7, 8]},
+            render = dict(reflectionSamples=5, raySampleLimit=12.3, ssr={'source': 'current'}, ao={'radius': 1.25}, gi={'counts': [8, 7, 8]},
                           reference={'maxRadiance': 3}, restir={'candidates': 6}, virtualGeometry={'errorPixels': 2, 'backend': 'cpu'},
                           virtualTextures={'enabled': False, 'lodBias': 1.75, 'backend': 'cpu'}, custom={'value': 9})
-            for group, options in [('', {}), ('reflectionSamples', 65), ('gi', {'frames': 13}), ('gi', {'counts': [8, 7]}), ('ao', {'enabled': 'yes'}),
+            for group, options in [('', {}), ('reflectionSamples', 65), ('raySampleLimit', -1), ('gi', {'frames': 13}), ('gi', {'counts': [8, 7]}), ('ao', {'enabled': 'yes'}),
                                    ('virtualTextures', {'backend': 'gpu'}), ('virtualGeometry', {'backend': 'invalid'}),
                                    ('virtualTextures', {'anisotropic': 1}), ('restir', {'candidate': 8}), ('reference', {'maxRadaince': 2}), ('ssr', {'reset': 1})]:
                 with self.subTest(group=group, options=options):
