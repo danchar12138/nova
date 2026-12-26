@@ -168,7 +168,7 @@ float4 traceReflectionSample(RtScene sc, float3 position, float3 geometricNormal
 // Average valid incoming radiance separately from ray coverage so rejected rays
 // keep exactly their share of the environment in the split-sum lighting pass.
 float4 traceReflectionEx(RtScene sc, float3 position, float3 geometricNormal, float3 normal, float3 viewDir, float roughness, float importance, uint2 pixel, FrameData f,
-                         DdgiData dd, RcView rc, Texture2D<float4> dfg, SamplerState samp, out float hitDistance, uint2 projection = uint2(0, 1))
+                         DdgiData dd, RcView rc, Texture2D<float4> dfg, SamplerState samp, out float hitDistance, uint2 projection = uint2(0, 1), uint materialFlags = 0u)
 {
     Rng rng = makeRng(pixel, f.frameIndex);
     float2 shift = float2(0, 0);
@@ -178,7 +178,8 @@ float4 traceReflectionEx(RtScene sc, float3 position, float3 geometricNormal, fl
     // The denoiser reprojects the virtual distance of one path (1e4 for a miss).
     return traceReflectionSample(sc, position, geometricNormal, normal, viewDir, roughness, importance, shift, rng, f, dd, rc, dfg, samp, hitDistance);
 #else
-    uint count = clamp(sc.env[0].reflectionSamples, 1u, 64u);
+    // MaterialData.flags: bit 12 selects a view-local count minus one above the UV bits (16..25).
+    uint count = (materialFlags & (1u << 12)) != 0 ? 1u + (materialFlags >> 26) : clamp(sc.env[0].reflectionSamples, 1u, 64u);
     // Partition the same point set as a single count * projections dispatch. A shared random
     // shift keeps each subset unbiased. Secondary rays use distinct streams even for mirrors.
     uint first = projection.x * count;

@@ -581,6 +581,79 @@ it("exact graphics > raster reflection samples reduce variance while preserving 
     } finally { r.dispose(); }
 });
 
+it("exact graphics > per-material reflection budgets match uniform controls, switch views and undo sparse edits", async () => {
+    const local = view(), low = view(), high = view(), scene = new Scene(), camera = new PerspectiveCamera(45,1,.01,40);
+    const a = new MeshStandardMaterial({color:0xffffff,metalness:1,roughness:.44}), b = a.clone();
+    const left = new Mesh(new PlaneGeometry(2,4),a), right = new Mesh(left.geometry,b);
+    left.position.x = -1; right.position.x = 1; camera.position.z = 3;
+    const source = new Mesh(new PlaneGeometry(2000,2000),new MeshBasicMaterial({color:0xffffff}));
+    source.rayOnly = true; source.rotation.y = Math.PI; source.position.set(1000,0,6);
+    const absent = new MeshStandardMaterial(), budgets = local.reflectionSamplesByMaterial;
+    const versions = [a.version,b.version];
+    scene.add(left,right,source);
+    try {
+        for (const key of [null,{},a.id]) {
+            budgets.set(key as never, 8);
+            expect(() => local.render(scene,camera)).toThrow("reflectionSamplesByMaterial");
+            budgets.clear();
+        }
+        for (const count of [0,1.5,65,NaN,Infinity]) {
+            budgets.set(absent,count);
+            expect(() => local.render(scene,camera)).toThrow("reflectionSamplesByMaterial");
+        }
+        budgets.set(absent,2); budgets.set(source.material,3); budgets.set(a,8);
+        if (!SceneAccel.supported) {
+            local.render(scene,camera);
+            expect(local.graphicsSnapshot()!.reflectionSampleOverrides.every(x => x.bound === null)).toBe(true);
+            return;
+        }
+        const compare = async (count: number, leftHigh: boolean, rightHigh: boolean, spatial = false) => {
+            high.reflectionSamples = count;
+            for (const r of [low,high,local]) {
+                r.rayTracedShadows = r.ssr.enabled = false; r.rayTracedReflections = true;
+                r.antialiasing = spatial ? {coverage:SpatialResolve.rotated4(),perSample:[a,b]} : "none";
+                r.render(scene,camera);
+            }
+            const [one,many,actual] = await Promise.all([low,high,local].map(linearSceneRgb));
+            let diffLeft = 0, diffRight = 0;
+            for (let j = 0; j < 1024; j++) {
+                const l = j%32 < 16;
+                const expected = (l ? leftHigh : rightHigh) ? many! : one!;
+                if (one![3*j] !== many![3*j]) { if (l) diffLeft++; else diffRight++; }
+                for (let c=0;c<3;c++) if (actual![3*j+c] !== expected[3*j+c]) throw new Error(`reflection mismatch at ${j} for ${count}`);
+            }
+            expect(Math.min(diffLeft,diffRight)).toBeGreaterThan(20);
+            return local.graphicsSnapshot()!;
+        };
+        const first = await compare(8,true,false);
+        budgets.set(a,64);
+        expect((await compare(64,true,false)).packedInstances).toBe(0);
+        budgets.delete(a); budgets.set(b,3);
+        expect((await compare(3,false,true,true)).spatialPerSampleBound).toEqual([a.id,b.id]);
+        left.material = b; right.material = a;
+        await compare(3,true,false,true);
+        local.reflectionSamples = 8; budgets.set(b,1);
+        await compare(8,false,true);
+        budgets.clear(); await compare(8,true,true);
+        expect(first.reflectionSampleOverrides).toEqual([
+            {materialId:absent.id,requested:2,bound:null}, {materialId:source.material.id,requested:3,bound:null},
+            {materialId:a.id,requested:8,bound:8},
+        ]);
+        expect(local.graphicsSnapshot()!.reflectionSampleOverrides).toEqual([]);
+        budgets.set(b,4); local.rayTracedReflections = false; local.render(scene,camera);
+        expect(local.graphicsSnapshot()!.reflectionSampleOverrides[0]!.bound).toBeNull();
+        local.rayTracedReflections = true;
+        left.rayOnly = true; local.render(scene,camera);
+        expect(local.graphicsSnapshot()!.reflectionSampleOverrides[0]!.bound).toBeNull();
+        left.rayOnly = false; local.render(scene,camera);
+        expect(local.graphicsSnapshot()!.reflectionSampleOverrides[0]!.bound).toBe(4);
+        expect([a.version,b.version]).toEqual(versions);
+        const forward = new MeshStandardMaterial({transparent:true});
+        right.material = forward; budgets.set(forward,5); local.render(scene,camera);
+        expect(local.graphicsSnapshot()!.reflectionSampleOverrides[1]!.bound).toBeNull();
+    } finally { local.dispose(); low.dispose(); high.dispose(); }
+});
+
 it("exact graphics > spatial projections trace distinct shadow rays for the sun and local lights", async () => {
     if (!SceneAccel.supported) return;
     const r = view(), scene = new Scene(), camera = new PerspectiveCamera(8,1,.01,20);

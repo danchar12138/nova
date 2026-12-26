@@ -614,7 +614,7 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
             reflection = ptSpecular(sc, position, geometricNormal, s.normal, viewDir, s.roughness, id.xy, f, rtDfg, rtSampler, p.env[0].ptBounces - 1u, makeRcView(), reflectionDistance);
         else
 #endif
-            reflection = traceReflectionEx(sc, position, geometricNormal, s.normal, viewDir, s.roughness, reflectionImportance(s, viewDir), id.xy, f, rtDdgi[0], makeRcView(), rtDfg, rtSampler, reflectionDistance, projection);
+            reflection = traceReflectionEx(sc, position, geometricNormal, s.normal, viewDir, s.roughness, reflectionImportance(s, viewDir), id.xy, f, rtDdgi[0], makeRcView(), rtDfg, rtSampler, reflectionDistance, projection, ss.materialFlags);
         if (hy == kInvalid && !hairTraced)
             reflection.a *= 1.0 - smoothstep(0.5, 0.65, s.roughness);   // rough surfaces fade to the probes and the environment
     }

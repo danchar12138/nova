@@ -105,6 +105,10 @@ const INSTANCE_PROXIED_CASTER = 256;
 
 // Camera surface features. Trace bits are also the flags consumed by nova/resolve.slang.
 const COVERAGE_HAZE = 0x40000000;
+// MaterialData.flags 16..25 hold UV channels. Bit 12 enables count minus one in 26..31.
+// Keep these view-local fields in the same sparse update as MATERIAL_PER_SAMPLE.
+const MATERIAL_REFLECTION_OVERRIDE = 1 << 12;
+const MATERIAL_VIEW_MASK = MATERIAL_PER_SAMPLE | MATERIAL_REFLECTION_OVERRIDE | (63 << 26);
 const TRACE_HAIR = 512, TRACE_SKIN_EYE = 4096, SCREEN_SSS = 256, CAMERA_GLASS = 1;
 function cameraFeatures(m: Material): number {
     let mask = isRefractive(m) ? CAMERA_GLASS : 0;
@@ -502,7 +506,8 @@ export class Renderer {
      * Full spatial samples and perSample materials share one shifted Hammersley set across projections
      * (空间采样、反射降噪). Shared coverage shades a centroid once. Cost scales with count, spatial shading and
      * {@link Renderer.reflectionBounces}. Hybrid, PT, hair paths and screen-space reflections are unaffected.
-     * See {@link GraphicsSnapshot.reflectionSamples} for the submitted budget. No per-pixel hit guarantee.
+     * Override per material with {@link Renderer.reflectionSamplesByMaterial}. See {@link GraphicsSnapshot.reflectionSamples}
+     * for the submitted default budget. No per-pixel hit guarantee.
      * @example renderer.reflectionSamples = 4;
      */
     get reflectionSamples(): number { return this.reflectionCount; }
@@ -510,6 +515,25 @@ export class Renderer {
         const error = settingError(reflectionSampleRule, count);
         if (error) throw new NovaError("NV-RENDER-0001", `render.reflectionSamples ${error}. See nova api nova.json.render.reflectionSamples`);
         this.reflectionCount = count;
+    }
+    /** Per-view raster reflection budgets (按材质分配反射采样、湿面降噪). Each entry replaces
+     * {@link Renderer.reflectionSamples} with 1..64 paths per eligible shading point of that material.
+     * Changes apply on render without editing materials. Delete an entry to use the view default again.
+     * No savings are guaranteed when one material dominates or neighboring pixels have different budgets.
+     * The largest budget in a GPU wave can dominate. See {@link GraphicsSnapshot.reflectionSampleOverrides}.
+     * @example
+     * renderer.reflectionSamplesByMaterial.set(mesh.material, 4);
+     * renderer.render(scene, camera);
+     * renderer.reflectionSamplesByMaterial.delete(mesh.material);
+     */
+    readonly reflectionSamplesByMaterial = new Map<Material, number>();
+    private readonly reflectionRequests = new Map<number, number>();
+    private readonly reflectionBindings = new Map<number, number>();
+
+    private viewFlags(materialId: number, flags: number): number {
+        const samples = this.reflectionBindings.get(materialId);
+        return ((flags & ~MATERIAL_VIEW_MASK) | (this.sampleMaterialIds.has(materialId) ? MATERIAL_PER_SAMPLE : 0) |
+            (samples === undefined ? 0 : MATERIAL_REFLECTION_OVERRIDE | ((samples - 1) << 26))) >>> 0;
     }
     /**
      * The sun's shadows are traced with one ray per opaque shading point toward the solar disc (soft penumbrae from the sun's angular size, no shadow map,
@@ -1105,6 +1129,13 @@ export class Renderer {
         this.sampleEffectsActive = this.sampleEffects.effects.some(e => e.enabled);
         if (this.sampleEffectsActive && (this.modeName === "reference" || this.lookData))
             throw new NovaError("NV-RENDER-0001", "sampleEffects needs raster, hybrid or pt without look data");
+        this.reflectionRequests.clear();
+        for (const [material, count] of this.reflectionSamplesByMaterial) {
+            if (!(material instanceof Material)) throw new NovaError("NV-RENDER-0001", "reflectionSamplesByMaterial key must be a Material");
+            const error = settingError(reflectionSampleRule, count);
+            if (error) throw new NovaError("NV-RENDER-0001", `reflectionSamplesByMaterial material ${material.id} ${error}`);
+            this.reflectionRequests.set(material.id, count);
+        }
         this.sampleRequests.clear();
         const point = !!aa && typeof aa === "object" && "jitter" in aa;
         const grouped = !!aa && typeof aa === "object" && "coverage" in aa;
@@ -1370,6 +1401,7 @@ export class Renderer {
     private collectGraphics(geometryUploadBytes: number, positionHistoryVertices: number, geometryRangeUploadBytes: number) {
         const reference = this.modeName === "reference";
         const vendor = this.upscalerName === "dlss" || this.upscalerName === "fsr";
+        const rasterReflections = this.modeName === "raster" && !this.lookData && this.reflectionsActive && this.hasGeometry;
         const ao = reference ? null : this.rtaoActive ? "ray" : this.aoActive ? "screen" : null;
         return {
             ...this.info,
@@ -1474,9 +1506,13 @@ export class Renderer {
             rayTracedTransmission: reference ? null : this.transmissionActive,
             /** Project budget, independent of the active rendering path. */
             reflectionSamplesRequested: this.reflectionSamples,
-            /** Bound raster path budget per eligible opaque shading point, null when inapplicable. */
-            reflectionSamples: this.modeName === "raster" && !this.lookData && this.reflectionsActive && this.hasGeometry
-                ? new Uint32Array(this.envData.buffer)[23] : null,
+            /** Default raster paths per eligible opaque shading point, null when inapplicable. */
+            reflectionSamples: rasterReflections ? new Uint32Array(this.envData.buffer)[23] : null,
+            /** {@link Renderer.reflectionSamplesByMaterial} by Material.id. Bound is the submitted budget before culling,
+             * null outside the active raster reflection path or for absent, forward, unlit or ray-only inputs.
+             * A binding cannot prove a pixel passed roughness, visibility or shader tests. */
+            reflectionSampleOverrides: Object.freeze(Array.from(this.reflectionRequests, ([materialId, requested]) =>
+                Object.freeze({ materialId, requested, bound: rasterReflections ? this.reflectionBindings.get(materialId) ?? null : null }))),
             rayTracedReflections: reference ? null : this.reflectionsActive, rayTracedGi: reference ? null : this.rtGiActive,
             restir: !reference && this.restirDI.ran, ssr: !reference && this.ssrActive,
             /** Previous exposed image bound for screen-space reflection queries. Zero exposure and missed rays yield no hit. */
@@ -1744,6 +1780,7 @@ export class Renderer {
         this.stopParams?.();
         this.stopParams = null;
         this.lastDrawables = [];
+        this.reflectionSamplesByMaterial.clear();
         this.previousSamples.length = this.previousEffects.length = 0;
         const host = globalThis as { __novaRenderer?: Renderer; __novaPresented?: Renderer; __novaGraphics?: unknown };
         if (host.__novaPresented === this) {
@@ -1996,16 +2033,26 @@ export class Renderer {
         // Materials.
         const materials: Material[] = [];
         const slotOfMaterial = new Map<number, number>();
-        const hadOverrides = this.sampleMaterialIds.size > 0;
+        const hadOverrides = this.sampleMaterialIds.size > 0 || this.reflectionBindings.size > 0;
         this.sampleMaterialIds.clear();
+        this.reflectionBindings.clear();
+        const localReflections = this.reflectionRequests.size && this.modeName === "raster" && !this.lookData && this.rayTracedReflections && SceneAccel.supported;
+        const bindReflections = (m: Material) => {
+            const samples = this.reflectionRequests.get(m.id);
+            if (samples !== undefined && !(m instanceof MeshBasicMaterial)) this.reflectionBindings.set(m.id, samples);
+        };
         let signature = "materials:";
         for (const mesh of drawables) {
             const m = mesh.material;
-            if (this.sampleRequests.size && this.sampleRequests.has(m) && !mesh.rayOnly && !drawsForward(mesh)) this.sampleMaterialIds.add(m.id);
+            if ((localReflections || this.sampleRequests.size) && !mesh.rayOnly && !drawsForward(mesh)) {
+                if (this.sampleRequests.has(m)) this.sampleMaterialIds.add(m.id);
+                if (localReflections) bindReflections(m);
+            }
             if (!slotOfMaterial.has(m.id)) { slotOfMaterial.set(m.id, materials.length); materials.push(m); signature += `${m.id}.${m.version},`; }
         }
         for (const vm of virtualMeshes) {
             const m = vm.material;
+            if (localReflections) bindReflections(m);
             primary |= cameraFeatures(m);
             if (!slotOfMaterial.has(m.id)) { slotOfMaterial.set(m.id, materials.length); materials.push(m); signature += `${m.id}.${m.version},`; }
         }
@@ -2040,19 +2087,18 @@ export class Renderer {
             this.materialFlags = new Uint32Array(materials.length);
             for (let i = 0; i < materials.length; i++) {
                 const word = i * MATERIAL_FLOATS + MATERIAL_FLAGS;
-                if (this.sampleMaterialIds.has(materials[i]!.id)) materialUints[word] = materialUints[word]! | MATERIAL_PER_SAMPLE;
-                this.materialFlags[i] = materialUints[word]!;
+                this.materialFlags[i] = materialUints[word] = this.viewFlags(materials[i]!.id, materialUints[word]!);
             }
             this.materialBuffer.write(materialFloats);
             this.materialSignature = signature;
-        } else if (hadOverrides || this.sampleMaterialIds.size) {
+        } else if (hadOverrides || this.sampleMaterialIds.size || this.reflectionBindings.size) {
             // View-local changes need only a flags word. No material repack, instance edits or acceleration rebuild.
             this.materialSignature = "";
             for (let i = 0; i < materials.length; i++) {
                 const flags = this.materialFlags[i]!;
-                const selected = this.sampleMaterialIds.has(materials[i]!.id);
-                if (selected === !!(flags & MATERIAL_PER_SAMPLE)) continue;
-                this.materialFlags[i] = flags ^ MATERIAL_PER_SAMPLE;
+                const next = this.viewFlags(materials[i]!.id, flags);
+                if (next === flags) continue;
+                this.materialFlags[i] = next;
                 this.materialBuffer.write(this.materialFlags.subarray(i, i+1), (i * MATERIAL_FLOATS + MATERIAL_FLAGS) * 4);
             }
             this.materialSignature = signature;
