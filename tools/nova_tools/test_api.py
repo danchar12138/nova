@@ -1,0 +1,802 @@
+import io
+import json
+import os
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from types import SimpleNamespace
+from pathlib import Path
+from unittest.mock import patch
+
+from . import cmd_api
+from .cmd_api import lookup, main
+
+
+class SourceEvidenceTests(unittest.TestCase):
+    def test_same_time_edits_rename_delete_isolation_and_corruption(self):
+        from .api_sources import sources
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for d in ('build', '.nova', 'node_modules', 'nested'):
+                (root / d).mkdir()
+                (root / d / 'duplicate.ts').write_text('first')
+            (root / 'nested/nova.json').write_text('{}')
+            path = root / 'value.ts'
+            path.write_text('first')
+            stamp = path.stat().st_mtime_ns
+            def read():
+                return sources(root, True, ['first', 'other'])
+            stats, rows = read()
+            self.assertEqual(rows, [('value.ts', 'first')])
+            self.assertEqual(stats['updated'], 1)
+            self.assertEqual(read()[0]['updated'], 0)
+            path.write_text('other')
+            os.utime(path, ns=(stamp, stamp))
+            self.assertEqual(read()[1], [('value.ts', 'other')])
+            renamed = path.rename(root / 'new.ts')
+            self.assertEqual(read()[1], [('new.ts', 'other')])
+            renamed.unlink()
+            self.assertEqual(read()[1], [])
+            next((root / '.nova/cache').glob('*.db')).write_bytes(b'corrupt')
+            path.write_text('other')
+            stats, rows = read()
+            self.assertEqual(stats['fallback'], 'scan')
+            self.assertEqual(rows, [('value.ts', 'other')])
+
+    def test_shader_headers_outrank_same_named_files_and_return_expressions(self):
+        from .api_sources import snippets
+        for project in (False, True):
+            groups = {}
+            snippets([('shade.slang', 'return shade(x);\nif (shade(x)) {}\n// float shade(float x)'),
+                      ('z.hlsl', 'static inline float4 shade (float x)')], {'shade': 'literal'}, project, groups)
+            hits = sorted(groups['project' if project else 'shader'])
+            self.assertEqual(hits[0][-1]['path'], 'z.hlsl')
+            self.assertEqual(len(hits), 4)
+
+    def test_shader_symbol_and_project_live_are_traceable(self):
+        from .api_sources import CtlClient, CtlError
+        def invoke(*args):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = main(SimpleNamespace(rest=['search', *args]))
+            self.assertEqual(code, 0, out.getvalue())
+            return json.loads(out.getvalue())
+        with patch.object(CtlClient, 'connect_project') as connect, tempfile.TemporaryDirectory() as folder:
+            result = invoke('fogRect' + 'Angle', '--source')
+            self.assertEqual(result['result'], 'source-matches')
+            shader = result['evidence']['groups']['shader']['snippets']
+            self.assertEqual(len(shader), 2)
+            self.assertIn('float fogRect', shader[0]['text'])
+            connect.assert_not_called()
+            root = Path(folder)
+            (root / 'nova.json').write_text('{}')
+            (root / 'a.ts').write_text('const a = 1;\nrender.fog.enabled = true;')
+            client = connect.return_value.__enter__.return_value
+            client.pipe = 'test'
+            client.call.return_value = {'frame': 9, 'volumetricFog': False, 'unrelated': 1}
+            result = invoke('体积雾', '--project', folder, '--live', '--limit', '2')
+            self.assertIn('--live', result['next']['page'])
+            self.assertIn(folder, result['next']['page'])
+            evidence = result['evidence']
+            self.assertEqual(evidence['groups']['project']['snippets'][0]['line'], 2)
+            self.assertEqual(evidence['live']['fields'], {'volumetricFog': False})
+            self.assertEqual(evidence['live']['frame'], 9)
+            self.assertEqual(evidence['references']['status'], 'unavailable')
+            client.call.assert_any_call('perf.get', {'sources': True})
+            client.call.assert_called_with('graphics.get')
+            self.assertEqual(evidence['live']['presentation']['status'], 'no-blit')
+            exact = invoke('Renderer.fog', '--limit', '1', '--project', folder, '--live')
+            self.assertEqual(exact['evidence']['live']['fields'], {'volumetricFog': False})
+            connect.side_effect = CtlError(-1, 'offline')
+            live = invoke('体积雾', '--project', folder, '--live')['evidence']['live']
+            self.assertEqual(live['status'], 'unavailable')
+
+    def test_last_blit_separates_commands_writers_overrides_and_unavailable_paths(self):
+        from .api_sources import presentation
+        engine, project = 'lib/shaders/a.slang', 'shaders/a.slang'
+        program = dict(pipeline='12', version=3, commands=2, entry='main', sources=['lib/shaders/b.slang', project])
+        blit = dict(last_frame=7, source_id='32', trace_truncated=True,
+                    programs=[program, dict(program, pipeline='13', sources=None)], trace=[])
+        hdr = dict(blit, last_frame=8, trace=[dict(program=0, texture='33', op='draw', write_frame=5, command_index=3, pixel_arg='pixel=5:3:33:0:X:Y', depth_test_input=1, blend_inputs=[2])])
+        perf = dict(display=dict(present=dict(sdr=blit, hdr=hdr)))
+        for query in (engine, 'symbol'):
+            self.assertEqual(presentation(perf, {engine: 'literal'}, query)['status'], 'no-path-match')
+        for query in (project, 'a.slang', 'symbol'):
+            targets = presentation(perf, {project: 'literal'}, query)['targets']
+            sdr, hdr = targets['sdr'], targets['hdr']
+            self.assertEqual((sdr['frame'], hdr['frame']), (7, 8))
+            self.assertEqual(sdr['unknown_sources'], 1)
+            self.assertTrue(sdr['trace_truncated'])
+            match = sdr['matches'][0]
+            self.assertEqual(match['writers'], [])
+            self.assertEqual(match['commands'], 2)
+            self.assertEqual(match['files'][0]['role'], 'import')
+            self.assertEqual(match['files'][0]['path'], project)
+            self.assertEqual(hdr['matches'][0]['writers'], [dict(step=0, texture='33', op='draw', write_frame=5,
+                                                               command_index=3, pixel_arg='pixel=5:3:33:0:X:Y', depth_test_input=1, blend_inputs=[2])])
+        del blit['programs']
+        self.assertEqual(presentation(perf, {}, 'a.slang')['status'], 'unavailable')
+
+    def test_typed_references_follow_imports_and_reject_same_spelling(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'nova.json').write_text('{}')
+            config = root / 'tsconfig.json'
+            config.write_text(json.dumps({'extends': (cmd_api.REPO / 'lib/tsconfig.base.json').as_posix(), 'include': ['*.ts']}))
+            (root / 'bridge.ts').write_text('export { Renderer as Target } from "nova";')
+            code = ('import { Target as View } from "./bridge";\n'
+                    'const other = {fog: 42}; console.log(other.fog);\n'
+                    'const r = new View(); r.fog.enabled = true;\n'
+                    'const f = r["fog"];')
+            file = root / 'main.ts'
+            file.write_text(code)
+            def refs(term='Renderer.fog'):
+                return lookup('search ' + term, project=folder)['references']
+            data = refs()
+            hit, = data['hits']
+            self.assertEqual(hit['declaration']['name'], 'Renderer.fog')
+            self.assertEqual([(i['path'], i['line']) for i in hit['examples']], [('main.ts', 3), ('main.ts', 4)])
+            cache = root / '.nova/cache/api.refs'
+            saved = cache.stat().st_mtime_ns
+            constructor, = refs('Renderer')['hits']
+            self.assertEqual(constructor['examples'][0]['role'], 'new')
+            self.assertEqual(saved, cache.stat().st_mtime_ns)
+            copy = root / 'extra.ts'
+            copy.write_text(code)
+            self.assertEqual(refs()['hits'][0]['total'], 4)
+            copy.unlink()
+            bridge = root / 'bridge.ts'
+            stamp = bridge.stat().st_mtime_ns
+            bridge.write_text('export class Target {fog = {enabled:false}}')
+            os.utime(bridge, ns=(stamp, stamp))
+            self.assertEqual(refs()['status'], 'no-reference')
+            config.write_text('{')
+            self.assertEqual(refs()['status'], 'unavailable')
+
+    def test_control_methods_use_live_contracts(self):
+        from .cmd_ctl import methods
+        for method in ('time.pause', 'state.restore'):
+            row = lookup('search ' + method)['matches'][0]
+            self.assertEqual(row['lookup_args'], ['ctl', method, '-h', '--json'])
+            self.assertEqual(row['summary'], methods()[method]['description'])
+
+    def test_saved_control_snapshot_accepts_powershell_redirect(self):
+        from . import cmd_ctl
+        with tempfile.TemporaryDirectory() as directory, patch.object(cmd_ctl.CtlClient, 'connect_project') as connect:
+            path = Path(directory) / 'branch 1.json'
+            data = dict(nova='ctl', method='state.capture', value={'version': 1, 'states': {'x': 12}})
+            path.write_text(json.dumps(data), encoding='utf-16')
+            client = connect.return_value
+            client.call.return_value = {}
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(cmd_ctl.main(SimpleNamespace(rest=['state.restore', 'snapshot=@' + str(path)])), 0)
+            client.call.assert_called_once_with('state.restore', {'snapshot': data['value']})
+
+    def test_missing_render_rules_are_not_a_clean_check(self):
+        from . import cmd_check
+        with patch.object(cmd_check, 'node_exe', return_value=None):
+            self.assertEqual(cmd_check.render_contract_errors({}), [])
+            issue, = cmd_check.render_contract_errors({'render': {}})
+            self.assertIn('missing Node', issue['message'])
+        with patch.object(cmd_check, 'run', return_value=(0, '{}')):
+            self.assertIn('invalid', cmd_check.render_contract_errors({'render': {}})[0]['message'])
+
+
+class TaskDiscoveryTests(unittest.TestCase):
+    def test_repeated_key_events_do_not_imply_replay(self):
+        cases = [('按住键盘会反复触发，只在刚按下一帧怎么处理', 'input.wasPressed'),
+                 ('动画播放到指定秒数时需要触发回调', 'Animator.onMarker')]
+        for (q, expected), row in zip(cases, lookup(['search '+q for q,_ in cases])['results']):
+            self.assertFalse(row.get('intents'), q)
+            self.assertIn(expected, [r['name'] for r in row['matches'][:5]], q)
+
+    def test_commands_come_from_the_help_registry(self):
+        from .cli import build_parser
+        from .contracts import children
+        rows = list(cmd_api.command_rows())
+        names = {row['name']: row['lookup_args'] for row in rows}
+        self.assertEqual(len(rows), len(names))
+        self.assertTrue(children(build_parser()).keys() <= names.keys())
+        for path in ('asset.validate','package.crash.symbolize','world.bake','job.list','doctor'):
+            self.assertEqual(names[path], [*path.split('.'), '-h', '--json'])
+        self.assertEqual(names['cinema.resume'], ['cinema', '-h', '--json'])
+
+    def test_map_resolves_exports_and_degrades_without_compiler(self):
+        catalog = cmd_api.capability_map()
+        self.assertEqual(catalog['mode'], 'map')
+        self.assertLess(len(json.dumps(catalog, ensure_ascii=False)), 3000)
+        rows = {r['name']: r for r in catalog['categories']}
+        self.assertTrue({'Scene.add', 'UI', 'bench', 'check', 'run.input', 'ctl.perf.get', 'package'} <= rows.keys())
+        self.assertTrue(all(r['lookup_args'] and r['availability'] != 'unavailable' for r in rows.values()))
+        with patch.object(cmd_api, 'node_exe', return_value=None):
+            degraded = cmd_api.capability_map()
+        self.assertEqual(degraded['status'], 'partial')
+        self.assertIn('Node', degraded['reason'])
+        self.assertTrue(any(r['name'] == 'check' and r['lookup_args'] for r in degraded['categories']))
+
+    def test_actions_and_objects_in_either_language_with_and_without_vectors(self):
+        cases = {
+            '给同一场景换参数看前后差异': 'bench.branch', 'A/B test a setting with identical inputs': 'bench.branch',
+            '自动从多个机位截图': 'shots', 'take snapshots from four angles': 'shots',
+            '第三人称相机穿墙': 'Physics.limitCamera', '第三人称视角靠近墙壁': 'Physics.limitCamera', 'keep the camera from clipping through geometry': 'Physics.limitCamera',
+            '找出哪条绘制命令写了这个像素': 'run.pixel', 'which pass wrote this texel': 'ctl.perf.get',
+            '把操作录下来反复测试': 'run.record-input', 'replay 鼠标 clicks': 'run.input',
+            '角色走路脚底打滑': 'Animator.setIk', 'feet slide during the walk cycle': 'CharacterState.slipping',
+            '陡坡上打滑': 'CharacterState.slipping', '重复方块': 'InstancedMesh', '机械臂 IK': 'Animator.setIk',
+            '带洞实体': 'EditableMesh.boolean', 'read back audio samples': 'AudioSystem.render'}
+        unsupported = ['自动识别语音输入', '通过脑电波控制角色', 'camera face recognition', 'replay my dreams',
+                       'generate voices from text', 'NV-UNKNOWN-9999', 'Physics.unknownMethod']
+        for model in ('off', ''):
+            with patch.dict(os.environ, NOVA_API_MODEL=model):
+                result = lookup(['search ' + q for q in [*cases, *unsupported]], limit=5)['results']
+            for (q, expected), row in zip(cases.items(), result):
+                self.assertIn(expected, [m['name'] for m in row['matches']], q)
+                if '第三人称' in q:
+                    self.assertEqual(row['matches'][0]['name'], expected)
+                for route in row['intents']:
+                    self.assertTrue(route['constraints'] and route['verification'])
+                    self.assertTrue(all(term in q for term in route['matched']))
+            for row in result[len(cases):]:
+                self.assertEqual(row['match_type'], 'no-match', row['query'])
+                self.assertFalse(row['matches'] or row.get('semantic', {}).get('suggestions'))
+
+    def test_retrieval_preserves_direction_binding_evidence_and_unrelated_requests(self):
+        cases = {'从局部坐标切到世界空间': 'Object3D.localToWorld', '切换显卡': 'run.adapter',
+                 'recompute mesh normals': 'BufferGeometry.computeVertexNormals',
+                 'print the scene hierarchy': 'ctl.scene.dump', 'limit parallel simulations': 'sim.jobs',
+                 'how can I measure GPU time spent on each pass': 'ctl.perf.get'}
+        negatives = ['如何把歌声转成文字', '在地铁上听到一段背景音乐该怎么识别歌名', '自动生成背景音乐',
+                     'can I reserve a meeting room for next week', 'how do I measure a window for new curtains',
+                     'I need to update the mailing address on my credit card', 'I want to compare prices on two different cameras']
+        for model in ('off', ''):
+            with patch.dict(os.environ, NOVA_API_MODEL=model):
+                results = lookup(['search ' + q for q in [*cases, *negatives]])['results']
+            for (q, expected), result in zip(cases.items(), results):
+                hit = result['matches'][0]
+                self.assertEqual(hit['name'], expected, q)
+                self.assertTrue(hit['lookup_args'])
+                self.assertTrue(set(hit.get('matched_forms', {})) <= set(hit['matched']))
+            for result in results[len(cases):]:
+                self.assertFalse(result['matches'] or result.get('semantic', {}).get('suggestions'), result['query'])
+
+    def test_task_groups_synonyms_explains_ambiguity_and_keeps_text_inert(self):
+        from .cmd_shots import validate_plan
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / '测试 task.md'
+            marker = Path(folder) / 'should-not-exist'
+            path.write_text(f"""# 需求
+1. 跟拍镜头靠墙。Avoid camera collision.
+2. 多视角截图；查像素写入来源
+3. 记录键鼠操作。脚底滑动
+4. 录制
+5. NV-GPU-0007
+6. nova.json.render.reflectionSamples
+7. Physics.limitCamera
+8. echo text > "{marker}"
+9. 通过脑电波控制角色""", encoding='utf-8-sig')
+            output = io.StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(main(SimpleNamespace(rest=['discover', '--task', str(path), '--json'])), 0)
+            data = json.loads(output.getvalue())
+            self.assertFalse(marker.exists())
+            self.assertEqual(data['mode'], 'discover')
+            self.assertEqual(data['items'][-1]['status'], 'no-match')
+            self.assertTrue(any(i.get('clarify') and not i['implementation'] for i in data['items']))
+            for item in data['items']:
+                for card in item['implementation'] + item['verification']:
+                    self.assertTrue((cmd_api.REPO / card['source']).is_file(), card)
+                    self.assertNotIn(str(marker), ' '.join(card['lookup_args']))
+            routed = {i['goal']: i for i in data['items'] if 'goal' in i}
+            self.assertEqual(len(routed['相机避障']['also']), 1)
+            camera = routed['相机避障']['implementation'][0]
+            self.assertIn('limitCamera(', camera['example'])
+            self.assertIn('metres', camera['summary'])
+            validate_plan(routed['多机位检查']['implementation'][0]['example'])
+            self.assertEqual(routed['像素写入追踪']['verification'][0]['lookup_args'], ['run', 'pixel', '-h', '--json'])
+            self.assertIn('replay.complete', routed['输入录入与回放']['constraints'][0])
+            for goal in ('角色物理滑移', '动画足部接触'):
+                self.assertEqual(routed[goal]['status'], 'ambiguous')
+                self.assertTrue(routed[goal]['verification'])
+            exact = [i['implementation'][0]['name'] for i in data['items'] if i['status'] == 'exact']
+            self.assertEqual(exact, ['NV-GPU-0007', 'nova.json.render.reflectionSamples', 'Physics.limitCamera'])
+            path.write_bytes(b'')
+            self.assertEqual(cmd_api.discover_task(str(path))['status'], 'no-match')
+            path.write_bytes(b'\x00\xff')
+            with self.assertRaises(ValueError):
+                cmd_api.discover_task(path)
+
+
+class ApiLookupTests(unittest.TestCase):
+    def exact(self, query):
+        result = lookup(query)
+        self.assertEqual(result["mode"], "exact")
+        self.assertTrue(result["matches"], query)
+        return result["matches"]
+
+    def test_long_queries_expose_literal_evidence_with_and_without_vectors(self):
+        questions = {'how can I keep pixel art sharp when zooming in': 'Texture.magFilter',
+                     'attach an object to an animated hand bone': 'Animator.boneMatrix',
+                     '怎么把门的旋转中心移到门轴上': 'BufferGeometry.translate',
+                     '怎么在攻击动画挥到一半时触发事件': 'Animator.onMarker',
+                     '怎么看当前画面一共提交了多少次绘制': 'ctl.perf.get',
+                     '运行时怎么把物体的碰撞范围画出来': 'DebugView.physics',
+                     '正式打包时怎么排除测试用的资源': 'nova.json.package.exclude'}
+        unrelated = ['怎么把扫描的合同转成可编辑文档', 'remove duplicate contacts from my phone',
+                     'how to set up automatic replies for vacation emails']
+        for model in ('off', ''):
+            with patch.dict(os.environ, NOVA_API_MODEL=model):
+                results = lookup(['search ' + q for q in [*questions, *unrelated]])['results']
+            for q, result in zip(questions, results):
+                self.assertTrue(result['partial'], q)
+                hit = result['matches'][0]
+                self.assertEqual(hit['name'], questions[q], q)
+                self.assertTrue(hit['matched'] and all(t in q for t in hit['matched']), q)
+            for result in results[len(questions):]:
+                self.assertFalse(result['matches'] or result['semantic'].get('suggestions'), result['query'])
+        self.assertEqual(self.exact('DeformedGeometry.translate')[0]['name'], 'DeformedGeometry.translate')
+
+    def test_action_results_disclose_interface_and_inflection_evidence(self):
+        with patch.dict(os.environ, NOVA_API_MODEL='off'):
+            image, state, mesh = lookup(['search export packed RGB image to exr',
+                'search how to restore a snapshot of the random streams',
+                'search how can I cap simple planar openings'])['results']
+        for result, action, term, source in [(image, 'encodeExrFloat', 'packed', 'FloatRgbImage'),
+                (state, 'restoreState', 'streams', 'StateSnapshot')]:
+            hit = result['matches'][0]
+            self.assertEqual(hit['name'], action)
+            self.assertEqual(hit['via_types'][term], source)
+            self.assertIn(source, hit['signature'])
+            self.assertIn(term, self.exact(source)[0]['doc'])
+        self.assertEqual(mesh['matches'][0]['matched_forms'], {'openings':'opening'})
+
+    def test_prose_uses_independent_terms_across_sentences_and_rejects_unrelated_actions(self):
+        cases = [('大型地图里需要分格加载地形。相机移动时，怎么设置卸载半径和每帧预算？', 'WorldPartition'),
+                 ('The default startup script must stay intact. Can I launch a different script for testing?', 'run.entry'),
+                 ('How can I run several simulations in parallel with multiple workers?', 'sim.jobs')]
+        unrelated = ['How do I update my credit card number and billing address after a move?',
+                     'How do I remove the reflection in my living room window without buying new curtains?',
+                     '我已经有视频和混音音频，怎样自动识别演员说的每一句话并翻译为英文字幕？',
+                     '我想用文字描述自动生成一段带混响的音频，怎么选听者的位置？']
+        for model in ('off', ''):
+            with patch.dict(os.environ, NOVA_API_MODEL=model):
+                queries = [q for q, _ in cases] + unrelated
+                results = lookup(['search ' + q for q in queries])['results']
+            for (q, expected), result in zip(cases, results):
+                hits = {m['name']: m for m in result['matches'][:5]}
+                self.assertIn(expected, hits, q)
+                hit = hits[expected]
+                self.assertGreaterEqual(len(set(hit['matched'])), 2)
+                self.assertTrue(all(t in q.lower() for t in hit['matched']))
+                self.assertTrue(set(hit.get('matched_forms', {})) <= set(hit['matched']))
+            for result in results[len(cases):]:
+                self.assertFalse(result['matches'] or result['semantic'].get('suggestions'), result['query'])
+
+    def test_long_semantic_suggestions_explain_local_and_owner_evidence(self):
+        queries = ['怎么把布帘最上面一排点固定在弯曲的帘杆上？', '选角界面里怎么用 await 读入一个 glb 模型？',
+                   'How can I keep an avocado from browning overnight?', 'How often should I water a potted basil plant?']
+        with patch.dict(os.environ, NOVA_API_MODEL=''):
+            cloth, model, *others = lookup(['search ' + q for q in queries])['results']
+        hit = next(m for m in cloth['semantic']['suggestions'] if m['name'] == 'Cloth.pinTopRow')
+        self.assertIn('固定', hit['terms'])
+        self.assertIn(['布帘', 'cloth'], hit['alignment'])
+        self.assertEqual(hit['via'], 'operation')
+        self.assertNotIn(hit['name'], [m['name'] for m in cloth['matches']])
+        load = next(m for m in model['semantic']['suggestions'] if m['name'] == 'GLTFLoader.loadAsync')
+        self.assertIn('glb', load['owner_terms'])
+        self.assertIn('glb', self.exact('GLTFLoader')[0]['doc'])
+        for result in others:
+            self.assertFalse(result['matches'] or result['semantic']['suggestions'])
+        with patch.dict(os.environ, NOVA_API_MODEL='off'):
+            single, repeated = lookup(['search how to find the missing marker',
+                                       'search how to find the missing marker and markers'])['results']
+        self.assertEqual(single['matches'], repeated['matches'])
+
+    def test_offline_semantics_are_traceable_and_separate_from_literal_matches(self):
+        with patch.dict(os.environ, NOVA_API_MODEL=''):
+            rows = lookup(['search ' + term for term in ('sea waves', '天空', '风速', '体积雾', '倒角', '光追反射', '何以解忧')])['results']
+        for result, expected in zip(rows, ('Ocean.', 'Atmosphere.', 'WindField.speed')):
+            self.assertEqual(result['matches'], [])
+            info = result['semantic']
+            self.assertEqual(info['status'], 'ready')
+            match = next(r for r in info['suggestions'] if r['name'].startswith(expected))
+            self.assertGreater(match['similarity'], 0)
+            self.assertIn(match['source'], [row['source'] for row in self.exact(match['name'])])
+        for result, name in zip(rows[3:], ('Renderer.fog', 'EditableMesh.bevelFace', 'Renderer.rayTracedReflections')):
+            self.assertIn(name, [row['name'] for row in result['matches'][:3]])
+        self.assertEqual(rows[-1]['semantic']['suggestions'], [])
+        self.assertNotIn('semantic', lookup('Renderer.fog'))
+
+    def test_full_names_and_visible_terms_limit_unrelated_vector_suggestions(self):
+        queries = {'rigid body': 'RigidBody', 'scene background': 'Scene.background',
+                   'moving occluder': 'Renderer.taaDepthRejection', 'mesh 倒角': 'EditableMesh.bevelFace',
+                   'temporal ghosting': 'Renderer.taaDepthRejection'}
+        for model in ('off', ''):
+            with patch.dict(os.environ, NOVA_API_MODEL=model):
+                results = lookup(['search ' + q for q in queries])['results']
+            for q, result in zip(queries, results):
+                self.assertEqual(result['matches'][0]['name'], queries[q], q)
+                self.assertFalse(result['semantic'].get('suggestions'), q)
+
+    def test_background_audio_and_disocclusion_are_distinct_even_without_vectors(self):
+        queries = {'背景色怎么改': 'Scene.background', '背景颜色': 'Scene.background',
+                   '背景音乐音量': 'AudioBus.volume', '物体移开后背景有残影': 'Renderer.taaDepthRejection',
+                   '移动有残影': 'Renderer.taaDepthRejection', '按键松开之后': 'input.wasReleased'}
+        for model in ('off', ''):
+            with patch.dict(os.environ, NOVA_API_MODEL=model):
+                results = lookup(['search ' + q for q in queries])['results']
+            for q, result in zip(queries, results):
+                self.assertEqual(result['matches'][0]['name'], queries[q], q)
+                if queries[q] != 'AudioBus.volume':
+                    candidates = result['matches'] + result['semantic'].get('suggestions', [])
+                    self.assertNotIn('AudioBus.volume', [c['name'] for c in candidates], q)
+
+    def test_whole_term_precedes_longer_compound_with_or_without_vectors(self):
+        terms = {'光追反射': ('rtReflections', 'rayTracedReflections'),
+                 '光追反射采样': ('reflectionSamples', 'reflectionSamples')}
+        for model in ('off', ''):
+            with patch.dict(os.environ, NOVA_API_MODEL=model):
+                rows = lookup(['search ' + term for term in terms])['results']
+            for result, (setting, member) in zip(rows, terms.values()):
+                self.assertCountEqual([r['name'] for r in result['matches'][:2]],
+                                      ['nova.json.render.' + setting, 'Renderer.' + member], (model, result['query']))
+
+    def test_bilingual_retrieval_ablation_on_fixed_questions(self):
+        # First five visible candidates, literal hits first. This measures discovery
+        # only, not successful use or the separate unseen-task acceptance target.
+        questions = {
+            '湖面起伏': 'Ocean', '降低音量': 'AudioSource.volume|AudioSystem.volume',
+            '天空': 'Atmosphere|Sky', '让声音有回声': 'Reverb|reverb|delay', '聚光灯': 'SpotLight',
+            '刚体': 'RigidBody', '环境光': 'AmbientLight', '骨头动画': 'Animat', '粒子效果': 'Particle',
+            '让画面产生景深效果': 'DepthOfField', '相机透视投影': 'PerspectiveCamera', '导航网格': 'NavMesh',
+            'sea waves': 'Ocean', 'background music loudness': 'AudioSystem.volume|AudioSource.volume',
+            'skeletal motion': 'Animat|Skeleton', 'mesh chamfer': 'bevelFace', 'audio reverberation': 'reverb|Reverb',
+            'focus blur': 'DepthOfField', 'perspective projection camera': 'PerspectiveCamera',
+            'spot lamp': 'SpotLight', 'volumetric fog 雾': 'VolumetricFog|Renderer.fog', 'mesh 倒角': 'bevelFace',
+            '录制 audio': 'record', 'ray traced 反射': 'rayTracedReflections|rtReflections',
+        }
+        unrelated = ['螺丝拧入木头的阻力曲线', 'what is for dinner', '何以解忧', '顶层谜题', 'xxyzzqq']
+        def measure(model):
+            with patch.dict(os.environ, NOVA_API_MODEL=model):
+                results = lookup(['search ' + q for q in [*questions, *unrelated]])['results']
+            hits = set()
+            for result, question in zip(results, [*questions, *unrelated]):
+                alternatives = result['semantic'].get('suggestions', [])
+                candidates = (result['matches'] + alternatives)[:5]
+                if question in unrelated:
+                    self.assertEqual(candidates, [], question)
+                elif any(key in row['name'] for key in questions[question].split('|') for row in candidates):
+                    hits.add(question)
+            return hits
+        literal, hybrid = measure('off'), measure('')
+        self.assertGreaterEqual(len(hybrid), 22, sorted(questions.keys() - hybrid))
+        self.assertTrue(literal <= hybrid, sorted(literal - hybrid))
+
+    def test_opposite_input_edges_and_cross_domain_ambiguity(self):
+        queries = {'按键抬起':'input.wasReleased', '按键按下':'input.wasPressed', '半透明材质':'Material.transparent',
+                   '镜头对焦距离':'focusDistance', 'mesh subtraction':'EditableMesh.boolean', 'pause simulation':'ctl.time.pause',
+                   'ramp audio gain':'AudioBus.fade', 'surface roughness':'MeshStandardMaterial.roughness'}
+        results = lookup(['search ' + q for q in queries])['results']
+        for question, result in zip(queries, results):
+            self.assertTrue(result['matches'][0]['name'].endswith(queries[question]), question)
+
+    def test_vector_override_disable_and_corruption_preserve_symbol_lookup(self):
+        import struct
+        with tempfile.TemporaryDirectory() as directory:
+            model = Path(directory) / 'small.nvec'
+            # A different dimension and vocabulary, then a changed file at the same path.
+            with patch.dict(os.environ, NOVA_API_MODEL=str(model)):
+                for width in (4, 8):
+                    model.write_bytes(b'NVEC1Q8\0' + struct.pack('<II', 1, width) + bytes([1]) * width +
+                                      struct.pack('<ff', 1., -1.) + '▁ocean'.encode())
+                    result = lookup('search ocean')
+                    self.assertEqual(result['semantic']['dim'], width)
+                    self.assertTrue(result['matches'])
+                model.write_bytes(b'broken')
+                result = lookup('search ocean')
+                self.assertEqual(result['semantic']['status'], 'unavailable')
+                self.assertTrue(result['matches'])
+        with patch.dict(os.environ, NOVA_API_MODEL='off'):
+            result = lookup('search ocean')
+            self.assertEqual(result['semantic']['status'], 'disabled')
+            self.assertTrue(result['matches'])
+
+    def test_method_lookup_returns_signature_javadoc_and_source(self):
+        match, = self.exact("Physics.addCharacter")
+        self.assertIn("addCharacter(options?:", match["signature"])
+        self.assertIn("world metres", match["doc"])
+        self.assertEqual(match["source"], "lib/nova/physics.ts")
+        self.assertGreater(match["line"], 0)
+        self.assertEqual(match["import"], 'import { Physics } from "nova"')
+
+    def test_object_api_members_are_queryable(self):
+        match, = self.exact("input.isDown")
+        self.assertIn("key: string", match["signature"])
+        self.assertIn("either side", match["doc"])
+        self.assertEqual(match["import"], 'import { input } from "nova"')
+        nested, = self.exact("input.actions.bind")
+        self.assertEqual(nested["import"], 'import { input } from "nova"')
+
+    def test_class_query_is_compact_and_constructor_is_available(self):
+        match, = self.exact("Camera")
+        self.assertTrue(match["signature"].startswith("export class Camera"))
+        self.assertNotIn("{", match["signature"])
+        constructor, = self.exact("Physics.constructor")
+        self.assertIn("PhysicsOptions", constructor["signature"])
+        self.assertEqual(constructor["doc"], "")
+
+    def test_static_class_members_are_resolved_from_the_constructor_type(self):
+        build, = self.exact("NavMesh.build")
+        self.assertTrue(build["signature"].startswith("static build("))
+        self.assertIn("walkable area", build["doc"])
+        self.assertEqual(build["import"], 'import { NavMesh } from "nova"')
+
+    def test_variable_statement_documentation_is_preserved(self):
+        clock, = self.exact("time")
+        self.assertIn("Updated by the engine", clock["doc"])
+
+    def test_overloads_and_type_only_imports_are_reported(self):
+        param, = self.exact("param")
+        self.assertEqual(len(param["signature"].splitlines()), 4)
+        self.assertIn("initial: boolean", param["signature"])
+        self.assertIn("T extends number | boolean | string", param["signature"])
+        point, = self.exact("Point")
+        self.assertEqual(point["import"], 'import type { Point } from "nova"')
+        option, = self.exact("BodyOptions.shape")
+        self.assertEqual(option["import"], 'import type { BodyOptions } from "nova"')
+
+    def test_inherited_and_native_contracts_have_their_actual_imports_and_signature_users(self):
+        for model in ('off', ''):
+            with patch.dict(os.environ, NOVA_API_MODEL=model):
+                terms = ['onGround', 'jumpSpeed', '判断角色是否着地', '弹跳系数', '降低音量', '一边录屏一边把游戏声音一起保存']
+                ground, jump, landed, bounce, volume, capture = lookup(['search ' + q for q in terms])['results']
+            for result in (ground, landed):
+                top = result['matches'][0]
+                self.assertEqual(top['name'], 'CharacterState.onGround')
+                self.assertEqual(set(top['type_users']), {'Character.state', 'Character.move'})
+            self.assertEqual(jump['matches'][0]['name'], 'CharacterInput.jumpSpeed')
+            self.assertEqual(bounce['matches'][0]['name'], 'BodyOptions.restitution')
+            self.assertIn('AudioSource.volume', [item['name'] for item in volume['matches']])
+            self.assertEqual([item['name'] for item in capture['matches']], ['record'])
+        public, native, ground = [r['matches'][0] for r in lookup([
+            'BodyOptions.restitution', 'BodyDesc.restitution', 'CharacterState.onGround'])['results']]
+        self.assertEqual(public['import'], 'import type { BodyOptions } from "nova"')
+        self.assertEqual(public['next']['module'], ['api', '--module', 'physics'])
+        self.assertEqual(native['import'], 'import type { BodyDesc } from "nova-native"')
+        self.assertEqual((public['source'], public['line']), (native['source'], native['line']))
+        self.assertEqual(ground['next']['type_users'], ['api', 'batch', *ground['type_users']])
+        self.assertEqual(ground['import'], 'import type { CharacterState } from "nova-native"')
+
+    def test_constructor_uses_the_class_construct_signature(self):
+        constructor, = self.exact("Physics.constructor")
+        self.assertIn("options?: PhysicsOptions", constructor["signature"])
+
+    def test_namespace_import_matches_the_root_public_export(self):
+        read_text, = self.exact("fs.readText")
+        self.assertEqual(read_text["import"], 'import { fs } from "nova"')
+
+    def test_search_uses_documentation_and_signature(self):
+        result = lookup("orbit target radians")
+        self.assertEqual(result["mode"], "search")
+        self.assertTrue(any(row["name"] == "OrbitControls" for row in result["matches"]))
+
+    def test_type_alias_search_keeps_its_declared_definition(self):
+        result = lookup("world metres")
+        point, = [row for row in result["matches"] if row["name"] == "Point"]
+        self.assertIn("export type Point =", point["signature"])
+        self.assertNotIn(": any", point["signature"])
+
+    def test_controls_show_the_actual_input_contract(self):
+        result = lookup("OrbitControls.constructor")
+        self.assertEqual(result["scope"], "nova-root-exports")
+        self.assertNotIn("import_aliases", result)
+        self.assertIn("input", result["matches"][0]["doc"])
+        self.assertNotIn("domElement", result["matches"][0]["signature"])
+
+    def test_no_arguments_discovers_live_exports(self):
+        output = io.StringIO()
+        with redirect_stdout(output):
+            code = main(SimpleNamespace(rest=[]))
+        self.assertEqual(code, 0)
+        data = json.loads(output.getvalue())
+        self.assertEqual(data['mode'], 'catalog')
+        self.assertEqual(data['symbols'] + data['native_types'], sum(data['modules'].values()))
+        self.assertIn('physics', data['modules'])
+        self.assertIn('nova api', data['usage'])
+
+    def test_search_and_native_contracts_in_one_compiler_pass(self):
+        result = lookup(['search xxx', 'search render scene', 'search 灯光', 'search 碰撞', 'search 水波',
+                         'Character.move', 'CharacterInput', 'CharacterInput.velocity', 'Renderer.renderScale',
+                         'GpuTexture.width', 'RendererOptions.present'])
+        unknown, render, lights, collision, waves, move, params, velocity, scale, width, present = result['results']
+        self.assertEqual((unknown['matches'], unknown['total']), ([], 0))
+
+        def names(result):
+            return [r['name'] for r in result['matches']]
+
+        self.assertIn('Renderer.render', names(render)[:3])
+        self.assertIn('PointLight', names(lights))
+        self.assertIn('DirectionalLight', names(lights))
+        self.assertTrue(collision['matches'])
+        self.assertIn('Ocean', names(waves))
+        self.assertIn('CharacterInput', move['matches'][0]['related'])
+        self.assertIn('velocity', params['matches'][0]['members'])
+        field = velocity['matches'][0]
+        self.assertEqual(field['module'], 'nova-native')
+        self.assertIn('m/s', field['doc'])
+        self.assertIn('velocity?', field['signature'])
+        self.assertIn('set renderScale', scale['matches'][0]['signature'])
+        self.assertIn('readonly width', width['matches'][0]['signature'])
+        self.assertIn('present?', present['matches'][0]['signature'])
+
+    def test_source_filter_and_paging_do_not_lose_exports(self):
+        first = lookup('', module='scene', limit=3)
+        page = lookup('', module='scene', limit=3, offset=first['next_offset'])
+        self.assertEqual(page['offset'], 3)
+        self.assertEqual(page['total'], first['total'])
+        self.assertEqual(len({r['name'] for r in first['matches'] + page['matches']}), 6)
+        self.assertTrue(all('/scene/' in r['source'] for r in page['matches']))
+
+    def test_sweep_signature_follows_nested_local_aliases_without_phantom_exports(self):
+        sweep, options, edit, region = lookup(['sweep', 'SweepOptions', 'EditableMesh.fromGeometry', 'EditableMesh.extrudeRegion'])['results']
+        row = sweep['matches'][0]
+        types = {t['name']: t for t in row['local_types']}
+        self.assertEqual(set(types), {'Outline', 'XY', 'XYZ'})
+        self.assertIn('readonly [number, number]', types['XY']['signature'])
+        self.assertEqual(types['XY']['source'], 'lib/nova/procgen/polygon.ts')
+        self.assertIn('SweepOptions', row['next']['related'])
+        self.assertIn('EditableMesh.fromGeometry', row['next']['related'])
+        self.assertIn('EditableMesh.extrudeRegion', edit['matches'][0]['next']['related'])
+        self.assertIn('EditableMesh.toStaticMesh', region['matches'][0]['next']['related'])
+        self.assertNotIn('Outline', row['related'])
+        self.assertEqual(options['matches'][0]['local_types'][0]['name'], 'XYZ')
+
+    def test_unknown_query_is_a_clean_no_match(self):
+        self.assertEqual(lookup("qzxv_nonexistent_api_934")["matches"], [])
+
+
+class ApiDeclarationTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="nova-api-declarations-")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        library = self.root / "lib/nova"
+        library.mkdir(parents=True)
+        (self.root / "lib/tsconfig.base.json").write_text(json.dumps({"compilerOptions": {
+            "strict": True, "target": "ES2023", "module": "ESNext", "moduleResolution": "Bundler"
+        }}), encoding="utf-8")
+        (library / "index.ts").write_text("""/** Units in metres. @example const amount = 2; */
+export const amount = 2;
+/** @internal Hidden variable. */
+export const hiddenValue = 3;
+export class Sample {
+    private secret = 1;
+    protected reserved = 2;
+    #privateField = 3;
+    /** @internal Hidden method. */
+    hidden(): void {}
+    /** Input in metres. */
+    static make(value: number): Sample { return new Sample(value); }
+    constructor(value: number);
+    constructor(value: string);
+    constructor(value: unknown) {}
+    /** Numeric overload. */
+    use(value: number): number;
+    /** String overload. */
+    use(value: string): string;
+    use(value: unknown): unknown { return value; }
+}
+export class Closed { private constructor() {} }
+export class Implicit {}
+export function choose(value: number): number;
+export function choose(value: string): string;
+export function choose(value: unknown): unknown { return value; }
+type Width = number;
+type Height = number;
+type Implementation = unknown;
+export function size(value: Width): Height;
+export function size(value: Implementation): Implementation { return value; }
+""", encoding="utf-8")
+        patcher = patch.object(cmd_api, "REPO", self.root)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_method_overloads_exclude_the_implementation_signature(self):
+        result = lookup("Sample.use")
+        match, = result["matches"]
+        self.assertEqual(len(match["signature"].splitlines()), 2)
+        self.assertNotIn("unknown", match["signature"])
+        self.assertIn("Numeric overload", match["doc"])
+        self.assertIn("String overload", match["doc"])
+
+    def test_constructor_overloads_share_one_record(self):
+        match, = lookup("Sample.constructor")["matches"]
+        self.assertEqual(len(match["signature"].splitlines()), 2)
+        self.assertNotIn("unknown", match["signature"])
+
+    def test_function_overloads_exclude_the_implementation_signature(self):
+        match, = lookup("choose")["matches"]
+        self.assertEqual(len(match["signature"].splitlines()), 2)
+        self.assertNotIn("unknown", match["signature"])
+
+    def test_local_types_only_follow_public_overload_signatures(self):
+        match, = lookup("size")["matches"]
+        self.assertEqual([item["name"] for item in match["local_types"]], ["Width", "Height"])
+        self.assertNotIn("local_types_truncated", match)
+
+    def test_implementation_details_do_not_leak_through_search(self):
+        result = lookup("Sample")
+        match, = result["matches"]
+        self.assertNotIn("{", match["signature"])
+        for query in ("Sample.secret", "Sample.reserved", "Sample.#privateField", "Sample.hidden", "Closed.constructor", "hiddenValue"):
+            result = lookup(query)
+            self.assertNotEqual(result["mode"], "exact", query)
+
+    def test_implicit_constructor_is_available(self):
+        match, = lookup("Implicit.constructor")["matches"]
+        self.assertIn("constructor()", match["signature"])
+
+    def test_all_related_batches_are_runnable_across_the_cli_limit(self):
+        names = [f'Item{i}' for i in range(2*cmd_api.BATCH_LIMIT+1)]
+        links = ' '.join('{@link ' + name + '}' for name in names)
+        source = f'/** {links} */\nexport const entry = 1;\n'
+        source += '\n'.join(f'export const {name} = 1;' for name in names)
+        (self.root / 'lib/nova/index.ts').write_text(source, encoding='utf-8')
+        match, = lookup('entry')['matches']
+        self.assertEqual(match['related'], names)
+        reached = []
+        for key in ('related', 'related_2', 'related_3'):
+            tool, *args = match['next'][key]
+            self.assertEqual(tool, 'api')
+            output = io.StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(main(SimpleNamespace(rest=args)), 0)
+            batch = json.loads(output.getvalue())
+            self.assertEqual(batch['unresolved'], [])
+            reached.extend(row['matches'][0]['name'] for row in batch['results'])
+        self.assertEqual(reached, names)
+
+    def test_index_follows_source_bytes_new_resolution_targets_and_removals(self):
+        entry = self.root / 'lib/nova/index.ts'
+        entry.write_text('export * from "./parts";', encoding='utf-8')
+        folder = entry.parent / 'parts'
+        folder.mkdir()
+        original = folder / 'index.ts'
+        original.write_text('export const first = 1;', encoding='utf-8')
+        self.assertEqual(lookup('first')['mode'], 'exact')
+        cache = self.root / 'build/cache/api.idx'
+        snapshot = cache.stat().st_mtime_ns
+        self.assertEqual(lookup('first')['mode'], 'exact')
+        self.assertEqual(snapshot, cache.stat().st_mtime_ns)
+        times = original.stat()
+        original.write_text('export const other = 1;', encoding='utf-8')
+        os.utime(original, ns=(times.st_atime_ns, times.st_mtime_ns))
+        self.assertEqual(lookup('other')['mode'], 'exact')
+        preferred = entry.with_name('parts.ts')
+        preferred.write_text('export const closer = 1;', encoding='utf-8')
+        self.assertEqual(lookup('closer')['mode'], 'exact')
+        preferred.unlink()
+        self.assertEqual(lookup('other')['mode'], 'exact')
+        cache.write_bytes(b'truncated')
+        self.assertEqual(lookup('other')['mode'], 'exact')
+        original.write_text('export class Bad {', encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, 'malformed TypeScript'):
+            lookup('other')
+
+    def test_read_only_index_location_does_not_block_discovery(self):
+        (self.root / 'build').write_text('occupied')
+        self.assertEqual(lookup('Sample.use')['mode'], 'exact')
+
+    def test_malformed_source_reports_an_error(self):
+        (self.root / "lib/nova/index.ts").write_text("export class Broken {", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "malformed TypeScript"):
+            lookup("Broken")
+
+    def test_variable_doc_keeps_tags_and_source_line(self):
+        match, = lookup("amount")["matches"]
+        self.assertEqual(match["line"], 2)
+        self.assertIn("@example", match["doc"])
+        self.assertIn("metres", match["doc"])
+
+
+if __name__ == "__main__":
+    unittest.main()

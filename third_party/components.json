@@ -1,0 +1,290 @@
+[
+  {
+    "name": "SDL3",
+    "version": "release-3.4.22",
+    "license": "zlib (SDL3), Unlicense (bundled miniz 1.15 by Rich Geldreich)",
+    "pin": "4efb4a0d95e8187a77f2574d197e6843e483c5bf",
+    "source": "`third_party/sdl`"
+  },
+  {
+    "name": "NVRHI",
+    "version": "main（无发布标签）",
+    "license": "MIT",
+    "pin": "648f745142a929a1a61c91799a3be1f6969bbcf8",
+    "source": "`third_party/nvrhi`"
+  },
+  {
+    "name": "enkiTS",
+    "version": "v1.12",
+    "license": "zlib",
+    "pin": "0289cf6ffce86697e1f46cb4eeca1c946bffec71",
+    "source": "`third_party/enkits`"
+  },
+  {
+    "name": "efsw",
+    "version": "1.7.3",
+    "license": "MIT",
+    "pin": "fe4253e421bdcbd3d468fae80eb4191f5222cbd2",
+    "source": "`third_party/efsw`"
+  },
+  {
+    "name": "Tracy",
+    "version": "v0.15.0",
+    "license": "BSD-3-Clause",
+    "pin": "f2a4f2529e7e71844c9e434b877770a21ecf7587",
+    "source": "`third_party/tracy`（仅 Profile 配置启用）"
+  },
+  {
+    "name": "nlohmann/json",
+    "version": "v3.12.0",
+    "license": "MIT",
+    "pin": "55f93686c01528224f448c19128836e7df245f72",
+    "source": "`third_party/json`"
+  },
+  {
+    "name": "doctest",
+    "version": "v2.5.3",
+    "license": "MIT",
+    "pin": "2d0a9359a60c51affe2a9bebb1be1dca47868151",
+    "source": "`third_party/doctest`"
+  },
+  {
+    "name": "stb",
+    "version": "master",
+    "license": "MIT / 公有领域",
+    "pin": "6b5799bae8a1fe3792691ef4b72ae26434c3e799",
+    "source": "`third_party/stb`"
+  },
+  {
+    "name": "DirectX-Headers",
+    "version": "v1.717.0-preview",
+    "license": "MIT",
+    "pin": "d873b344dc540898868697245f100c2a67fe68d9",
+    "source": "`third_party/directx-headers`"
+  },
+  {
+    "name": "D3D12 Agility SDK",
+    "version": "1.621.0（SDKVersion 621）",
+    "license": "Microsoft 可再分发条款",
+    "pin": "nupkg sha256 560fb6b1904812529fb505a71840674ec1f34bbe48fba47729170370cdaf0141",
+    "source": "SDK 附件归档 → agility"
+  },
+  {
+    "name": "V8",
+    "version": "13.0.245.25",
+    "license": "BSD-3-Clause",
+    "pin": "NuGet 包 sha256 见 `third_party/downloads.json`",
+    "source": "SDK 附件归档 → v8, v8-redist"
+  },
+  {
+    "name": "Slang",
+    "version": "v2026.23.1",
+    "license": "Apache-2.0 WITH LLVM-exception",
+    "pin": "发布包 sha256 见 `third_party/downloads.json`",
+    "source": "SDK 附件归档 → slang"
+  },
+  {
+    "name": "DirectX Shader Compiler",
+    "version": "v1.10.2611",
+    "license": "LLVM/NCSA",
+    "pin": "发布包 sha256 见 `third_party/downloads.json`",
+    "source": "SDK 附件归档 → dxc"
+  },
+  {
+    "name": "esbuild",
+    "version": "0.28.2",
+    "license": "MIT",
+    "pin": "sha256 见 `third_party/downloads.json`",
+    "source": "SDK 附件归档 → esbuild"
+  },
+  {
+    "name": "Node.js（便携）",
+    "version": "24.15.0",
+    "license": "MIT",
+    "pin": "sha256 见 `third_party/downloads.json`",
+    "source": "SDK 附件归档 → node"
+  },
+  {
+    "name": "TypeScript",
+    "version": "6.0.3",
+    "license": "Apache-2.0",
+    "pin": "sha256 见 `third_party/downloads.json`",
+    "source": "SDK 附件归档 → typescript"
+  },
+  {
+    "name": "NVIDIA FLIP",
+    "version": "提交 d3ab02a4425eb167d8a4021b382a2bafc6e6c838",
+    "license": "BSD-3-Clause",
+    "pin": "单头文件 FLIP.h（约 127 KB）",
+    "source": "复制到 `third_party/flip/FLIP.h`，由 `tools/flip` 编成 `nova_flip.exe`"
+  },
+  {
+    "name": "Jolt Physics",
+    "version": "v5.7.0 (cf16769bb0ede9c45d57d06068ff0689e9702f5c)",
+    "license": "MIT",
+    "pin": "cf16769bb0ede9c45d57d06068ff0689e9702f5c",
+    "source": "静态库，开启 CROSS_PLATFORM_DETERMINISTIC。`third_party/CMakeLists.txt` 在构建目录为接触约束加入形变表面法向速度，上游源码保持原样。"
+  },
+  {
+    "name": "Recast & Detour",
+    "version": "v1.6.0 (6dc1667f580357e8a2154c28b7867bea7e8ad3a7)",
+    "license": "zlib",
+    "pin": "6dc1667f580357e8a2154c28b7867bea7e8ad3a7",
+    "source": "静态库；Recast（烘焙）、Detour（查询）、DetourCrowd（群体）（`engine/nav`）"
+  },
+  {
+    "name": "FreeType",
+    "version": "VER-2-14-3 (0a0221a1347e2f1e07c395263540026e9a0aa7c7)",
+    "license": "FTL（可选 GPL）",
+    "pin": "0a0221a1347e2f1e07c395263540026e9a0aa7c7",
+    "source": "静态库，只用它栅格化字形（`engine/ui`）"
+  },
+  {
+    "name": "RmlUi",
+    "version": "6.3 (ba95ffe8bfb6370efb2cdcca927eaad4710c5413)",
+    "license": "MIT",
+    "pin": "ba95ffe8bfb6370efb2cdcca927eaad4710c5413",
+    "source": "静态库，只做版面和命令合并，没有 GPU 代码（`engine/ui`）"
+  },
+  {
+    "name": "miniaudio",
+    "version": "0.11.26 (877ea4a7c2601c7b0f2a44e83dfac42e6470fea6)",
+    "license": "公有领域 / MIT-0",
+    "pin": "877ea4a7c2601c7b0f2a44e83dfac42e6470fea6",
+    "source": "单头文件，解码和设备输出（`engine/audio`）"
+  },
+  {
+    "name": "meshoptimizer",
+    "version": "v1.3 (a225a577)",
+    "license": "MIT",
+    "pin": "a225a5772c29aef9fc8c182791dcaba048817cf9",
+    "source": "静态库；簇划分（`meshopt_buildMeshletsSpatial`）、簇分组、简化（`engine/asset` 的 `vgeo_*`）"
+  },
+  {
+    "name": "DirectStorage",
+    "version": "1.4.0",
+    "license": "微软可再分发许可",
+    "pin": "`third_party/downloads.json`（nupkg，sha256 校验）",
+    "source": "运行时加载 `dstorage.dll`（exe 旁），GDeflate 烘焙与流送（`engine/script` 的 `vg_directstorage`，`engine/asset` 的 `vgeo_codec`）"
+  },
+  {
+    "name": "NRD",
+    "version": "v4.18.0",
+    "license": "NVIDIA RTX SDK 许可（源码可见）",
+    "pin": "8f12a22fc90e6a3c7f5da4c9c3103633c842963a",
+    "source": "静态库，DXIL 着色器内嵌；集成层自己写（`engine/render/src/nrd.cpp`），不用 NRI"
+  },
+  {
+    "name": "ShaderMake",
+    "version": "3f01623a (NRD 4.18 所用)",
+    "license": "MIT",
+    "pin": "3f01623a76b092ac127d2debd79a672f55d77665",
+    "source": "只用来编译 NRD 的着色器（用引擎自带的 DXC，不下载）"
+  },
+  {
+    "name": "MathLib",
+    "version": "v11",
+    "license": "MIT",
+    "pin": "f8a21ea27028f34864f725f65b260a9384d75acb",
+    "source": "NRD 着色器的依赖"
+  },
+  {
+    "name": "NVIDIA Streamline",
+    "version": "2.14.16",
+    "license": "MIT（SDK）/ NVIDIA 许可（DLL）",
+    "pin": "清单与 sha256 见 `third_party/downloads.json`（`streamline`，手动条目；压缩包在 `third_party/vendor/`）",
+    "source": "头文件和 `sl.*.dll`、`nvngx_dlss*.dll`；DLSS 超分、帧生成、Reflex"
+  },
+  {
+    "name": "AMD FidelityFX ffx-api",
+    "version": "提交 7539ae8b6568ad29ed78a753404351daf3b5cca7",
+    "license": "MIT",
+    "pin": "逐文件 sha256 见 `third_party/downloads.json`（`fidelityfx`）",
+    "source": "头文件加 `amd_fidelityfx_loader_dx12.dll`、`amd_fidelityfx_upscaler_dx12.dll`；FSR 3.1 超分"
+  },
+  {
+    "name": "Streamline DLSS-RR 文件",
+    "version": "2.14.16",
+    "license": "NVIDIA 许可",
+    "pin": "third_party/downloads.json → streamline",
+    "source": "sl.dlss_d.dll、nvngx_dlssd.dll"
+  },
+  {
+    "name": "Manifold",
+    "version": "v3.5.5 (32271a1a999ce721ffaf5ab10e9746ceeb696547)",
+    "license": "MIT",
+    "pin": "32271a1a999ce721ffaf5ab10e9746ceeb696547",
+    "source": "稳健封闭三角网格布尔运算（`engine/script`）"
+  },
+  {
+    "name": "minishlab/potion-multilingual-128M",
+    "version": "73908c3438cf03b6a01bcb9611d62b23d0726f08",
+    "license": "MIT",
+    "pin": "c7a6f8c9109e8fca13654d2db4096bdb1f648105c397ccaa0e9f11fbe8fb9196",
+    "source": "https://huggingface.co/minishlab/potion-multilingual-128M",
+    "file": "third_party/potion/zh-en.nvec",
+    "inputs": {
+      "model.safetensors": "14b5eb39cb4ce5666da8ad1f3dc6be4346e9b2d601c073302fa0a31bf7943397",
+      "tokenizer.json": "19f1909063da3cfe3bd83a782381f040dccea475f4816de11116444a73e1b6a1"
+    }
+  },
+  {
+    "name": "CPython",
+    "version": "3.13.10",
+    "license": "PSF",
+    "source": "https://www.python.org/ftp/python/3.13.10/python-3.13.10-embed-amd64.zip",
+    "pin": "e0780912ee37496035bfc81120cc18a0d93921842012d5e83a71b42110452965",
+    "file": "third_party/vendor/python.zip",
+    "development": true
+  },
+  {
+    "name": "CMake",
+    "version": "4.4.5",
+    "license": "BSD-3-Clause",
+    "source": "https://pypi.org/project/cmake/4.4.5/",
+    "pin": "705c9c5e31a6429ea617fe32d0b1bc674774b7b42121a6d68fe125046b96e9d2",
+    "file": "third_party/vendor/kit.zip",
+    "development": true
+  },
+  {
+    "name": "Ninja",
+    "version": "1.13.2",
+    "license": "Apache-2.0",
+    "source": "https://pypi.org/project/ninja/1.13.2/",
+    "pin": "705c9c5e31a6429ea617fe32d0b1bc674774b7b42121a6d68fe125046b96e9d2",
+    "file": "third_party/vendor/kit.zip",
+    "development": true
+  },
+  {
+    "name": "MinGit",
+    "version": "2.56.1.windows.2",
+    "license": "GPL-2.0 and bundled notices",
+    "source": "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/MinGit-2.56.1.2-64-bit.zip",
+    "pin": "e9a9cad9be796c049d2bf709aadb728d85615011675b8e0c67548bda66f30d28",
+    "development": true
+  },
+  {
+    "name": "MSVC x64 + Windows SDK",
+    "version": "14.52.37025 + 10.0.28000.0",
+    "license": "Microsoft Visual Studio and Windows SDK terms",
+    "source": "Microsoft Visual C++ Build Tools + Windows SDK x64",
+    "pin": "59a4bb46b025854d74fc3f22860b79c6a7caff3910d7522c0ffecf0435b3f0c2",
+    "development": true
+  },
+  {
+    "name": "clang-format + clang-tidy",
+    "version": "22.1.8",
+    "license": "Apache-2.0 WITH LLVM-exception and bundled notices",
+    "source": "PyPI clang-format and clang-tidy win_amd64 wheels",
+    "pin": "ee8e11201335e53f88d701d456cf17a09601b9dbfd217769e11fb6ab8fc25217",
+    "development": true
+  },
+  {
+    "name": "Microsoft Visual C++ Runtime x64",
+    "version": "14.52.37029.0",
+    "license": "Microsoft Visual C++ Redistributable",
+    "source": "Microsoft.VC145.CRT x64",
+    "pin": "bd5fbfe85937617d34c48a260d08d6b5005f1d0572f597aef50305f9a5618bd8",
+    "development": false
+  }
+]

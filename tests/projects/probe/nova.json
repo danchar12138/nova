@@ -1,0 +1,4 @@
+{
+  "name": "probe",
+  "entry": "src/main.ts"
+}

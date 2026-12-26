@@ -1,0 +1,3 @@
+add_executable(nova_gpu_probe gpu_probe.cpp)
+nova_configure_target(nova_gpu_probe)
+target_link_libraries(nova_gpu_probe PRIVATE d3d12 dxgi)

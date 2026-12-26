@@ -1,0 +1,2 @@
+#!/bin/sh
+exec ./nova.cmd lint --staged --fix

@@ -1,0 +1,152 @@
+"""Offline height-field processing. Rows run south (+Z), columns east (+X)."""
+import heapq
+import math
+import os
+import struct
+import tempfile
+
+import numpy as np
+
+
+FIELDS = ("height", "slope", "aspect", "curvature", "area", "water_depth", "road", "building", "sediment", "flow_x", "flow_z")
+NEIGHBORS = ((0, 1), (1, 0), (0, -1), (-1, 0), (1, 1), (1, -1), (-1, -1), (-1, 1))
+
+
+def route(height):
+    """Priority flood establishes outlets; D8 chooses the steepest already-ranked route."""
+    n = len(height)
+    ground = height.ravel()
+    filled = ground.copy()
+    rank = np.full(ground.size, -1, dtype=np.int32)
+    parent = np.full(ground.size, -1, dtype=np.int32)
+    rim = [*range(n), *range(n*(n-1), n*n)]
+    for r in range(1, n-1):
+        rim.extend((r*n, r*n+n-1))
+    queue = [(float(ground[i]), i) for i in rim]
+    visited = np.zeros(ground.size, dtype=bool)
+    visited[rim] = True
+    heapq.heapify(queue)
+    order = []
+    while queue:
+        level, a = heapq.heappop(queue)
+        rank[a] = len(order)
+        order.append(a)
+        r, c = divmod(a, n)
+        for dr, dc in NEIGHBORS:
+            rr, cc = r + dr, c + dc
+            if not (0 <= rr < n and 0 <= cc < n):
+                continue
+            b = rr*n+cc
+            if not visited[b]:
+                visited[b] = True
+                parent[b] = a
+                filled[b] = max(level, ground[b])
+                heapq.heappush(queue, (float(filled[b]), b))
+    receiver = parent.copy()
+    area = np.ones(ground.size, dtype=np.float64)
+    for a in reversed(order):
+        r, c = divmod(a, n)
+        best = 0.0
+        for dr, dc in NEIGHBORS:
+            rr, cc = r + dr, c + dc
+            if not (0 <= rr < n and 0 <= cc < n):
+                continue
+            b = rr*n+cc
+            if rank[b] >= rank[a]:
+                continue
+            grade = (filled[a] - filled[b]) / (math.sqrt(2) if dr and dc else 1)
+            if grade > best:
+                best, receiver[a] = grade, b
+        if receiver[a] >= 0:
+            area[receiver[a]] += area[a]
+    return filled.reshape(height.shape), receiver, area.reshape(height.shape)
+
+
+def derivatives(height, cell):
+    dz, dx = np.gradient(height, cell)
+    curvature = np.gradient(dx, cell, axis=1) + np.gradient(dz, cell, axis=0)
+    return dz, dx, np.arctan(np.hypot(dx, dz)), curvature
+
+
+def thermal(height, cell, talus):
+    """Conserve volume through simultaneous four-neighbor talus fluxes."""
+    change = np.zeros_like(height)
+    for axis in (0, 1):
+        a, b = (height[:-1], height[1:]) if axis == 0 else (height[:, :-1], height[:, 1:])
+        ca, cb = (change[:-1], change[1:]) if axis == 0 else (change[:, :-1], change[:, 1:])
+        dz = a - b
+        amount = np.sign(dz) * np.maximum(np.abs(dz) - talus * cell, 0) * .14
+        ca -= amount
+        cb += amount
+    return change
+
+
+def bake(source, cell, steps=4, road=None, building=None):
+    height = np.array(source, dtype=np.float64, copy=True)
+    if (height.ndim != 2 or height.shape[0] != height.shape[1] or not 3 <= len(height) <= 1025 or
+            not np.isfinite(height).all() or np.max(np.abs(height)) > 100_000 or not 0.1 <= cell <= 1000 or not 0 <= steps <= 64):
+        raise ValueError("expected a finite square height grid (3..1025 samples, ±100 km elevation), a 0.1..1000 m cell and 0..64 steps")
+    n = len(height)
+    sediment = np.zeros_like(height)
+    ids = np.arange(n*n)
+    for _ in range(steps):
+        filled, receiver, area = route(height)
+        downstream = np.where(receiver >= 0, receiver, ids)
+        distance = np.hypot(ids//n - downstream//n, ids % n - downstream % n).reshape(height.shape) * cell
+        drop = filled - filled.ravel()[downstream].reshape(height.shape)
+        grade = np.divide(drop, distance, out=np.zeros_like(drop), where=distance > 0)
+        cut = np.minimum(cell * .06, .004 * np.sqrt(area) * grade * cell)
+        # Deposit a fraction where a channel flattens; the remainder exits the modeled domain.
+        below_grade = grade.ravel()[downstream].reshape(height.shape)
+        deposited = np.bincount(downstream, (cut * np.maximum(0, 1 - below_grade*4) * .35).ravel(), minlength=n*n).reshape(height.shape)
+        talus_flux = thermal(height, cell, .67)
+        height += deposited + talus_flux - cut
+        sediment += deposited + np.maximum(talus_flux, 0)
+    filled, receiver, area = route(height)
+    dz, dx, slope, curvature = derivatives(height, cell)
+    downstream = np.where(receiver >= 0, receiver, ids)
+    flow_x = (downstream % n - ids % n).reshape(height.shape)
+    flow_z = (downstream//n - ids//n).reshape(height.shape)
+    water_depth = filled - height
+    def mask(values):
+        if values is None:
+            return np.zeros_like(height)
+        values = np.asarray(values)
+        if values.shape != height.shape or not np.isfinite(values).all() or values.min() < 0 or values.max() > 1:
+            raise ValueError("road/building mask must match the grid and contain values from 0 to 1")
+        return values
+
+    road, building = mask(road), mask(building)
+    return dict(zip(FIELDS, (height, slope, np.arctan2(-dx, -dz), curvature, area * cell**2, water_depth,
+                             road, building, sediment, flow_x, flow_z), strict=True))
+
+
+def statistics(height, cell):
+    if (height.ndim != 2 or min(height.shape) < 5 or not np.isfinite(height).all() or not 0.1 <= cell <= 1000):
+        raise ValueError("statistics require a finite elevation grid at least 5 by 5 and a metric cell size")
+    _, _, slope, curvature = derivatives(height, cell)
+    trim = np.s_[2:-2, 2:-2]
+    slope = np.degrees(slope[trim])
+    curvature = curvature[trim]
+    return {"slope_deg_p50": float(np.median(slope)), "slope_deg_p90": float(np.quantile(slope, .90)),
+            "slope_bins_deg": [0, 5, 15, 30, 45, 90],
+            "slope_fraction": (np.histogram(slope, [0, 5, 15, 30, 45, 90])[0] / slope.size).tolist(),
+            "curvature_abs_per_m_p90": float(np.quantile(np.abs(curvature), .90)),
+            "curvature_bins_per_m": [None, -.02, -.005, .005, .02, None],
+            "curvature_fraction": (np.histogram(curvature, [-np.inf, -.02, -.005, .005, .02, np.inf])[0] / curvature.size).tolist()}
+
+
+def write_world(path, cell, maps):
+    """Atomically replace an output after all channels have been processed."""
+    n = len(maps["height"])
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        name = tmp.name
+        try:
+            tmp.write(struct.pack("<4sIfI", b"NWM2", n, cell, len(FIELDS)))
+            for field in FIELDS:
+                tmp.write(maps[field].astype("<f4", copy=False).tobytes(order="C"))
+            tmp.close()
+            os.replace(name, path)
+        finally:
+            if os.path.exists(name):
+                os.unlink(name)

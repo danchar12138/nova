@@ -1,0 +1,319 @@
+#include "nova/platform/window.h"
+
+#include <SDL3/SDL.h>
+
+#include <format>
+
+namespace nova::platform {
+
+Result<std::unique_ptr<Window>> Window::create(const WindowDesc& desc) {
+    auto window = std::unique_ptr<Window>(new Window());
+    Window* self = window.get();
+    self->thread_ = std::thread([self, desc] { self->threadMain(desc); });
+    {
+        std::unique_lock lock(self->startMutex_);
+        self->startCv_.wait(lock, [self] { return self->started_; });
+    }
+    if (self->startFailure_ != 0) {
+        const int failure = self->startFailure_;
+        const std::string reason = self->startError_;
+        self->thread_.join();
+        if (failure == 1) return makeError(err::PLATFORM_1, std::format("SDL_Init(video) failed: {}", reason));
+        return makeError(err::PLATFORM_2, std::format("SDL_CreateWindow failed: {}", reason));
+    }
+    return window;
+}
+
+void Window::threadMain(const WindowDesc& desc) {
+    auto report = [this](int failure, std::string reason) {
+        std::lock_guard lock(startMutex_);
+        startFailure_ = failure;
+        startError_ = std::move(reason);
+        started_ = true;
+        startCv_.notify_all();
+    };
+    if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
+        report(1, SDL_GetError());
+        return;
+    }
+    SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    if (desc.mode == WindowMode::Borderless) flags |= SDL_WINDOW_BORDERLESS;
+    if (desc.mode == WindowMode::Fullscreen) flags |= SDL_WINDOW_FULLSCREEN;
+    SDL_Window* handle = SDL_CreateWindow(desc.title.c_str(), static_cast<int>(desc.width), static_cast<int>(desc.height), flags);
+    if (!handle) {
+        std::string reason = SDL_GetError();
+        SDL_QuitSubSystem(SDL_INIT_VIDEO);
+        report(2, std::move(reason));
+        return;
+    }
+    window_ = handle;
+    SDL_InitSubSystem(SDL_INIT_GAMEPAD);   // no controller support is not an error
+    SDL_PropertiesID props = SDL_GetWindowProperties(handle);
+    hwnd_ = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);
+    observeWindow();
+    report(0, {});
+
+    // The message loop: wakes on every event, and every few milliseconds to see whether the window is being destroyed.
+    SDL_Event event;
+    while (!stop_.load()) {
+        if (fullscreenDirty_.exchange(false)) {
+            bool target = false;
+            {
+                std::lock_guard lock(stateMutex_);
+                target = desiredFullscreen_;
+            }
+            // Never hold the state lock across SDL calls: the game thread keeps running.
+            if (SDL_SetWindowFullscreen(handle, target)) {
+                fullscreenDeadline_ = SDL_GetTicks() + 5000;
+            } else {
+                std::lock_guard lock(stateMutex_);
+                state_.error = SDL_GetError();
+                state_.pending = false;
+            }
+        }
+        if (fullscreenDeadline_ != 0)
+            observeWindow();
+        if (mouseDirty_.exchange(false)) {
+            SDL_SetWindowRelativeMouseMode(handle, mouseRelative_.load());
+            if (mouseVisible_.load() || mouseRelative_.load()) SDL_ShowCursor();
+            else SDL_HideCursor();
+        }
+        if (textDirty_.exchange(false)) {
+            if (textWanted_.load()) SDL_StartTextInput(handle);
+            else SDL_StopTextInput(handle);
+        }
+        if (!SDL_WaitEventTimeout(&event, 5)) continue;
+        do {
+            handleEvent(&event);
+        } while (SDL_PollEvent(&event));
+    }
+    for (void* pad : gamepads_) {
+        if (pad) SDL_CloseGamepad(static_cast<SDL_Gamepad*>(pad));
+    }
+    gamepads_.clear();
+    SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+    SDL_DestroyWindow(handle);
+    window_ = nullptr;
+    SDL_QuitSubSystem(SDL_INIT_VIDEO);
+}
+
+Window::~Window() {
+    stop_ = true;
+    if (thread_.joinable()) thread_.join();
+}
+
+bool Window::pumpEvents() {
+    return !closeRequested_.load();
+}
+
+void Window::handleEvent(const void* raw) {
+    const SDL_Event& event = *static_cast<const SDL_Event*>(raw);
+    auto push = [this](InputEvent&& e) {
+        if (e.type == InputEvent::Type::MouseMove || e.hasPosition) {
+            const auto client = state();
+            e.clientWidth = client.width;
+            e.clientHeight = client.height;
+        }
+        std::lock_guard lock(mutex_);
+        input_.push_back(std::move(e));
+    };
+    switch (event.type) {
+        case SDL_EVENT_QUIT:
+        case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+            closeRequested_ = true;
+            break;
+        case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+            resized_ = true;
+            observeWindow();
+            break;
+        case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
+        case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
+        case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
+            observeWindow();
+            break;
+        case SDL_EVENT_KEY_DOWN:
+        case SDL_EVENT_KEY_UP:
+            if (!event.key.repeat) {
+                InputEvent e;
+                e.type = InputEvent::Type::Key;
+                e.key = SDL_GetKeyName(event.key.key);
+                e.down = event.key.down;
+                push(std::move(e));
+            }
+            break;
+        case SDL_EVENT_MOUSE_MOTION: {
+            InputEvent e;
+            e.type = InputEvent::Type::MouseMove;
+            e.hasDelta = true;
+            e.x = event.motion.x;
+            e.y = event.motion.y;
+            e.dx = event.motion.xrel;
+            e.dy = event.motion.yrel;
+            push(std::move(e));
+            break;
+        }
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        case SDL_EVENT_MOUSE_BUTTON_UP: {
+            InputEvent e;
+            e.type = InputEvent::Type::MouseButton;
+            e.button = event.button.button;
+            e.down = event.button.down;
+            e.hasPosition = true;
+            e.x = event.button.x;
+            e.y = event.button.y;
+            push(std::move(e));
+            break;
+        }
+        case SDL_EVENT_TEXT_INPUT: {
+            InputEvent e;
+            e.type = InputEvent::Type::Text;
+            e.key = event.text.text ? event.text.text : "";
+            push(std::move(e));
+            break;
+        }
+        case SDL_EVENT_MOUSE_WHEEL: {
+            InputEvent e;
+            e.type = InputEvent::Type::Wheel;
+            e.x = event.wheel.x;
+            e.y = event.wheel.y;
+            push(std::move(e));
+            break;
+        }
+        case SDL_EVENT_GAMEPAD_ADDED: {
+            if (SDL_Gamepad* pad = SDL_OpenGamepad(event.gdevice.which)) gamepads_.push_back(pad);
+            break;
+        }
+        case SDL_EVENT_GAMEPAD_REMOVED: {
+            for (auto& pad : gamepads_) {
+                if (pad && SDL_GetGamepadID(static_cast<SDL_Gamepad*>(pad)) == event.gdevice.which) {
+                    SDL_CloseGamepad(static_cast<SDL_Gamepad*>(pad));
+                    pad = nullptr;   // the index of the others stays
+                }
+            }
+            break;
+        }
+        case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+        case SDL_EVENT_GAMEPAD_BUTTON_UP: {
+            InputEvent e;
+            e.type = InputEvent::Type::GamepadButton;
+            const char* name = SDL_GetGamepadStringForButton(static_cast<SDL_GamepadButton>(event.gbutton.button));
+            e.key = name ? name : "";
+            e.down = event.gbutton.down;
+            e.pad = padIndex(event.gbutton.which);
+            push(std::move(e));
+            break;
+        }
+        case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
+            InputEvent e;
+            e.type = InputEvent::Type::GamepadAxis;
+            const char* name = SDL_GetGamepadStringForAxis(static_cast<SDL_GamepadAxis>(event.gaxis.axis));
+            e.key = name ? name : "";
+            e.x = event.gaxis.value < 0 ? static_cast<float>(event.gaxis.value) / 32768.0f : static_cast<float>(event.gaxis.value) / 32767.0f;
+            e.pad = padIndex(event.gaxis.which);
+            push(std::move(e));
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+int Window::padIndex(uint32_t joystickId) const {
+    for (size_t i = 0; i < gamepads_.size(); ++i) {
+        if (gamepads_[i] && SDL_GetGamepadID(static_cast<SDL_Gamepad*>(gamepads_[i])) == joystickId) return static_cast<int>(i);
+    }
+    return 0;
+}
+
+void Window::setMouseMode(bool relative, bool visible) {
+    mouseRelative_ = relative;
+    mouseVisible_ = visible;
+    mouseDirty_ = true;
+}
+
+void Window::setTextInput(bool on) {
+    textWanted_ = on;
+    textDirty_ = true;
+}
+
+std::vector<InputEvent> Window::drainInput() {
+    std::vector<InputEvent> out;
+    std::lock_guard lock(mutex_);
+    out.swap(input_);
+    return out;
+}
+
+void* Window::nativeHandle() const {
+    return hwnd_;
+}
+
+uint32_t Window::width() const {
+    return state().width;
+}
+
+uint32_t Window::height() const {
+    return state().height;
+}
+
+WindowState Window::state() const {
+    std::lock_guard lock(stateMutex_);
+    return state_;
+}
+
+bool Window::requestFullscreen(bool on) {
+    std::lock_guard lock(stateMutex_);
+    if (state_.pending)
+        return false;
+    state_.error.clear();
+    if (state_.fullscreen == on)
+        return true;
+    desiredFullscreen_ = on;
+    state_.pending = true;
+    fullscreenDirty_ = true;
+    return true;
+}
+
+void Window::observeWindow() {
+    int w = 0, h = 0;
+    if (!SDL_GetWindowSizeInPixels(window_, &w, &h)) {
+        std::lock_guard lock(stateMutex_);
+        state_.error = SDL_GetError();
+        if (fullscreenDeadline_) {
+            state_.pending = false;
+            fullscreenDeadline_ = 0;
+        }
+        return;
+    }
+    const auto* desktop = SDL_GetDesktopDisplayMode(SDL_GetDisplayForWindow(window_));
+    const bool fullscreen = (SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN) != 0;
+    const uint64_t now = SDL_GetTicks();
+    std::lock_guard lock(stateMutex_);
+    state_.width = static_cast<uint32_t>(w);
+    state_.height = static_cast<uint32_t>(h);
+    state_.desktopWidth = desktop ? static_cast<uint32_t>(desktop->w) : 0;
+    state_.desktopHeight = desktop ? static_cast<uint32_t>(desktop->h) : 0;
+    state_.fullscreen = fullscreen;
+    if (fullscreenDeadline_ == 0)
+        return;
+    const bool matches =
+        fullscreen == desiredFullscreen_ && (!fullscreen || !desktop || (w == desktop->w && h == desktop->h));
+    if (!matches && now < fullscreenDeadline_)
+        return;
+    if (!matches)
+        state_.error = "fullscreen change was not confirmed within 5 seconds";
+    state_.pending = false;
+    fullscreenDeadline_ = 0;
+}
+
+bool Window::consumeResized() {
+    return resized_.exchange(false);
+}
+
+Result<void> Window::provokeSdlError() {
+    if (!SDL_SetWindowFullscreen(nullptr, true)) {
+        return makeError(err::PLATFORM_1, std::format("SDL call failed as expected: {}", SDL_GetError()));
+    }
+    return {};
+}
+
+}  // namespace nova::platform

@@ -1,0 +1,1077 @@
+import { AmbientLight, Atmosphere, BufferAttribute, BufferUsage, Color, CoverageSamples, DataTexture, DirectionalLight, DoubleSide, HairMaterial, InstancedMesh, MeshPhysicalMaterial, SceneAccel, ScreenSpaceReflections, SkinMaterial, Mesh, MeshBasicMaterial, MeshStandardMaterial, PointLight,
+    type GpuTexture, type PostContext, PostEffect, OrthographicCamera, PerspectiveCamera, PlaneGeometry, Renderer, Scene, SpatialResolve, TextureUsage,
+    createBuffer, createComputePipeline, createTexture } from "nova";
+import { expect, it } from "nova/test";
+import { linearSceneRgb } from "./linear-scene-rgb";
+
+function view() {
+    const r = new Renderer({width:32,height:32,present:false,upscaler:"off"});
+    r.mode = "raster"; r.autoExposure = r.gi.enabled = r.ao.enabled = r.caustics.enabled = false;
+    return r;
+}
+
+it("exact graphics > coverage groups use both IDs, nonadjacent samples and bit 31 in a project shader", async () => {
+    const coverage = new CoverageSamples(), shifts = SpatialResolve.rotated4();
+    const textures = shifts.map(() => createTexture({width:3,height:1,format:"rg32uint",usage:TextureUsage.CopyDst|TextureUsage.Sampled}));
+    const output = createBuffer({size:120,usage:BufferUsage.Storage|BufferUsage.CopySrc});
+    const shader = createComputePipeline({file:"coverage-groups.slang",entry:"main"});
+    try {
+        for (let i = 0; i < 4; i++) textures[i]!.write(new Uint32Array([5,7, 5,i%2, i,7]));
+        const run = (count: number) => {
+            const table = coverage.bind(Array.from({length:count},(_,i) => textures[i%4]!),Array.from({length:count},(_,i) => shifts[i%4]!));
+            shader.dispatch({table, output:output.uav},[3]);
+            return output.read();
+        };
+        expect(() => run(33)).toThrow("NV-RENDER-0001");
+        expect(() => coverage.bind(textures.slice(1),shifts)).toThrow("NV-RENDER-0001");
+        expect(() => coverage.bind(textures,[[0,0],[0,0],[0,.51],[0,0]])).toThrow("NV-RENDER-0001");
+        const invalid = createTexture({width:3,height:1,format:"rgba8unorm",usage:TextureUsage.Sampled});
+        try { expect(() => coverage.bind([invalid],[[0,0]])).toThrow("NV-RENDER-0001"); }
+        finally { invalid.dispose(); }
+        expect(() => coverage.bind([invalid],[[0,0]])).toThrow("NV-RENDER-0001");
+        const first = run(4), many = run(32), single = run(1);
+        coverage.dispose();
+        expect(textures.every(t => !t.disposed)).toBe(true);
+        const data = await first, ids = new Uint32Array(data), offsets = new Float32Array(data);
+        expect(Array.from(ids.slice(0,3))).toEqual([5,7,15]);
+        expect(Array.from(ids.slice(6,9))).toEqual([5,1,10]);
+        expect(Array.from(offsets.slice(9,11))).toEqual([.25,.125]);
+        expect([ids[5],ids[11],ids[17]]).toEqual([1,2,4]);
+        expect(Array.from(ids.slice(18,20))).toEqual([8,15]);
+        expect(Array.from(offsets.slice(20,22))).toEqual(shifts[3]!);
+        expect(Array.from(ids.slice(22,24))).toEqual([8,10]);
+        expect(Array.from(ids.slice(26,28))).toEqual([8,8]);
+        const all = new Uint32Array(await many);
+        expect([all[2],all[8],all[14],all[17]]).toEqual([0xffffffff,0xaaaaaaaa,0x88888888,4]);
+        expect(Array.from(all.slice(18,20))).toEqual([0x80000000,0xffffffff]);
+        expect(Array.from(all.slice(22,24))).toEqual([0x80000000,0xaaaaaaaa]);
+        expect(new Uint32Array(await single)[14]).toBe(1);
+    } finally { coverage.dispose(); shader.dispose(); output.dispose(); for (const t of textures) t.dispose(); }
+});
+
+it("exact graphics > mixed visibility formats preserve all 32 bits and use the same surface groups", async () => {
+    const coverage = new CoverageSamples(), shader = createComputePipeline({file:"coverage-groups.slang",entry:"main"});
+    const output = createBuffer({size:120,usage:BufferUsage.Storage|BufferUsage.CopySrc});
+    const image = (format: string) => createTexture({width:3,height:1,format,usage:TextureUsage.CopyDst|TextureUsage.Sampled});
+    const wide = image("rg32uint"), packed = image("r32uint");
+    try {
+        for (const bad of [-1, 1.5, 2**32, NaN]) {
+            expect(() => CoverageSamples.packedBits(bad,0)).toThrow("NV-RENDER-0001");
+            expect(() => CoverageSamples.packedBits(0,bad)).toThrow("NV-RENDER-0001");
+        }
+        for (const bits of [undefined,0,1.5,32,NaN])
+            expect(() => coverage.bind([packed],[[0,0]],bits)).toThrow("NV-RENDER-0001");
+        expect(CoverageSamples.packedBits(0,0)).toBe(1);
+        expect(CoverageSamples.packedBits(0xffffffff,0)).toBeNull();
+        for (const bits of [1,15,16,31]) {
+            const x = 2**bits-1, y = 2**(32-bits)-1;
+            expect(CoverageSamples.packedBits(x,y)).toBe(bits);
+            expect(CoverageSamples.packedBits(x+1,y)).toBeNull();
+            expect(CoverageSamples.packedBits(x,y+1)).toBeNull();
+            wide.write(new Uint32Array([x,y, x,0, 0,y]));
+            packed.write(new Uint32Array([0xffffffff, x, y << bits]));
+            const table = coverage.bind([wide,packed,wide,packed],SpatialResolve.rotated4(),bits);
+            shader.dispatch({table, output:output.uav},[3]);
+            const ids = new Uint32Array(await output.read());
+            expect([0,6,12].map(i => Array.from(ids.slice(i,i+3)))).toEqual([[x,y,15],[x,0,15],[0,y,15]]);
+        }
+    } finally { coverage.dispose(); shader.dispose(); output.dispose(); wide.dispose(); packed.dispose(); }
+});
+
+it("exact graphics > coverage switches losslessly across instance and triangle bit limits", async () => {
+    const r = view(), scene = new Scene(), camera = new PerspectiveCamera(90,1,.01,100);
+    // The visible panel follows culled slots. Its two triangles are at the end of the index buffer.
+    const culled = new InstancedMesh(new PlaneGeometry(),new MeshBasicMaterial({color:0xff0000}),32767);
+    culled.position.set(100,0,-16);
+    const g = new PlaneGeometry(9,9), panel = new Mesh(g,new MeshBasicMaterial({color:0x00ff00}));
+    panel.position.z = -16; scene.background = new Color(0); scene.add(culled,panel);
+    const indices = new Uint32Array(3*131073);
+    const coverage = SpatialResolve.rotated4();
+    r.antialiasing = {coverage};
+    let first: number[] | undefined;
+    try {
+        for (const [count, triangles, bits] of [[32766,131072,15],[32767,131072,0],[32767,65536,16],
+            [32766,131073,0],[32766,131072,15]] as const) {
+            culled.count = count;
+            if (g.indexCount !== triangles*3) {
+                indices.fill(0); indices.set([0,2,3,0,3,1],triangles*3-6);
+                g.setIndex(indices.slice(0,triangles*3));
+            }
+            r.render(scene,camera);
+            const snap = r.graphicsSnapshot()!;
+            expect(snap.spatialVisibilityInstanceBits).toBe(bits);
+            expect(snap.spatialScratchBytes).toBe(32*32*(bits ? 12 : 24));
+            const hit = await r.inspectPixel(18,14);
+            expect([hit.objectId,hit.triangle]).toEqual([panel.id,triangles-1]);
+            const rgb = await linearSceneRgb(r);
+            expect(rgb[3*(14*32+18)+1]).toBe(1);
+            expect(rgb[3*(14*32+20)+1]).toBe(.5);
+            if (first) expect(rgb).toEqual(first);
+            else first = rgb;
+        }
+    } finally { r.dispose(); }
+});
+
+// Independent projection and blending oracle for the two triangles of the gradient panel.
+// A partially transparent edge weights the covered samples differently after centroid shading.
+function expected(x: number, y: number, perspective: boolean, lineX: number, z: number, shifts: [number,number][]) {
+    const scale = perspective ? 18/16 : 1;
+    const samples = shifts.map(([sx, sy]) => {
+        const u = x + .5 - 16 - sx, v = y + .5 - 16 - sy;
+        const line = Math.abs(u-lineX) < .275 && Math.abs(v) < 9;
+        const panel = !line && Math.abs(u*scale) < 8 && Math.abs(v*scale) < 7.5;
+        const veil = z < 0 && (!line || z > -16) && Math.max(Math.abs(u),Math.abs(v)) < 4.75*(perspective ? -16/z : 1);
+        return { face:panel ? (u*15+v*16 < 0 ? 1 : 2) : 0, red:panel ? .625 + u*scale*.75/16 : line ? 4 : 0, veil };
+    });
+    let centroid = 0, full = 0;
+    for (const s of samples) {
+        const same = s.face ? samples.filter(t => t.face === s.face) : [s];
+        const transmission = (s.veil ? .5 : 1)/samples.length;
+        centroid += transmission * same.reduce((n,t) => n+t.red,0)/same.length;
+        full += transmission * s.red;
+    }
+    return {centroid,full};
+}
+
+it("exact graphics > centroid coverage matches linear gradients and occlusion through transparent depth layers", async () => {
+    const fast = view(), full = view(), scene = new Scene(); scene.background = new Color(0,0,1);
+    const g = new PlaneGeometry(16,15);
+    g.setAttribute("color",new BufferAttribute(new Float32Array([.25,0,0, 1,0,0, .25,0,0, 1,0,0]),3));
+    const panel = new Mesh(g,new MeshBasicMaterial({vertexColors:true})); panel.position.z = -18;
+    const line = new Mesh(new PlaneGeometry(.55,18),new MeshBasicMaterial({color:new Color(4,0,.5)})); line.position.z = -16;
+    const veil = new Mesh(new PlaneGeometry(9.5,9.5),new MeshBasicMaterial({color:0x00ff00,transparent:true,opacity:.5}));
+    scene.add(panel,line,veil);
+    const cameras = [new PerspectiveCamera(90,1,.01,100),new OrthographicCamera(-16,16,16,-16,.01,100)];
+    try {
+        for (const selective of [false,true]) for (const camera of cameras) for (const z of [0,-17,-15,0]) {
+            const shifts = SpatialResolve.rotated4();
+            fast.antialiasing = {coverage:shifts,perSample:selective ? [panel.material,veil.material] : []}; full.antialiasing = shifts;
+            veil.visible = z !== 0; veil.position.z = z;
+            for (const x of [-.2,.25,.66]) {
+                line.position.x = x; fast.render(scene,camera); full.render(scene,camera);
+                const [a,b] = await Promise.all([linearSceneRgb(fast),linearSceneRgb(full)]);
+                const snap = fast.graphicsSnapshot()!;
+                expect(snap.spatialShading).toBe(selective ? "selective" : "centroid");
+                expect(snap.spatialPerSampleBound).toEqual(selective ? [panel.material.id] : []);
+                expect(snap.spatialLayers).toBe(z ? 4 : 0);
+                expect(snap.spatialScratchBytes).toBe(32*32*(z ? 48 : 12));
+                let maxError = 0;
+                for (let y = 0; y < 32; y++) for (let col = 0; col < 32; col++) {
+                    const k = (y*32 + col)*3, ref = expected(col,y,camera === cameras[0],x,z,shifts);
+                    maxError = Math.max(maxError, Math.abs(a[k]!-(selective ? ref.full : ref.centroid)), Math.abs(b[k]!-ref.full),
+                        Math.abs(a[k+1]!-b[k+1]!), Math.abs(a[k+2]!-b[k+2]!));
+                }
+                expect(maxError).toBeLessThan(.002);
+                expect((await fast.inspectPixel(16,16)).objectId).toBe((await full.inspectPixel(16,16)).objectId);
+            }
+        }
+        fast.resize(45,37); fast.antialiasing = {coverage:[[.1,.2],[.4,-.2]]}; fast.render(scene,cameras[0]!);
+        expect(fast.graphicsSnapshot()?.spatialScratchBytes).toBe(45*37*4);
+        fast.antialiasing = "none"; fast.render(scene,cameras[0]!);
+        expect(fast.graphicsSnapshot()?.spatialScratchBytes).toBe(0);
+        expect(fast.graphicsSnapshot()?.spatialShading).toBeNull();
+    } finally { fast.dispose(); full.dispose(); }
+});
+
+it("exact graphics > coverage keeps sky behind moving fine geometry at every projection", async () => {
+    const fast = view(), full = view(), scene = new Scene(), camera = new PerspectiveCamera(90,1,.01,100);
+    const line = new Mesh(new PlaneGeometry(.55,14),new MeshBasicMaterial({color:new Color(7,.25,.125)}));
+    line.position.z = -16; scene.add(line);
+    const shifts = SpatialResolve.rotated4(); fast.antialiasing = {coverage:shifts}; full.antialiasing = shifts;
+    try {
+        for (const r of [fast,full]) { const sky = new Atmosphere(); sky.aerialPerspective = false; r.atmosphere = sky; }
+        for (const x of [.2,.45,.75,16]) {
+            line.position.x = x; fast.render(scene,camera); full.render(scene,camera);
+            const [a,b] = await Promise.all([linearSceneRgb(fast),linearSceneRgb(full)]);
+            expect(Math.max(...a.map((v,i) => Math.abs(v-b[i]!)/Math.max(1,b[i]!)))).toBeLessThan(.002);
+        }
+    } finally { fast.dispose(); full.dispose(); }
+});
+
+it("exact graphics > spatial haze reuses volumes across independently occluded projections and moving frames", async () => {
+    const scene = new Scene(), camera = new PerspectiveCamera(90,1,.01,100);
+    const back = new Mesh(new PlaneGeometry(48,48), new MeshBasicMaterial({color:new Color(1,0,.2)}));
+    const edge = new Mesh(new PlaneGeometry(.24,6), new MeshBasicMaterial({color:new Color(0,1,0)}));
+    const glass = new Mesh(new PlaneGeometry(9,9), new MeshBasicMaterial({color:new Color(0,0,1), transparent:true, opacity:.4}));
+    back.position.z = -18; edge.position.z = -5; glass.position.z = -8; scene.add(back,edge,glass);
+    const shifts = SpatialResolve.rotated4();
+    const fast = view(), full = view(), singles = shifts.map(() => view()), all = [fast,full,...singles];
+    try {
+        for (const [index,r] of all.entries()) {
+            r.antialiasing = index === 0 ? {coverage:shifts} : index === 1 ? shifts : [shifts[index-2]!];
+            r.ssr.enabled = false;
+            const fog = r.fog;
+            fog.enabled = true; fog.rayTracedSun = false; fog.resolution = [12,12,24];
+            fog.density = .08; fog.heightFalloff = .35; fog.albedo = [0,0,0];
+        }
+        for (const x of [0,.06,.17,-.09]) {
+            edge.position.x = x; camera.position.y = x;
+            for (const r of all) r.render(scene,camera);
+            const images = await Promise.all(all.map(r => linearSceneRgb(r)));
+            for (const [index,r] of [fast,full].entries()) {
+                const reference = images.slice(2);
+                const error = images[index]!.map((v,k) => Math.abs(v - reference.reduce((a,b) => a+b[k]!,0)/4));
+                expect(Math.max(...error)).toBeLessThan(.002);
+                expect(r.graphicsSnapshot()!.hazePasses).toBe(4);
+            }
+            expect(fast.graphicsSnapshot()!.spatialScratchBytes).toBe(32*32*3*16);
+        }
+        const calls: number[] = [], motion = new Set<GpuTexture>();
+        fast.effects.add(new class extends PostEffect {
+            readonly name = "prefix";
+            apply(ctx: PostContext, input: GpuTexture) { calls.push(-1); motion.add(ctx.motion); return input; }
+            applyAdditionalSample(ctx: PostContext, input: GpuTexture) { calls.push(ctx.sample!.index); motion.add(ctx.motion); return input; }
+        },"fog");
+        fast.render(scene,camera);
+        expect(calls).toEqual([-1,1,2,3]); expect(motion.size).toBe(4);
+        expect(fast.graphicsSnapshot()!.spatialScratchBytes).toBe(32*32*3*20);
+        fast.effects.remove("prefix");
+        glass.visible = false; fast.render(scene,camera);
+        expect(fast.graphicsSnapshot()!.hazePasses).toBe(4);
+        expect(fast.graphicsSnapshot()!.hazeInResolve).toBe(true);
+        expect(fast.graphicsSnapshot()!.spatialScratchBytes).toBe(32*32*3*4);
+        glass.visible = true; fast.effects.add(new class extends PostEffect {
+            readonly name = "once";
+            apply(_: PostContext, input: GpuTexture) { return input; }
+        },"fog");
+        expect(() => fast.render(scene,camera)).toThrow("applyAdditionalSample");
+    } finally { for (const r of all) r.dispose(); }
+});
+
+it("exact graphics > spatial haze keeps thin edges stable when a distant transparent draw enters and leaves", async () => {
+    const scene = new Scene(), cam = new PerspectiveCamera(90,1,.01,2000);
+    const back = new Mesh(new PlaneGeometry(1400,1400),new MeshBasicMaterial({color:new Color(1,.25,.05)}));
+    const line = new Mesh(new PlaneGeometry(.128,8),new MeshBasicMaterial({color:new Color(.05,1,.1)}));
+    const glass = new Mesh(new PlaneGeometry(.3,.3),new MeshBasicMaterial({color:0x0000ff,transparent:true,opacity:.8}));
+    back.position.z = -512; line.position.set(.0775,0,-4); glass.position.set(2.4,2.4,-3); scene.add(back,line,glass);
+    const r = view(), sky = new Atmosphere(); sky.lightScene = false; sky.aerialScale = 30;
+    r.ssr.enabled = false; r.atmosphere = sky;
+    const fog = r.fog; fog.rayTracedSun = false; fog.resolution = [16,16,48];
+    fog.density = .07; fog.albedo = [0,0,0]; fog.heightFalloff = 0;
+    try {
+        for (const mode of ["fog","air","both","sky","clearSky"]) {
+            sky.enabled = mode !== "fog"; fog.enabled = mode !== "air"; fog.coverSky = mode !== "clearSky";
+            back.visible = mode !== "sky" && mode !== "clearSky";
+            let reference: number[] | undefined;
+            for (const shared of [false,true]) for (let i = 0; i < 4; i++) {
+                const shifts = [...SpatialResolve.rotated4()]; if (i > 1) shifts.reverse();
+                r.antialiasing = shared ? {coverage:shifts} : shifts; glass.visible = i%2 === 1;
+                r.render(scene,cam);
+                const rgb = await linearSceneRgb(r), snap = r.graphicsSnapshot()!;
+                expect(snap.hazeInResolve).toBe(shared); expect(snap.hazePasses).toBe(4);
+                if (shared && !glass.visible) expect(snap.spatialScratchBytes).toBe(32*32*12);
+                reference ??= rgb;
+                let error = 0;
+                for (let y=6;y<26;y++) for (let k=(32*y+14)*3;k<(32*y+18)*3;k++)
+                    error = Math.max(error,Math.abs(rgb[k]!-reference[k]!)/Math.max(1,reference[k]!));
+                if (error > .002) throw Error(`${mode} shared=${shared} step=${i} error=${error}`);
+            }
+        }
+        fog.enabled = false;
+        const aerial = r.effects.get("aerial-perspective")!;
+        aerial.enabled = false; r.render(scene,cam);
+        expect(r.graphicsSnapshot()!.hazePasses).toBe(0);
+        aerial.enabled = true; r.render(scene,cam);
+        expect(r.graphicsSnapshot()!.hazePasses).toBe(4);
+        fog.enabled = true; fog.resolution = [8,8,1];
+        expect(() => r.render(scene,cam)).toThrow("3D volume");
+    } finally { r.dispose(); }
+});
+
+it("exact graphics > atmospheric coverage switches between direct sky and layered forward with moving HDR edges", async () => {
+    const fast = view(), full = view(), scene = new Scene(), camera = new PerspectiveCamera(60, 1, .01, 1000);
+    const panel = new Mesh(new PlaneGeometry(2, 6), new MeshBasicMaterial({color: new Color(6,.5,2)}));
+    const front = new Mesh(new PlaneGeometry(6,4), new MeshBasicMaterial({color: new Color(.5,0,1), transparent:true, opacity:.5}));
+    const behind = new Mesh(new PlaneGeometry(3,6), new MeshBasicMaterial({color: new Color(0,4,0), transparent:true, opacity:.25}));
+    scene.add(panel, front, behind);
+    const sky = [new Atmosphere(),new Atmosphere()];
+    try {
+        for (const [i,r] of [fast,full].entries()) {
+            const a = sky[i]!; a.lightScene = false; a.sunAngularDiameter = .12;
+            r.atmosphere = a;
+        }
+        const base = SpatialResolve.rotated4();
+        for (const [step,n] of [4,2,4,32,32,3,1,4,4].entries()) {
+            const w = step < 5 ? 32 : 37, h = step < 5 ? 32 : 29;
+            fast.resize(w,h); full.resize(w,h); camera.aspect = w/h; camera.updateProjectionMatrix();
+            const shifts = Array.from({length:n},(_,i) => base[i%4]!);
+            fast.antialiasing = {coverage:shifts,perSample:[panel.material]}; full.antialiasing = shifts;
+            const layers = step%2 === 1;
+            for (const a of sky) a.aerialPerspective = step === 3 || step === 5;
+            camera.position.set(.03*step, step*.23, .11);
+            for (const a of sky) a.setSunElevation(4+step, -4+step);
+            panel.position.set(.95, camera.position.y, -12);
+            front.position.set(-.7+step*.08, camera.position.y, -10);
+            behind.position.set(-1.3, camera.position.y, -13);
+            front.visible = behind.visible = layers;
+            fast.render(scene,camera); full.render(scene,camera);
+            const snap = fast.graphicsSnapshot()!;
+            expect(snap.spatialSkySamples).toBe(!layers && n>1 ? n : null);
+            expect(snap.spatialIdleBytes).toBe(step === 4 || step === 8 ? w*h*(n-1)*12 : 0);
+            expect(snap.spatialLayers).toBe(layers && n>1 ? n : 0);
+            expect(snap.spatialScratchBytes).toBe(w*h*(n-1)*(layers ? 16 : 4));
+            const [a,b] = await Promise.all([linearSceneRgb(fast),linearSceneRgb(full)]);
+            const max = Math.max(...a.map((v,i) => Math.abs(v-b[i]!)/Math.max(1,b[i]!)));
+            if (max > .002) throw new Error(`sky step ${step}, ${n} samples, relative error ${max}`);
+            if (step === 0) expect(Math.max(...b)).toBeGreaterThan(100);
+        }
+        fast.render(scene,camera);
+        expect(fast.graphicsSnapshot()?.spatialIdleBytes).toBe(0);
+        front.visible = true; fast.render(scene,camera);
+        front.visible = false; fast.render(scene,camera);
+        expect(fast.graphicsSnapshot()?.spatialIdleBytes).toBe(37*29*3*12);
+        fast.antialiasing = "none"; fast.render(scene,camera);
+        expect(fast.graphicsSnapshot()?.spatialIdleBytes).toBe(0);
+        expect(fast.graphicsSnapshot()?.spatialScratchBytes).toBe(0);
+        expect(fast.graphicsSnapshot()?.spatialSkySamples).toBeNull();
+    } finally { fast.dispose(); full.dispose(); }
+});
+
+it("exact graphics > mixed coverage keeps last surface motion, picking and recovery after invalid options", async () => {
+    const r = view(), scene = new Scene(), camera = new PerspectiveCamera(90,1,.01,100);
+    const line = new Mesh(new PlaneGeometry(.4,4),new MeshBasicMaterial({color:0xff0000}));
+    scene.background = new Color(0,0,1); scene.add(line);
+    const tap = r.effects.add(new class extends PostEffect {
+        readonly name = "coverage-motion";
+        motion!: GpuTexture;
+        apply(ctx: PostContext, input: GpuTexture): GpuTexture { this.motion = ctx.motion; return input; }
+    }());
+    try {
+        const shifts: [number,number][] = [[-.25,0],[.25,0]];
+        const invalid = {coverage: shifts, unexpected: true}; r.antialiasing = invalid;
+        expect(() => r.render(scene,camera)).toThrow("NV-RENDER-0001");
+        for (const hit of [true,false]) {
+            r.antialiasing = {coverage:shifts};
+            line.position.set(0,0,-16); r.render(scene,camera);
+            line.position.x = .25; r.render(scene,camera);
+            const [image,pixel,rgb] = await Promise.all([tap.motion.readFloats(),r.inspectPixel(16,16),linearSceneRgb(r)]);
+            const k = (16*32+16)*3;
+            expect(rgb.slice(k,k+3)).toEqual([.5,0,.5]);
+            expect(pixel.objectId).toBe(hit ? line.id : undefined);
+            const px = image.pixels[2*(16*32+16)]! * 32;
+            expect(Math.abs(px - (hit ? -.25 : 0))).toBeLessThan(.00025);
+            shifts.reverse();
+        }
+        expect(r.info.frame).toBe(4);
+    } finally { r.dispose(); }
+});
+
+it("exact graphics > a moving texture edge inside one triangle distinguishes centroid and full shading", async () => {
+    const r = view(), scene = new Scene(), camera = new PerspectiveCamera(90,1,.01,100);
+    const texture = new DataTexture(new Uint8Array([0,0,0,255, 255,255,255,255]),2,1);
+    texture.minFilter = texture.magFilter = "nearest"; texture.generateMipmaps = false;
+    const panel = new Mesh(new PlaneGeometry(20,20),new MeshBasicMaterial({map:texture}));
+    scene.add(panel);
+    const shifts = SpatialResolve.rotated4();
+    try {
+        for (const invalid of [null, 1, [null], [{id:panel.material.id}]]) {
+            r.antialiasing = {coverage:shifts,perSample:invalid as never};
+            expect(() => r.render(scene,camera)).toThrow("NV-RENDER-0001");
+        }
+        // The vertical texture boundary crosses the centroid but none of the four sample locations.
+        for (const x of [.44,.56]) {
+            panel.position.set(x,0,-16);
+            for (const mode of ["centroid","selective","centroid","sample","selective"]) {
+                const perSample = mode === "selective" ? [panel.material] : [];
+                r.antialiasing = mode === "sample" ? shifts : {coverage:shifts,perSample}; r.render(scene,camera);
+                const red = (await linearSceneRgb(r))[3*(12*32+16)];
+                expect(red).toBe(mode === "centroid" ? Number(x < .5) : .5);
+                const snapshot = r.graphicsSnapshot()!;
+                expect(snapshot.spatialShading).toBe(mode);
+                expect(snapshot.spatialScratchBytes).toBe(32*32*(mode === "sample" ? 16 : 12));
+                if (mode === "selective") expect(snapshot.packedInstances).toBe(0);
+            }
+        }
+    } finally { r.dispose(); }
+});
+
+it("exact graphics > selective texture sampling follows material identity across views, slot swaps and edits", async () => {
+    const a = view(), b = view(), scene = new Scene(), camera = new PerspectiveCamera(90,1,.01,100);
+    const texture = new DataTexture(new Uint8Array([0,0,0,255, 255,255,255,255]),2,1);
+    texture.minFilter = texture.magFilter = "nearest"; texture.generateMipmaps = false;
+    const m = new MeshBasicMaterial({map:texture}), n = new MeshBasicMaterial({map:texture}), absent = new MeshBasicMaterial();
+    const left = new Mesh(new PlaneGeometry(12,16),m), right = new Mesh(left.geometry,n);
+    left.position.set(-7.56,0,-16); right.position.set(8.56,0,-16); scene.add(left,right);
+    const coverage = SpatialResolve.rotated4(), list = [m,m,absent];
+    a.antialiasing = {coverage,perSample:list}; b.antialiasing = {coverage,perSample:[n]};
+    const versions = [m.version,n.version];
+    const read = async (r: Renderer) => {
+        const rgb = await linearSceneRgb(r);
+        return [8,24].map(x => rgb[3*(12*32+x)]);
+    };
+    try {
+        a.render(scene,camera); b.render(scene,camera);
+        const first = a.graphicsSnapshot()!;
+        expect(await read(a)).toEqual([.5,0]); expect(await read(b)).toEqual([1,.5]);
+        list.splice(0,list.length,n); a.render(scene,camera);
+        expect(await read(a)).toEqual([1,.5]);
+        expect(first.spatialPerSampleRequested).toEqual([m.id,absent.id]);
+        expect(first.spatialPerSampleBound).toEqual([m.id]);
+        expect(a.graphicsSnapshot()?.packedInstances).toBe(0);
+        left.material = n; right.material = m; a.render(scene,camera);
+        expect(await read(a)).toEqual([.5,0]);
+        left.visible = false; a.render(scene,camera);
+        expect(a.graphicsSnapshot()?.spatialPerSampleBound).toEqual([]);
+        expect(a.graphicsSnapshot()?.spatialShading).toBe("centroid");
+        left.visible = true; list.length = 0; a.render(scene,camera);
+        expect(await read(a)).toEqual([1,0]);
+        expect([m.version,n.version]).toEqual(versions);
+    } finally { a.dispose(); b.dispose(); }
+});
+
+it("exact graphics > selective shading samples disjoint cutout islands instead of a hole at the centroid", async () => {
+    const r = view(), scene = new Scene(), camera = new PerspectiveCamera(90,1,.01,100);
+    scene.background = new Color(0,0,1);
+    const tex = new DataTexture(new Uint8Array([255,0,0,255, 0,255,0,0, 0,255,0,0, 255,0,0,255]),4,1);
+    tex.minFilter = tex.magFilter = "nearest"; tex.generateMipmaps = false; tex.repeat = [16,1];
+    const panel = new Mesh(new PlaneGeometry(16,16),new MeshBasicMaterial({map:tex,alphaTest:.5}));
+    panel.position.z = -16; scene.add(panel);
+    const coverage = SpatialResolve.rotated4(), k = 3*(12*32+16);
+    try {
+        for (const offset of [0,.05,-.05]) {
+            panel.position.x = offset;
+            for (const mode of ["centroid","selective","sample"]) {
+                r.antialiasing = mode === "sample" ? coverage : {coverage,perSample:mode === "selective" ? [panel.material] : []};
+                r.render(scene,camera);
+                expect((await linearSceneRgb(r)).slice(k,k+3)).toEqual(mode === "centroid" ? [0,.5,.5] : [.5,0,.5]);
+            }
+        }
+    } finally { r.dispose(); }
+});
+
+it("exact graphics > selective specular radiance tracks full shading under a moving point light", async () => {
+    const r = view(), scene = new Scene(), camera = new PerspectiveCamera(90,1,.01,100);
+    const panel = new Mesh(new PlaneGeometry(20,20),new MeshStandardMaterial({roughness:.14,metalness:.85}));
+    const light = new PointLight(0xffffff,40,0); light.castShadow = false;
+    panel.position.z = -16; scene.add(panel,light);
+    const coverage = SpatialResolve.rotated4();
+    const capture = async (mode: "sample" | "centroid" | "selective") => {
+        r.antialiasing = mode === "sample" ? coverage : {coverage,perSample:mode === "selective" ? [panel.material] : []};
+        r.render(scene,camera); return linearSceneRgb(r);
+    };
+    try {
+        let peak = 0, sharedError = 0, selectiveError = 0;
+        for (const x of [-1.21,-.67,.14,.56,1.83]) {
+            light.position.set(x,1.75,-12);
+            const full = await capture("sample"), shared = await capture("centroid"), selective = await capture("selective");
+            for (let i=0;i<full.length;i+=3) {
+                peak = Math.max(peak,full[i]!);
+                sharedError = Math.max(sharedError,Math.abs(shared[i]!-full[i]!));
+                selectiveError = Math.max(selectiveError,Math.abs(selective[i]!-full[i]!));
+            }
+        }
+        expect(peak).toBeGreaterThan(1);
+        expect(sharedError/peak).toBeGreaterThan(.1);
+        expect(selectiveError/peak).toBeLessThan(.002);
+    } finally { r.dispose(); }
+});
+
+it("exact graphics > camera features follow the first draw, reflection switches and material roles", async () => {
+    const r = view(), clean = view(), scene = new Scene(), camera = new PerspectiveCamera(55,1,.01,20);
+    const baseColor = new Color(.32,.21,.47), hair = new HairMaterial({baseColor});
+    const skin = new SkinMaterial({baseColor,subsurfaceColor:baseColor}), plain = new MeshBasicMaterial({color:0x5588ba});
+    const panel = new Mesh(new PlaneGeometry(2,2), hair), aa = {coverage:SpatialResolve.rotated4()};
+    camera.position.z = 3; scene.background = new Color(.08,.04,.02); scene.add(panel);
+    r.rayTracedReflections = clean.rayTracedReflections = true; r.hairTracing.skin = true;
+    const draw = () => { r.render(scene,camera); return r.graphicsSnapshot()!; };
+    try {
+        r.antialiasing = aa;
+        if (SceneAccel.supported) {
+            expect(draw).toThrow("hairTracing");
+            expect(r.graphicsSnapshot()).toBeNull();
+        }
+        r.antialiasing = "none";
+        const first = draw(), traced = SceneAccel.supported;
+        expect(first.tracedMaterials).toEqual(traced ? ["hair"] : []);
+        expect((first.resolveDefines as string[]).includes("NOVA_HAIR_TRACE")).toBe(traced);
+        expect(typeof first.resolveCreateMs).toBe("number");
+        expect(Object.isFrozen(first.resolveDefines)).toBe(true);
+        await linearSceneRgb(r);
+        r.antialiasing = aa; r.rayTracedReflections = false;
+        expect(draw().tracedMaterials).toEqual([]);
+        r.rayTracedReflections = true;
+        panel.rayOnly = true;
+        const proxy = draw();
+        expect(proxy.tracedMaterials).toEqual([]);
+        expect((proxy.resolveDefines as string[]).includes("NOVA_NO_HAIR")).toBe(false);
+        panel.material = skin;
+        expect(draw().tracedMaterials).toEqual([]);
+        panel.rayOnly = false;
+        expect(draw).toThrow("subsurface");
+        r.antialiasing = "none";
+        expect(draw().tracedMaterials).toEqual(traced ? ["skin/eye"] : []);
+        panel.material = hair;
+        expect(draw().resolveCreateMs).toBeNull();
+        panel.material = new HairMaterial({baseColor,transparent:true}); r.antialiasing = aa;
+        expect(draw().tracedMaterials).toEqual([]);
+        panel.material = plain;
+        const restored = draw();
+        expect(restored.tracedMaterials).toEqual([]);
+        expect((restored.resolveDefines as string[]).includes("NOVA_NO_HAIR")).toBe(true);
+        expect((restored.resolveDefines as string[]).includes("NOVA_TRACE_ACCUM")).toBe(false);
+        clean.antialiasing = aa; clean.render(scene,camera);
+        expect(restored.resolveDefines).toEqual(clean.graphicsSnapshot()?.resolveDefines);
+        const [a,b] = await Promise.all([linearSceneRgb(r), linearSceneRgb(clean)]);
+        expect(a).toEqual(b);
+        expect(Math.max(...a)).toBeGreaterThan(.4);
+    } finally { r.dispose(); clean.dispose(); }
+});
+
+it("exact graphics > raster reflection preserves HDR unless a scene-linear per-ray limit is requested", async () => {
+    const r = view(), scene = new Scene(), camera = new PerspectiveCamera(45,1,.01,40);
+    try {
+        expect(r.raySampleLimit).toBe(0);
+        r.raySampleLimit = 12.3;
+        for (const invalid of [-1,NaN,Infinity,1e-60,1e-40,1e60]) {
+            expect(() => { r.raySampleLimit = invalid; }).toThrow("raySampleLimit");
+            expect(r.raySampleLimit).toBe(12.3);
+        }
+        if (!SceneAccel.supported) return;
+        r.antialiasing = "none"; r.ssr.enabled = r.rayTracedShadows = false;
+        r.rayTracedReflections = true;
+        // A unit-reflectance mirror looking at a uniform emitter in an otherwise dark scene.
+        const mirror = new Mesh(new PlaneGeometry(8,8),new MeshStandardMaterial({color:0xffffff,metalness:1,roughness:.01}));
+        const material = new MeshBasicMaterial({color:0xffffff}), source = new Mesh(new PlaneGeometry(2000,2000),material);
+        source.rayOnly = true; source.rotation.y = Math.PI; source.position.z = 6;
+        camera.position.z = 3; scene.background = new Color(0); scene.add(mirror,source);
+        async function measure(red: number, green = red, blue = red) {
+            material.color.setRGB(red,green,blue); material.needsUpdate = true;
+            r.render(scene,camera);
+            const rgb = await linearSceneRgb(r), snap = r.graphicsSnapshot()!, k = 3*(16*32+16);
+            expect(snap.raySampleLimitRequested).toBe(r.raySampleLimit);
+            expect(snap.raySampleLimit).toBe(Math.fround(r.raySampleLimit));
+            const y = .2126*red + .7152*green + .0722*blue;
+            const scale = r.raySampleLimit > 0 ? Math.min(1,r.raySampleLimit/y) : 1;
+            for (const [c,value] of [red,green,blue].entries())
+                expect(Math.abs(rgb[k+c]! / (value*scale*r.toneMappingExposure) - 1)).toBeLessThan(.002);
+        }
+        await measure(128,64,32);
+        r.toneMappingExposure = .125; r.reflectionSamples = 4;
+        await measure(128,64,32);
+        await measure(1);
+        r.raySampleLimit = 0; r.toneMappingExposure = 1;
+        for (const value of [1,32,1024]) await measure(value);
+        r.raySampleLimit = 20; r.mode = "reference";
+        r.render(scene,camera);
+        await linearSceneRgb(r);
+        expect(r.graphicsSnapshot()!.raySampleLimit).toBe(null);
+        expect(r.graphicsSnapshot()!.raySampleLimitRequested).toBe(20);
+    } finally { r.dispose(); }
+});
+
+it("exact graphics > raster reflection samples reduce variance while preserving half-plane energy", async () => {
+    const r = view(), scene = new Scene(), camera = new PerspectiveCamera(45,1,.01,40);
+    try {
+        expect(r.reflectionSamples).toBe(1);
+        for (const count of [0, 1.5, 65, NaN, Infinity]) {
+            expect(() => { r.reflectionSamples = count; }).toThrow("reflectionSamples");
+            expect(r.reflectionSamples).toBe(1);
+        }
+        if (!SceneAccel.supported) return;
+        r.antialiasing = "none"; r.ssr.enabled = r.rayTracedShadows = false;
+        r.rayTracedReflections = true;
+        // Reflection of a white half-plane across a symmetric footprint. Its integrated
+        // energy must be half the full-plane control, independent of the lobe width.
+        const mirror = new Mesh(new PlaneGeometry(8,8),new MeshStandardMaterial({color:0xffffff,metalness:1,roughness:.44}));
+        const source = new Mesh(new PlaneGeometry(2000,2000),new MeshBasicMaterial({color:0xffffff}));
+        source.rayOnly = true; source.rotation.y = Math.PI; source.position.z = 6;
+        camera.position.z = 3; scene.background = new Color(0); scene.add(mirror,source);
+        async function measure(samples: number) {
+            r.reflectionSamples = samples;
+            let energy = 0, variance = 0;
+            const sum = new Float64Array(32*32), square = new Float64Array(sum.length);
+            for (let frame = 0; frame < 12; frame++) {
+                r.render(scene,camera);
+                expect(r.graphicsSnapshot()!.reflectionSamples).toBe(samples);
+                const rgb = await linearSceneRgb(r);
+                for (let j=0; j<sum.length; j++) {
+                    const x = rgb[j*3]!;
+                    sum[j] += x; square[j] += x*x;
+                }
+            }
+            for (let j=0; j<sum.length; j++) {
+                const mean = sum[j]! / 12;
+                energy += mean; variance += square[j]! / 12 - mean*mean;
+            }
+            return {energy:energy / sum.length, variance:variance / sum.length};
+        }
+        const full = await measure(8);
+        source.position.x = 1000;
+        const one = await measure(1), multi = await measure(8);
+        expect(full.energy).toBeGreaterThan(.2);
+        expect(one.variance).toBeGreaterThan(.001);
+        expect(multi.variance).toBeLessThan(one.variance * .25);
+        for (const trial of [one,multi]) expect(Math.abs(trial.energy / full.energy - .5)).toBeLessThan(.025);
+        // Four projections used to repeat the same ray. Both variants should now approach
+        // the variance of four paths at one shading point, including repeated shifts.
+        const four = await measure(4), shifts = SpatialResolve.rotated4();
+        for (const pattern of [shifts, shifts.map(() => [0,0] as const)]) {
+            for (const aa of [pattern, {coverage:pattern, perSample:[mirror.material]}]) {
+                r.antialiasing = aa;
+                const spatial = await measure(1), combined = await measure(2);
+                expect(spatial.variance).toBeLessThan(four.variance * 1.2);
+                expect(combined.variance).toBeLessThan(multi.variance * 1.25);
+                for (const trial of [spatial,combined]) expect(Math.abs(trial.energy / full.energy - .5)).toBeLessThan(.025);
+            }
+        }
+        r.antialiasing = {coverage:shifts};
+        const shared = await measure(1);
+        expect(shared.variance).toBeGreaterThan(one.variance * .85);
+        r.reflectionSamples = 8; r.rayTracedReflections = false; r.render(scene,camera);
+        expect(r.graphicsSnapshot()!.reflectionSamplesRequested).toBe(8);
+        expect(r.graphicsSnapshot()!.reflectionSamples).toBe(null);
+    } finally { r.dispose(); }
+});
+
+it("exact graphics > reflection masks reject invalid views and stay owned by the project", () => {
+    const r = view(), scene = new Scene(), camera = new PerspectiveCamera();
+    const borrowed = createTexture({width:1,height:1,format:"r8unorm"});
+    try {
+        for (const desc of [{format:"rgba8unorm"}, {format:"r8unorm",usage:TextureUsage.CopyDst},
+                            {format:"r8unorm",arrayLayers:2}, {format:"r8unorm",depth:2}]) {
+            const bad = createTexture({width:2,height:2,...desc});
+            try {
+                r.reflectionSampleMask = bad;
+                expect(() => r.render(scene,camera)).toThrow("reflectionSampleMask");
+            } finally { bad.dispose(); }
+        }
+        const stale = createTexture({width:1,height:1,format:"r8unorm"});
+        r.reflectionSampleMask = stale; stale.dispose();
+        expect(() => r.render(scene,camera)).toThrow("reflectionSampleMask");
+        r.reflectionSampleMask = borrowed; r.render(scene,camera);
+        expect(r.graphicsSnapshot()!.reflectionSampleMask?.bound).toBe(false);
+    } finally {
+        r.dispose();
+        expect(borrowed.disposed).toBe(false);
+        borrowed.dispose();
+    }
+});
+
+it("exact graphics > per-material reflection budgets match uniform controls, switch views and undo sparse edits", async () => {
+    const local = view(), low = view(), high = view(), scene = new Scene(), camera = new PerspectiveCamera(45,1,.01,40);
+    const a = new MeshStandardMaterial({color:0xffffff,metalness:1,roughness:.44}), b = a.clone();
+    const left = new Mesh(new PlaneGeometry(2,4),a), right = new Mesh(left.geometry,b);
+    left.position.x = -1; right.position.x = 1; camera.position.z = 3;
+    const source = new Mesh(new PlaneGeometry(2000,2000),new MeshBasicMaterial({color:0xffffff}));
+    source.rayOnly = true; source.rotation.y = Math.PI; source.position.set(1000,0,6);
+    const absent = new MeshStandardMaterial(), budgets = local.reflectionSamplesByMaterial;
+    const versions = [a.version,b.version];
+    scene.add(left,right,source);
+    try {
+        for (const key of [null,{},a.id]) {
+            budgets.set(key as never, 8);
+            expect(() => local.render(scene,camera)).toThrow("reflectionSamplesByMaterial");
+            budgets.clear();
+        }
+        for (const count of [0,1.5,65,NaN,Infinity]) {
+            budgets.set(absent,count);
+            expect(() => local.render(scene,camera)).toThrow("reflectionSamplesByMaterial");
+        }
+        budgets.set(absent,2); budgets.set(source.material,3); budgets.set(a,8);
+        if (!SceneAccel.supported) {
+            local.render(scene,camera);
+            expect(local.graphicsSnapshot()!.reflectionSampleOverrides.every(x => x.bound === null)).toBe(true);
+            return;
+        }
+        const compare = async (count: number, leftHigh: boolean, rightHigh: boolean, spatial = false) => {
+            high.reflectionSamples = count;
+            for (const r of [low,high,local]) {
+                r.rayTracedShadows = r.ssr.enabled = false; r.rayTracedReflections = true;
+                r.antialiasing = spatial ? {coverage:SpatialResolve.rotated4(),perSample:[a,b]} : "none";
+                r.render(scene,camera);
+            }
+            const [one,many,actual] = await Promise.all([low,high,local].map(linearSceneRgb));
+            let diffLeft = 0, diffRight = 0;
+            for (let j = 0; j < 1024; j++) {
+                const l = j%32 < 16;
+                const expected = (l ? leftHigh : rightHigh) ? many! : one!;
+                if (one![3*j] !== many![3*j]) { if (l) diffLeft++; else diffRight++; }
+                for (let c=0;c<3;c++) if (actual![3*j+c] !== expected[3*j+c]) throw new Error(`reflection mismatch at ${j} for ${count}`);
+            }
+            expect(Math.min(diffLeft,diffRight)).toBeGreaterThan(20);
+            return local.graphicsSnapshot()!;
+        };
+        const first = await compare(8,true,false);
+        budgets.set(a,64);
+        expect((await compare(64,true,false)).packedInstances).toBe(0);
+        budgets.delete(a); budgets.set(b,3);
+        expect((await compare(3,false,true,true)).spatialPerSampleBound).toEqual([a.id,b.id]);
+        left.material = b; right.material = a;
+        await compare(3,true,false,true);
+        local.reflectionSamples = 8; budgets.set(b,1);
+        await compare(8,false,true);
+        budgets.clear(); await compare(8,true,true);
+        expect(first.reflectionSampleOverrides).toEqual([
+            {materialId:absent.id,requested:2,bound:null}, {materialId:source.material.id,requested:3,bound:null},
+            {materialId:a.id,requested:8,bound:8},
+        ]);
+        expect(local.graphicsSnapshot()!.reflectionSampleOverrides).toEqual([]);
+        // Equal budgets on both materials. A non-divisible vertical resolution exercises screen coordinates.
+        const mask = createTexture({width:2,height:3,format:"r8unorm",usage:TextureUsage.CopyDst|TextureUsage.Sampled});
+        try {
+            local.reflectionSampleMask = mask;
+            mask.write(new Uint8Array([255,0,255,0,255,0]));
+            const mapped = await compare(8,true,false);
+            expect(mapped.reflectionSampleMask).toEqual({texture:String(mask.id),width:2,height:3,bound:true});
+            expect(mapped.reflectionSamples).toBe(8);
+            expect(mapped.packedInstances).toBe(0);
+            mask.write(new Uint8Array([0,128,0,128,0,128]));
+            await compare(5,false,true,true);
+            budgets.set(a,3); // right-hand material, half of its two extra paths
+            await compare(2,false,true);
+            budgets.clear();
+            local.reflectionSampleMask = null;
+            expect((await compare(8,true,true)).reflectionSampleMask).toBeNull();
+            local.reflectionSampleMask = mask;
+            local.rayTracedReflections = false; local.render(scene,camera);
+            expect(local.graphicsSnapshot()!.reflectionSampleMask?.bound).toBe(false);
+        } finally { local.reflectionSampleMask = null; mask.dispose(); }
+        budgets.set(b,4); local.rayTracedReflections = false; local.render(scene,camera);
+        expect(local.graphicsSnapshot()!.reflectionSampleOverrides[0]!.bound).toBeNull();
+        local.rayTracedReflections = true;
+        left.rayOnly = true; local.render(scene,camera);
+        expect(local.graphicsSnapshot()!.reflectionSampleOverrides[0]!.bound).toBeNull();
+        left.rayOnly = false; local.render(scene,camera);
+        expect(local.graphicsSnapshot()!.reflectionSampleOverrides[0]!.bound).toBe(4);
+        expect([a.version,b.version]).toEqual(versions);
+        const forward = new MeshStandardMaterial({transparent:true});
+        right.material = forward; budgets.set(forward,5); local.render(scene,camera);
+        expect(local.graphicsSnapshot()!.reflectionSampleOverrides[1]!.bound).toBeNull();
+    } finally { local.dispose(); low.dispose(); high.dispose(); }
+});
+
+it("exact graphics > spatial projections trace distinct shadow rays for the sun and local lights", async () => {
+    if (!SceneAccel.supported) return;
+    const r = view(), scene = new Scene(), camera = new PerspectiveCamera(8,1,.01,20);
+    r.rayTracedReflections = r.ssr.enabled = false; r.rayTracedShadows = true;
+    const surface = new MeshPhysicalMaterial({color:0xffffff,roughness:1,specularIntensity:0});
+    const receiver = new Mesh(new PlaneGeometry(2,2),surface);
+    receiver.receiveShadow = true;
+    const blocker = new Mesh(new PlaneGeometry(4,4), new MeshBasicMaterial({side:DoubleSide}));
+    blocker.castShadow = blocker.rayOnly = true; blocker.position.set(2,0,1);
+    const sun = new DirectionalLight(0xffffff,Math.PI), lamp = new PointLight(0xffffff,4*Math.PI);
+    sun.angularSize = .4; lamp.radius = .4;
+    camera.position.z = 3; scene.add(receiver,blocker);
+    // An edge through the light's center casts a symmetric penumbra. Hold projection
+    // offsets fixed so only independent visibility samples can reduce its noise.
+    const equal = Array.from({length:4}, () => [0,0] as const);
+    async function measure() {
+        let total = 0, loss = 0;
+        for (let i=0;i<8;i++) {
+            r.render(scene,camera);
+            const rgb = await linearSceneRgb(r);
+            for (let y=0;y<32;y++) for (let x=14;x<18;x++) {
+                const value = rgb[3*(y*32+x)]!;
+                total += value; loss += (value-.5)**2;
+            }
+        }
+        return {mean:total/1024, loss:loss/1024};
+    }
+    try {
+        for (const light of [sun,lamp]) {
+            light.castShadow = true; light.position.z = 2; scene.add(light);
+            r.antialiasing = "none";
+            const one = await measure();
+            expect(one.loss).toBeGreaterThan(.15);
+            for (const aa of [equal,{coverage:equal,perSample:[surface]}]) {
+                r.antialiasing = aa;
+                const spatial = await measure();
+                expect(Math.abs(spatial.mean-.5)).toBeLessThan(.06);
+                expect(spatial.loss).toBeLessThan(one.loss*.4);
+            }
+            scene.remove(light);
+        }
+    } finally { r.dispose(); }
+});
+
+it("exact graphics > camera transmission switches between forward and ray hits with reflections disabled", async () => {
+    if (!SceneAccel.supported) return;
+    const r = view(), camera = new PerspectiveCamera(55,1,.01,20), scene = new Scene();
+    const glass = new Mesh(new PlaneGeometry(2,2),new MeshPhysicalMaterial({transmission:1,roughness:0,ior:1.01}));
+    const target = new Mesh(new PlaneGeometry(6,6),new MeshBasicMaterial({color:0xff0000}));
+    target.rayOnly = true; target.position.z = -1; camera.position.z = 3; scene.background = new Color(0); scene.add(glass,target);
+    r.antialiasing = "none"; r.rayTracedReflections = r.rayTracedGi = r.ssr.enabled = false;
+    try {
+        for (const mode of ["raster","hybrid","raster"] as const) {
+            r.mode = mode; r.render(scene,camera);
+            const snap = r.graphicsSnapshot()!, hybrid = mode === "hybrid";
+            expect(snap.rayTracedReflections).toBe(false);
+            expect(snap.rayTracedTransmission).toBe(hybrid);
+            expect((snap.resolveDefines as string[]).includes("NOVA_NO_RT_REFLECTIONS")).toBe(hybrid);
+            if (hybrid) expect(r.accelStats.tlas).toBe("build");
+            const rgb = await linearSceneRgb(r);
+            const red = rgb.filter((v,i) => i%3 === 0).reduce((a,b) => a+b,0);
+            if (hybrid) expect(red).toBeGreaterThan(100);
+            else expect(red).toBe(0);
+        }
+        r.mode = "hybrid"; r.rayTracedGi = true; r.reflectionBounces = 0;
+        r.render(scene,camera);
+        const indirect = r.graphicsSnapshot()!.resolveDefines as string[];
+        expect(indirect.includes("NOVA_NO_RT_GI")).toBe(false);
+        expect(indirect.includes("NOVA_NO_CHAIN_OFF")).toBe(false);
+        expect(indirect.includes("NOVA_NO_RT_REFLECTIONS")).toBe(true);
+        await linearSceneRgb(r);
+        r.rayTracedGi = false; glass.rayOnly = true;
+        r.mode = "hybrid"; r.render(scene,camera);
+        const proxy = r.graphicsSnapshot()!;
+        expect(proxy.rayTracedTransmission).toBe(false);
+        expect((proxy.resolveDefines as string[]).includes("NOVA_RT")).toBe(false);
+        expect(Math.max(...await linearSceneRgb(r))).toBe(0);
+    } finally { r.dispose(); }
+});
+
+it("exact graphics > independent screen reflections trace without color and sample current depth and exposure", async () => {
+    const ssr = new ScreenSpaceReflections();
+    const desc = {width:32,height:32,usage:TextureUsage.CopyDst|TextureUsage.Sampled};
+    const depth = createTexture({...desc,format:"r32float"}), color = createTexture({...desc,format:"rgba16float"});
+    const smaller = createTexture({...desc,width:16,format:"r32float"});
+    const output = createBuffer({size:56,usage:BufferUsage.Storage|BufferUsage.CopySrc});
+    const pass = createComputePipeline({file:"ssr-query.slang",entry:"main"});
+    const query = async () => {
+        const table = ssr.build(depth);
+        expect(table.sampledTextures.includes(depth)).toBe(true);
+        pass.dispatch({table,output:output.uav},[1]);
+        return new Float32Array(await output.read());
+    };
+    try {
+        depth.write(new Float32Array(1024).fill(.05));
+        color.write(new Uint16Array(4096).fill(0x4000)); // all four channels = 2
+        const ray = await query();
+        expect(ssr.historyBound).toBe(false);
+        expect(Math.abs(ray[0]!-16)).toBeLessThan(.1);
+        expect(Math.abs(ray[13]!-16)).toBeLessThan(.1);
+        expect(Math.abs(ray[2]!-.05)).toBeLessThan(.00001);
+        expect(ray[3]!).toBeGreaterThan(.4);
+        expect(ray[7]).toBe(0);
+        ssr.capture(color,{depth,exposure:4});
+        expect(() => ssr.capture(color,{depth:smaller})).toThrow("NV-RENDER-0001");
+        expect(() => ssr.capture(color,{shifts:[[0,.51]]})).toThrow("NV-RENDER-0001");
+        expect(() => ssr.capture(color,{exposure:-1})).toThrow("NV-RENDER-0001");
+        expect(() => ssr.build(color)).toThrow("NV-RENDER-0001");
+        const current = await query();
+        expect(ssr.historyBound).toBe(true);
+        expect(current[4]).toBe(.5);
+        expect(current[7]).toBeGreaterThan(.4);
+        expect(current[11]).toBe(0);
+        ssr.capture(color);
+        const open = await query();
+        expect(open[8]).toBe(2);
+        ssr.reset();
+        expect((await query())[7]).toBe(0);
+        ssr.capture(color,{depth});
+        ssr.build(smaller);
+        expect(ssr.historyBound).toBe(false);
+        expect((await query())[7]).toBe(0);
+    } finally { ssr.dispose(); pass.dispose(); output.dispose(); color.dispose(); depth.dispose(); smaller.dispose(); }
+});
+
+it("exact graphics > screen reflections follow object and vertex motion and reject a nearby old occluder", async () => {
+    const scene = new Scene(), camera = new PerspectiveCamera(60,1,.01,100);
+    camera.position.set(0,1.5,4); camera.lookAt(0,1,0);
+    const floor = new Mesh(new PlaneGeometry(12,12), new MeshStandardMaterial({color:0xffffff,metalness:1,roughness:0}));
+    const wall = new Mesh(new PlaneGeometry(2,2), new MeshBasicMaterial({color:0xff0000}));
+    const blocker = new Mesh(new PlaneGeometry(1.6,2.5),new MeshBasicMaterial({color:0x00ff00}));
+    floor.rotation.x = -Math.PI/2; wall.position.set(0,1,-1); blocker.position.set(0,1,-.94);
+    scene.add(floor,wall,blocker);
+    const r = view(); r.resize(128,128); r.rayTracedReflections = r.rayTracedShadows = false;
+    const attr = wall.geometry.attributes.position!, original = attr.array.slice();
+    let deform = false;
+    const draw = async (x: number, occluded=false) => {
+        blocker.visible = occluded;
+        wall.position.x = deform ? 0 : x;
+        if (deform) {
+            for (let i=0;i<attr.count;i++) attr.array[i*3] = original[i*3]! + x;
+            attr.markUpdated(0,attr.count);
+        }
+        r.render(scene,camera);
+        const rgb = await linearSceneRgb(r);
+        let red = 0, green = 0, moment = 0;
+        for (let j=86;j<107;j++) for (let i=0;i<128;i++) {
+            const k = 3*(j*128+i);
+            red += rgb[k]!; moment += rgb[k]!*i; green += rgb[k+1]!;
+        }
+        return {red, green, center: moment/red};
+    };
+    try {
+        const points = SpatialResolve.rotated4();
+        for (const aa of ["none",points,{coverage:points}] as const) {
+            r.antialiasing = aa; r.resetTemporal();
+            await draw(-1.15);
+            for (const x of [1.15,.92,-1.15]) {
+                const moving = await draw(x), steady = await draw(x);
+                expect(steady.red).toBeGreaterThan(600);
+                expect(Math.abs(moving.red/steady.red-1)).toBeLessThan(.035);
+                expect(Math.abs(moving.center-steady.center)).toBeLessThan(.65);
+            }
+        }
+        r.antialiasing = "none"; deform = true;
+        await draw(-1.15); await draw(-1.15);
+        const moved = await draw(1.15);
+        expect(moved.red).toBeGreaterThan(700);
+        expect(moved.center).toBeGreaterThan(85);
+        await draw(0); await draw(0,true);
+        expect((await draw(0,true)).green).toBeGreaterThan(500);
+        expect((await draw(0)).green).toBeLessThan(1);
+        expect((await draw(0)).red).toBeGreaterThan(700);
+        deform = false; wall.rotation.y = 1.27;
+        await draw(-1.15); await draw(-1.15);
+        const steep = await draw(1.15), steady = await draw(1.15);
+        expect(steady.red).toBeGreaterThan(45);
+        expect(Math.abs(steep.red/steady.red-1)).toBeLessThan(.08);
+    } finally { r.dispose(); }
+});
+
+it("exact graphics > current screen reflections show first frame, changing radiance and revealed surfaces", async () => {
+    const scene = new Scene(), camera = new PerspectiveCamera(60,1,.01,100);
+    camera.position.set(0,1.5,4); camera.lookAt(0,1,0);
+    const floor = new Mesh(new PlaneGeometry(12,12), new MeshStandardMaterial({color:0xffffff,metalness:1,roughness:0}));
+    const emitter = new MeshStandardMaterial({color:0,emissive:0xff0000,roughness:1});
+    const wall = new Mesh(new PlaneGeometry(2,2),emitter);
+    const blocker = new Mesh(new PlaneGeometry(1.6,2.5),new MeshBasicMaterial({color:0x00ff00}));
+    floor.rotation.x = -Math.PI/2; wall.position.set(0,1,-1); blocker.position.set(0,1,0);
+    scene.add(floor,wall,blocker);
+    const r = view(); r.resize(128,128); r.rayTracedReflections = r.rayTracedShadows = false;
+    r.ssr.source = "current";
+    const draw = async (covered: boolean, channel: number, passes: number, value = 1) => {
+        blocker.visible = covered;
+        r.render(scene,camera);
+        const shot = r.graphicsSnapshot()!;
+        expect(shot.ssrRequestedSource).toBe(r.ssr.source);
+        expect(shot.ssrSource).toBe(passes ? "current" : null);
+        expect(shot.ssrSourcePasses).toBe(passes);
+        expect(shot.ssrHistoryBound).toBe(false);
+        const rgb = await linearSceneRgb(r);
+        for (let c=0;c<3;c++) {
+            const v = rgb[3*(96*128+64)+c]!;
+            if (passes && c===channel && value) expect(v/value).toBeGreaterThan(.7);
+            else expect(v).toBeLessThan(.01);
+        }
+    };
+    try {
+        await draw(false,0,1);
+        await draw(true,1,1);
+        await draw(false,0,1);
+        r.toneMappingExposure = 0; await draw(false,0,1,0);
+        r.toneMappingExposure = 4; await draw(false,0,1,4);
+        emitter.emissive.set(0x0000ff); emitter.needsUpdate = true;
+        r.resetTemporal(); await draw(false,2,1,4);
+        r.toneMappingExposure = 1;
+        r.antialiasing = SpatialResolve.rotated4(); await draw(true,1,4);
+        r.antialiasing = {coverage:SpatialResolve.rotated4()}; await draw(false,2,1);
+        r.antialiasing = "none"; r.ssr.source = "previous";
+        await draw(false,2,0);
+        r.ssr.source = "current"; r.ssr.enabled = false; await draw(false,2,0);
+        r.ssr.enabled = true; r.ssr.maxSteps = 7;
+        expect(() => r.render(scene,camera)).toThrow("NV-RENDER-0001");
+        r.ssr.maxSteps = 48; await draw(false,2,1);
+        if (SceneAccel.supported) {
+            r.mode = "hybrid";
+            expect(() => r.render(scene,camera)).toThrow("NV-RENDER-0001");
+        }
+    } finally { r.dispose(); }
+});
+
+it("exact graphics > screen reflections follow fixed and automatic exposure and discard interrupted history", async () => {
+    const scene = new Scene(), camera = new PerspectiveCamera(60,1,.01,100);
+    camera.position.set(0,1.5,4); camera.lookAt(0,1,0);
+    const floor = new Mesh(new PlaneGeometry(12,12), new MeshStandardMaterial({color:0xffffff,metalness:1,roughness:0}));
+    const wall = new Mesh(new PlaneGeometry(2,2), new MeshBasicMaterial({color:0xff0000}));
+    floor.rotation.x = -Math.PI/2; wall.position.set(0,1,-1); scene.add(floor,wall);
+    for (const mode of ["raster","hybrid"] as const) {
+        const r = view(); r.resize(128,128); r.mode = mode;
+        r.antialiasing = {jitter:[0,0],temporalBlend:1};
+        r.rayTracedReflections = r.rayTracedShadows = r.rayTracedGi = false;
+        const draw = async (fixed: number, bound = true) => {
+            r.toneMappingExposure = fixed; r.render(scene,camera);
+            expect(r.graphicsSnapshot()?.ssrHistoryBound).toBe(bound);
+            const rgb = await linearSceneRgb(r);
+            return rgb[3*(96*128+64)]!;
+        };
+        try {
+            expect(await draw(1,false)).toBe(0);
+            for (let i=0;i<5;i++) await draw(1);
+            const base = await draw(1);
+            expect(base).toBeGreaterThan(.75);
+            for (const fixed of [4,.25]) expect(Math.abs(await draw(fixed)/fixed-base)).toBeLessThan(.02);
+            r.autoExposure = true; r.autoExposureRange = [4,4];
+            expect(Math.abs(await draw(1)-base)).toBeLessThan(.02);
+            expect(Math.abs(await draw(1)/4-base)).toBeLessThan(.02);
+            expect(await draw(0)).toBe(0);
+            r.ssr.enabled = r.autoExposure = false; expect(await draw(1,false)).toBe(0);
+            r.ssr.enabled = true; expect(await draw(1,false)).toBe(0);
+            expect(await draw(1)).toBeGreaterThan(.1);
+            r.resetTemporal(); expect(await draw(1,false)).toBe(0);
+        } finally { r.dispose(); }
+    }
+});
+
+it("exact graphics > denoising isolates alternating views and retains very bright diffuse and specular energy", async () => {
+    const camera = new PerspectiveCamera(10,1,.01,100); camera.position.z = 2;
+    const views = [0xff0000,0x00ff00].map(color => {
+        const r = view(), scene = new Scene(), light = new AmbientLight(color, Math.PI);
+        r.mode = "hybrid"; r.antialiasing = {jitter:[0,0],temporalBlend:1};
+        r.rayTracedReflections = r.rayTracedShadows = r.rayTracedGi = r.ssr.enabled = false;
+        const material = new MeshStandardMaterial({color:0xffffff,roughness:.04});
+        scene.add(new Mesh(new PlaneGeometry(4,4),material),light);
+        return {r,scene,material,light};
+    });
+    const draw = async (i: number, power = 1) => {
+        const {r,scene,light} = views[i]!;
+        light.intensity = Math.PI*power; r.toneMappingExposure = 1/power;
+        r.render(scene,camera);
+        const rgb = await linearSceneRgb(r), k = 3*(r.width+1)*r.width/2;
+        expect(Math.abs(rgb[k+i]!-1)).toBeLessThan(.02);
+        expect(Math.abs(rgb[k+1-i]!)).toBeLessThan(.005);
+    };
+    try {
+        for (const i of [0,0,0,1,1,1,0,1,0,1]) await draw(i);
+        for (const size of [48,32]) {
+            views[0]!.r.resize(size,size);
+            await draw(0); await draw(1);
+        }
+        for (const [i,v] of views.entries()) {
+            v.material.metalness = i; v.material.needsUpdate = true; v.r.resetTemporal();
+            await draw(i,1e6);
+        }
+    } finally { for (const v of views) v.r.dispose(); }
+});
+
+it("accumulation view > traced hair and skin retain radiance across exposure, blackouts and skipped blocks", async () => {
+    if (!SceneAccel.supported) return;
+    const scene = new Scene(), camera = new PerspectiveCamera(2,1,.001,10);
+    camera.position.z = 1;
+    const baseColor = new Color(.1,.1,.1);
+    const panel = new Mesh(new PlaneGeometry(1,3),new HairMaterial({baseColor}));
+    scene.add(panel);
+    for (const mode of ["raster","hybrid"] as const) {
+        const r = view();
+        try {
+            r.mode = mode;
+            r.antialiasing = {jitter:[0,0],temporalBlend:1}; // isolate the material history from TAA
+            r.rayTracedReflections = true;
+            r.hairTracing.enabled = r.hairTracing.skin = true;
+            r.radianceCache.enabled = false;
+            const materials = [new HairMaterial({baseColor}), new SkinMaterial({baseColor,subsurfaceColor:baseColor})];
+            for (const material of materials) for (const fraction of [1,.25]) {
+                panel.material = material;
+                material.emissionLuminance = 1;
+                r.hairTracing.maxPixelFraction = fraction;
+                r.resetTemporal();
+                r.autoExposure = false;
+                for (const fixed of [1,4,0,1,.25]) {
+                    r.toneMappingExposure = fixed;
+                    r.render(scene,camera);
+                    expect(r.graphicsSnapshot()?.tracedMaterials).toEqual([material instanceof HairMaterial ? "hair" : "skin/eye"]);
+                    expect(r.hairTracing.stride).toBe(1/fraction);
+                    expect((await linearSceneRgb(r)).every(x => x === fixed)).toBe(true);
+                }
+                r.toneMappingExposure = 1;
+                r.autoExposure = true; r.autoExposureRange = [4,4];
+                for (const expected of [1,4]) {
+                    r.render(scene,camera);
+                    expect((await linearSceneRgb(r)).every(x => x === expected)).toBe(true);
+                }
+            }
+        } finally { r.dispose(); }
+    }
+});

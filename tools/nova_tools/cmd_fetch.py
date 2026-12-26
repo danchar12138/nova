@@ -1,0 +1,157 @@
+"""Restore pinned repository inputs offline. Never fetch or update source checkouts implicitly."""
+import os
+import tempfile
+import time
+from pathlib import Path
+import hashlib
+import json
+import shutil
+import zipfile
+
+from .common import EXIT_OK, REPO, summary
+from .project_inputs import file_digest as _sha256
+
+def _joined_sha256(parts):
+    digest = hashlib.sha256()
+    for part in parts:
+        with open(part, "rb") as handle:
+            for chunk in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(chunk)
+    return digest.hexdigest()
+
+
+def main(args):
+    if args.sdk:
+        from .release import package_sdk
+        return summary('fetch', 'ok', EXIT_OK, **package_sdk(REPO))
+    installed = restore(REPO) + restore_tools(REPO, ('msvc', 'clang'))
+    return summary('fetch', 'ok', EXIT_OK, installed=installed, network=False)
+
+
+def publish(stage, target):
+    # Windows can briefly retain a handle after extracting or probing executables.
+    for delay in (0.05, 0.1, 0.2, 0.4, None):
+        try:
+            stage.rename(target)
+            return
+        except PermissionError as exc:
+            if delay is None or getattr(exc, 'winerror', None) not in (5, 32) or target.exists():
+                raise
+            time.sleep(delay)
+
+
+def _extract(bundle, parent, destinations):
+    # Materialize into private space first. Never overwrite existing installations.
+    parent.mkdir(parents=True, exist_ok=True)
+    if parent.resolve() != parent:
+        raise ValueError('linked offline destination: ' + str(parent))
+    with tempfile.TemporaryDirectory(dir=parent) as tmp:
+        stage = Path(tmp) / 'contents'
+        with zipfile.ZipFile(bundle) as archive:
+            archive.extractall(stage)
+        for name, destination in destinations.items():
+            source = stage / name
+            if not source.is_dir():
+                raise ValueError('incomplete offline input: ' + name)
+            if destination.exists():
+                if destination.resolve() != destination or not destination.is_dir() or any(destination.iterdir()):
+                    raise ValueError('refusing to replace ' + str(destination))
+                destination.rmdir()
+            publish(source, destination)
+
+
+def _archive(third, locks, name):
+    archive = third / 'vendor' / (name + '.zip')
+    if archive.resolve() != archive or _sha256(archive) != locks[name]['sha256']:
+        raise ValueError('offline SHA256 mismatch: ' + str(archive))
+    return archive
+
+
+def verified_parts(third, name, digest):
+    vendor = third / 'vendor'
+    parts = sorted(vendor.glob(name + '.zip.part*')) or [vendor / (name + '.zip')]
+    if not parts[0].is_file():
+        pack = 'NativeTools' if name in ('msvc', 'clang') else 'SDK'
+        raise ValueError(f'missing {name} archive. Extract matching Windows-x64-{pack}.zip into {third.parent}')
+    if any(p.resolve() != p for p in parts) or _joined_sha256(parts) != digest:
+        raise ValueError('offline SHA256 mismatch: ' + name)
+    return parts
+
+
+def _unpack(third, name, digest, dest):
+    parts = verified_parts(third, name, digest)
+    deps = third / '_downloads'
+    if deps.resolve() != deps or dest.parent != deps:
+        raise ValueError('invalid download destination: ' + str(dest))
+    if len(parts) == 1:
+        return _extract(parts[0], deps, {'.': dest})
+    with tempfile.TemporaryFile() as joined:
+        for part in parts:
+            with part.open('rb') as f:
+                shutil.copyfileobj(f, joined)
+        joined.seek(0)
+        _extract(joined, deps, {'.': dest})
+
+
+def restore_tools(root, names):
+    third = root / 'third_party'
+    locks = json.loads((third / 'bootstrap.json').read_bytes())
+    installed = []
+    for name in names:
+        dest = third / '_downloads' / name
+        if dest.resolve() != dest:
+            raise ValueError('linked tool directory: ' + str(dest))
+        if not dest.is_dir():
+            _unpack(third, name, locks[name]['sha256'], dest)
+            installed.append(name)
+    if 'clang' in names:
+        # The system DLL directory precedes PATH. Use app-local runtimes even on a development machine.
+        folder = third / '_downloads/clang/bin'
+        if folder.resolve() != folder:
+            raise ValueError('linked Clang directory')
+        with zipfile.ZipFile(_archive(third, locks, 'crt')) as crt:
+            for dll in ('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll'):
+                path = folder / dll
+                if path.resolve() != path:
+                    raise ValueError('linked Clang runtime: ' + dll)
+                expected = crt.read(dll)
+                if not path.exists():
+                    with path.open('xb') as handle:
+                        handle.write(expected)
+                elif path.read_bytes() != expected:
+                    raise ValueError('Clang runtime mismatch: ' + dll)
+    return installed
+
+
+def activate(root, command):
+    # Prepend before CreateProcess resolves bare executable names, including in child test runners.
+    deps = root / 'third_party/_downloads'
+    names = ['git', 'crt']
+    if command in ('accept', 'lint'):
+        names.extend(('msvc', 'clang'))
+    restore_tools(root, names)
+    paths = [deps/'git/cmd', deps/'crt', deps/'kit/bin']
+    if not (paths[0] / 'git.exe').is_file():
+        raise ValueError('missing bundled Git executable')
+    # MinGit's factory config includes the host Git installation. Keep internal calls local.
+    os.environ.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='NUL', GIT_ALLOW_PROTOCOL='file')
+    os.environ.pop('GIT_EXEC_PATH', None)
+    os.environ['PATH'] = os.pathsep.join([*map(str, paths), os.environ.get('PATH', '')])
+
+
+def restore(root):
+    third = root / 'third_party'
+    deps = third / '_downloads'
+    installs = []
+    for entry in json.loads((third / 'downloads.json').read_bytes())['downloads']:
+        name = entry['name']
+        dest = deps / entry['dest']
+        if dest.is_dir():
+            continue
+        _unpack(third, name, entry['vendor_sha256'], dest)
+        installs.append(name)
+    installs.extend(restore_tools(root, ('kit', 'analysis', 'crt', 'git')))
+    if (root / 'SDK.json').is_file():
+        from .release import hydrate
+        hydrate(root)
+    return installs

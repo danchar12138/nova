@@ -1,0 +1,29 @@
+# Build outputs
+/build/
+/out/
+/dist/
+
+# Downloaded prebuilt dependencies
+/third_party/_downloads/
+
+# Per-project runtime output (logs, shots, cache, bench history, crash dumps)
+.nova/
+
+# Tooling caches
+node_modules/
+__pycache__/
+*.pyc
+.vs/
+.vscode/*
+!.vscode/extensions.json
+*.user
+
+# Logs and temporary files
+*.log
+*.tmp
+*.dmp
+
+/third_party/vendor/
+/third_party/nrd/Shaders/NRDConfig.hlsli
+/base/
+/SDK.json

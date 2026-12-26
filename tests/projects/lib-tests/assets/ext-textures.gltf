@@ -1,0 +1,209 @@
+{
+ "asset": {
+  "version": "2.0",
+  "generator": "hand written (lib-tests)"
+ },
+ "extensionsUsed": [
+  "KHR_materials_clearcoat",
+  "KHR_materials_sheen",
+  "KHR_materials_transmission",
+  "KHR_materials_volume",
+  "KHR_materials_specular",
+  "KHR_materials_anisotropy",
+  "KHR_materials_iridescence",
+  "KHR_materials_dispersion",
+  "KHR_texture_transform"
+ ],
+ "scene": 0,
+ "scenes": [
+  {
+   "nodes": [
+    0
+   ]
+  }
+ ],
+ "nodes": [
+  {
+   "mesh": 0,
+   "name": "coated"
+  }
+ ],
+ "meshes": [
+  {
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 0
+     },
+     "material": 0
+    }
+   ]
+  }
+ ],
+ "materials": [
+  {
+   "name": "coated",
+   "pbrMetallicRoughness": {
+    "baseColorFactor": [
+     0.8,
+     0.1,
+     0.1,
+     1
+    ],
+    "metallicFactor": 0,
+    "roughnessFactor": 0.5
+   },
+   "extensions": {
+    "KHR_materials_clearcoat": {"clearcoatNormalTexture":{"index":0,"scale":0.375,"extensions":{"KHR_texture_transform":{"rotation":0.25,"offset":[0.125,0.75]}}},
+     "clearcoatFactor": 1,
+     "clearcoatTexture": {
+      "index": 0,
+      "extensions": {
+       "KHR_texture_transform": {
+        "rotation": 0.5,
+        "scale": [
+         2,
+         2
+        ],
+        "offset": [
+         0.25,
+         0.5
+        ]
+       }
+      }
+     },
+     "clearcoatRoughnessFactor": 1,
+     "clearcoatRoughnessTexture": {
+      "index": 1,
+      "extensions": {
+       "KHR_texture_transform": {
+        "rotation": 0.5,
+        "scale": [
+         2,
+         2
+        ],
+        "offset": [
+         0.25,
+         0.5
+        ]
+       }
+      }
+     }
+    },
+    "KHR_materials_sheen": {
+     "sheenColorFactor": [
+      1,
+      1,
+      1
+     ],
+     "sheenColorTexture": {
+      "index": 2
+     },
+     "sheenRoughnessFactor": 1,
+     "sheenRoughnessTexture": {
+      "index": 2
+     }
+    },
+    "KHR_materials_transmission": {
+     "transmissionFactor": 1,
+     "transmissionTexture": {
+      "index": 3
+     }
+    },
+    "KHR_materials_volume": {
+     "thicknessFactor": 0.4,
+     "thicknessTexture": {"index": 1}
+    },
+    "KHR_materials_specular": {
+     "specularFactor": 1,
+     "specularTexture": {
+      "index": 4
+     },
+     "specularColorTexture": {"index": 2}
+    },
+    "KHR_materials_iridescence": {
+     "iridescenceFactor": 0.75,
+     "iridescenceIor": 1.3,
+     "iridescenceThicknessMinimum": 100,
+     "iridescenceThicknessMaximum": 400,
+     "iridescenceThicknessTexture": {"index": 3}
+    },
+    "KHR_materials_anisotropy": {
+     "anisotropyStrength": 0.75,
+     "anisotropyRotation": 0.25,
+     "anisotropyTexture": {
+      "index": 2,
+      "extensions": { "KHR_texture_transform": { "rotation": 0.375, "scale": [2, 2], "offset": [0.125, 0.25] } }
+     }
+    },
+    "KHR_materials_dispersion": {
+     "dispersion": 0.3
+    }
+   }
+  }
+ ],
+ "textures": [
+  {
+   "source": 0
+  },
+  {
+   "source": 1
+  },
+  {
+   "source": 2
+  },
+  {
+   "source": 3
+  },
+  {
+   "source": 4
+  }
+ ],
+ "images": [
+  {
+   "uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAEklEQVR4nGMwZmD4jw8zjAwFACjRTIFx/6DKAAAAAElFTkSuQmCC"
+  },
+  {
+   "uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAEUlEQVR4nGNgSGP4jxePDAUAtctZQaUZxK8AAAAASUVORK5CYII="
+  },
+  {
+   "uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAEklEQVR4nGP438BwBh9mGBkKANONksHoPR5uAAAAAElFTkSuQmCC"
+  },
+  {
+   "uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAEklEQVR4nGM4wcDwHx9mGBkKAJbOccHfUVJTAAAAAElFTkSuQmCC"
+  },
+  {
+   "uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAEUlEQVR4nGNgYGBIIYBHggIAwDwZAXu0IyoAAAAASUVORK5CYII="
+  }
+ ],
+ "accessors": [
+  {
+   "bufferView": 0,
+   "componentType": 5126,
+   "count": 3,
+   "type": "VEC3",
+   "min": [
+    0,
+    0,
+    0
+   ],
+   "max": [
+    1,
+    1,
+    0
+   ]
+  }
+ ],
+ "bufferViews": [
+  {
+   "buffer": 0,
+   "byteLength": 36
+  }
+ ],
+ "buffers": [
+  {
+   "uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA",
+   "byteLength": 36
+  }
+ ]
+}

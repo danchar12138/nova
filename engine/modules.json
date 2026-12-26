@@ -1,0 +1,65 @@
+{
+  "_comment": "Single source of truth for engine module layering. A module may only depend on modules with a strictly lower layer. Enforced by `nova lint` and by CMake.",
+  "modules": [
+    {
+      "name": "core",
+      "layer": 1
+    },
+    {
+      "name": "platform",
+      "layer": 2
+    },
+    {
+      "name": "rhi",
+      "layer": 3
+    },
+    {
+      "name": "gpu",
+      "layer": 4
+    },
+    {
+      "name": "render",
+      "layer": 6
+    },
+    {
+      "name": "asset",
+      "layer": 8
+    },
+    {
+      "name": "physics",
+      "layer": 9
+    },
+    {
+      "name": "nav",
+      "layer": 9
+    },
+    {
+      "name": "anim",
+      "layer": 9
+    },
+    {
+      "name": "audio",
+      "layer": 9
+    },
+    {
+      "name": "ui",
+      "layer": 9
+    },
+    {
+      "name": "input",
+      "layer": 9
+    },
+    {
+      "name": "script",
+      "layer": 10
+    },
+    {
+      "name": "ctl",
+      "layer": 11
+    },
+    {
+      "name": "app",
+      "layer": 12
+    }
+  ]
+}

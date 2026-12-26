@@ -1,0 +1,48 @@
+import { native } from "nova-native";
+import { NovaError } from "../errors";
+import type { Texture } from "../scene/texture";
+
+type Cutout = { alphaTest: number } & Partial<Pick<Texture, "minFilter" | "wrapS" | "wrapT">>;
+
+/** @internal Keep automatic upload and compression on the same sampling contract. */
+export function cutoutOptions(texture: Texture): Cutout | undefined {
+    const { mipContent, minFilter, wrapS, wrapT } = texture;
+    if (typeof mipContent !== "object") return undefined;
+    if (texture.format !== "rgba8" || texture.mipLevels !== 1 || !texture.generateMipmaps)
+        throw new NovaError("NV-ASSET-0001", "cutout generation requires a single RGBA8 level and generateMipmaps=true");
+    return { alphaTest: mipContent.alphaTest, minFilter, wrapS, wrapT };
+}
+
+/** @internal Shared by generated RGBA8 levels and BC7 compression. */
+export function cutoutLevels(source: Uint8Array, width: number, height: number, srgb: boolean, format: string, options: Cutout) {
+    const { alphaTest, minFilter = "linear", wrapS = "repeat", wrapT = "repeat" } = options;
+    if (!Number.isFinite(alphaTest) || Math.fround(alphaTest) <= 0 || alphaTest > 1 ||
+        !["nearest", "linear"].includes(minFilter) || ![wrapS, wrapT].every(w => ["repeat", "clamp", "mirror"].includes(w)))
+        throw new NovaError("NV-ASSET-0001", "cutout mips need alphaTest in (0,1], nearest/linear minFilter and repeat/clamp/mirror wrapS/T");
+    return native.imageCutout(source, width, height, srgb, format, alphaTest, minFilter === "linear", wrapS === "repeat", wrapT === "repeat");
+}
+
+/**
+ * Builds a tightly packed RGBA8 chain including the original level. Dimensions use texels.
+ * Each level halves each axis (round down, minimum 1). The source view is not modified.
+ * "srgb" averages RGB in linear light, alpha stays linear. "normal" filters tangent-space
+ * XYZ vectors and normalizes them. Only normal filtering makes generated levels opaque.
+ * Optional `{alphaTest, minFilter?, wrapS?, wrapT?}` targets mip 0 cutout area at integer levels
+ * (threshold in (0,1], default linear/repeat). Adjusts generated alpha only, subject to quantization.
+ * For automatic normal mips on upload use `texture.mipContent = "normal"`. No block compression.
+ *
+ * @example
+ * const bytes = buildMipChainRgba8(new Uint8Array([0, 0, 0, 255, 255, 255, 255, 255]), 2, 1, "srgb");
+ * const texture = new DataTexture(bytes, 2, 1);
+ * texture.colorSpace = "srgb"; texture.mipLevels = 2;
+ */
+export function buildMipChainRgba8(source: Uint8Array, width: number, height: number, filter: "linear" | "srgb" | "normal", cutout?: Cutout): Uint8Array {
+    if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 || width * height * 4 > source.byteLength) {
+        throw new NovaError("NV-ASSET-0001", "buildMipChainRgba8 needs positive integer dimensions and a complete RGBA8 level");
+    }
+    if (cutout !== undefined) {
+        if (!cutout || (filter !== "linear" && filter !== "srgb")) throw new NovaError("NV-ASSET-0001", "cutout mips require linear or srgb color and {alphaTest}");
+        return new Uint8Array(cutoutLevels(source, width, height, filter === "srgb", "rgba8", cutout).data!);
+    }
+    return new Uint8Array(native.imageMipChain(source, width, height, filter));
+}

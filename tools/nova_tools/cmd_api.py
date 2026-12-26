@@ -1,0 +1,290 @@
+"""Return compact API details directly from TypeScript declarations and JSDoc."""
+import json
+from pathlib import Path
+import subprocess
+
+from .cmd_check import node_exe, tsc_js
+from .common import EXIT_ERROR, EXIT_USAGE, REPO, summary
+
+
+BATCH_LIMIT = 32
+
+# Domain-only bindings do not say what the option selects. Keep these short search
+# glosses separate from the runtime rules, and only apply to registered keys.
+OPTION_TERMS = {'sim.jobs': 'parallel simulations', 'run.adapter': 'select GPU'}
+
+
+def config_lookup(query, script=None):
+    from .contracts import RUN, project_fields, project_source
+    sections = project_fields()
+    path = query[len('nova.json'):].lstrip('.')
+    data = dict(mode='project-config', query=query, options_source=RUN,
+                scope=list(sections), next={'run': ['run', '-h', '--json'], 'package': ['package', '-h', '--json']})
+    if not path:
+        data['sections'] = {k: dict(source=project_source(k), fields=[name for name, rule in fields.items() if 'removed' not in rule],
+                                    lookup_args=['api', f'nova.json.{k}']) for k, fields in sections.items()}
+        return data
+    section, _, key = path.partition('.')
+    fields = sections.get(section, {})
+    if fields:
+        data['source'] = project_source(section)
+    data['next']['config'] = ['api', 'nova.json']
+    if not fields or (key and key not in fields):
+        data.update(status='no-match', total=0)
+        if fields:
+            data['next']['section'] = ['api', f'nova.json.{section}']
+    elif key:
+        data.update(field=path, rule=fields[key])
+    else:
+        data['fields'] = fields
+    if section == 'render':
+        data['extensions'] = 'Additional keys pass through renderConfig.extra. Script settings apply when their consumer runs.'
+        if script is None:
+            if not node_exe() or not tsc_js():
+                if not key or key not in fields:
+                    data['script_fields_unavailable'] = 'requires local Node and TypeScript'
+                return data
+            try:
+                script = typescript_lookup(query)
+            except (ValueError, subprocess.TimeoutExpired) as exc:
+                if key and key not in fields:
+                    raise
+                data['script_fields_unavailable'] = str(exc)[:300]
+                return data
+        if not key:
+            data['script_fields'] = [k for k in script['script_fields'] if k not in fields]
+        elif key in fields:
+            if script.get('binding'):
+                data['binding'] = script['binding']
+                data['next'].update(script['next'])
+        elif script['total']:
+            return script
+        else:
+            data['next'].update(script['next'])
+    return data
+
+
+def command_rows():
+    """Traverse the help tree. Exclude methods and run bindings, indexed separately below."""
+    from .cli import RUNTIME, build_parser, contract
+    from .contracts import children, help_args
+    registry = children(build_parser())
+    for name, parser in registry.items():
+        args = help_args(name)
+        source = 'tools/nova_tools/cli.py'
+        yield dict(name=name, kind='command', summary=parser.description, source=source, lookup_args=args)
+        if name in RUNTIME or name == 'ctl':
+            continue
+        queue, visited = [args], set()
+        for route in queue:
+            if route[0] != name or tuple(route) in visited:
+                continue
+            visited.add(tuple(route))
+            info = contract(name, route[1:], parser)
+            queue.extend(next_args for next_args in info.get('help_args', {}).values()
+                         if next_args[:len(route)-2] == route[:-2])
+            path = '.'.join(route[:-2])
+            parameters = info.get('parameters', {})
+            origin = info.get('source', source)
+            if len(route) > 3:
+                yield dict(name=path, kind='command', summary=info.get('description') or parser.description,
+                           signature=' '.join(parameters), source=origin, lookup_args=route)
+            for key, rule in parameters.items():
+                if not key.startswith('--') or not rule.get('description') or key in ('--async', '--config'):
+                    continue
+                yield dict(name=path + '.' + key[2:], kind='option', summary=rule['description'],
+                           signature=key, source=origin, lookup_args=route)
+
+
+def discovery_rows():
+    from .cli import RUNTIME, handler, runtime_binding, runtime_options
+    from .contracts import CONTROL, RUN, help_args, native_fields, project_fields, project_source
+    from .cmd_docs import error_catalog
+    for code, entry in error_catalog(REPO).items():
+        yield dict(name=code, kind='error', summary=entry['message'], hint=entry['hint'],
+                   source=entry['source'], line=entry['line'], lookup_args=['api', code])
+    yield from command_rows()
+    for command in sorted(RUNTIME):
+        module = handler(command)
+        for key, domain in runtime_options(command).items():
+            custom = key in module.EXTRA or key in getattr(module, 'BINDINGS', {})
+            rule = runtime_binding(command, key, domain)
+            description = rule.get('description', '')
+            if key == 'input':
+                from .contracts import replay_help
+                description = replay_help()['note']
+            name = f'{command}.{key}'
+            yield dict(name=name, kind='option', summary=description or OPTION_TERMS.get(name, ''),
+                       signature=f'{key}={domain}', lookup_args=help_args(command, key),
+                       qualified_only=not custom and command != 'run',
+                       source=f'tools/nova_tools/cmd_{command}.py' if key in module.EXTRA else RUN)
+    for method, spec in native_fields(CONTROL).items():
+        yield dict(name='ctl.' + method, kind='control', summary=spec['description'], source=CONTROL,
+                   signature=json.dumps(spec['fields'], ensure_ascii=False), lookup_args=help_args('ctl', method))
+    for section, fields in project_fields().items():
+        for key, rule in fields.items():
+            if 'removed' in rule:
+                continue
+            name = f'nova.json.{section}.{key}'
+            yield dict(name=name, kind='setting', summary=rule.get('description', ''), source=project_source(section),
+                       signature=json.dumps(rule, ensure_ascii=False), lookup_args=['api', name])
+
+
+def lookup(query, **options):
+    if isinstance(query, str) and (query == 'nova.json' or query.startswith('nova.json.')) and not options:
+        return config_lookup(query)
+    result = typescript_lookup(query, **options)
+    if isinstance(query, list):
+        # Resolve mixed symbol, native and script settings in a single compiler pass.
+        for i, word in enumerate(query):
+            if not options and (word == 'nova.json' or word.startswith('nova.json.')):
+                result['results'][i] = config_lookup(word, result['results'][i])
+        rows = result['results']
+        result['unresolved'] = [r['query'] for r in rows if r['mode'] != 'exact' and
+                                (r['mode'] != 'project-config' or r.get('total') == 0)]
+        result['status'] = 'ok'
+        if result['unresolved']:
+            result['status'] = 'no-match' if all(r.get('total') == 0 for r in rows) else 'partial'
+    return result
+
+
+def typescript_lookup(query, **options):
+    node, tsc = node_exe(), tsc_js()
+    if not node or not tsc:
+        raise ValueError("local Node and TypeScript are required for API lookup")
+    library = REPO / "lib" / "nova"
+    queries = query if isinstance(query, list) else [query]
+    if not options.get('module') and not options.get('members') and any(
+            q.lower().startswith('search ') or not q.isascii() for q in queries):
+        from .api_discovery import search_plan
+        options['discovery'] = list(discovery_rows())
+        options['plans'] = [search_plan(q.removeprefix('search ').strip()) for q in queries]
+    payload = json.dumps({**options, "query": query, "batchLimit": BATCH_LIMIT,
+                          "entry": str((library / "index.ts").resolve()),
+                          "tsconfig": str((REPO / "lib" / "tsconfig.base.json").resolve()),
+                          "repoRoot": str(REPO.resolve())})
+    script = Path(__file__).with_name("api_lookup.cjs")
+    result = subprocess.run([str(node), str(script), str(tsc)],
+                            input=payload, encoding="utf-8", capture_output=True, timeout=60)
+    if result.returncode:
+        raise ValueError(result.stderr.strip() or f"TypeScript API lookup exited {result.returncode}")
+    return json.loads(result.stdout)
+
+
+def capability_map():
+    from .api_discovery import build_map
+    return build_map(typescript_lookup, discovery_rows)
+
+
+def discover_task(path, *, preview=False):
+    from .api_discovery import discover
+    return discover(Path(path), typescript_lookup, preview=preview)
+
+
+MODES = {'map': 'Show goals and local entry points. Runtime prerequisites are not execution evidence.',
+         'discover': 'Pair implementation and verification candidates for a local UTF-8 task file. No task commands are executed.',
+         'batch': f'Resolve up to {BATCH_LIMIT} symbols in one compiler pass.',
+         'search': 'Search declarations, commands, errors, runtime options and settings. Use command.option for a specific binding. Expand local source and live evidence with --source or --live. Local semantic.suggestions are approximate. NOVA_API_MODEL accepts a replacement NVEC1Q8 file or off.'}
+
+
+def command_parser(mode=''):
+    from .contracts import Parser
+    p = Parser(prog=('nova api ' + mode).strip(), description=MODES.get(mode,
+               'No arguments lists live modules. Query nova.json[.section.field], SYMBOL, Class.member, NV-... or use map / discover / search / batch.'))
+    if mode in ('map', 'discover'):
+        p.add_argument('--json', action='store_true', help='JSON is already the default')
+        if mode == 'discover':
+            p.add_argument('--task', type=Path, required=True, metavar='FILE', help='local UTF-8 requirements, one intent per line or sentence')
+        return p
+    p.add_argument('words', nargs='+' if mode else '*', metavar='SYMBOL' if mode != 'search' else 'WORD')
+    if mode == 'search':
+        p.add_argument('--source', action='store_true', help='show TypeScript declaration references plus project, engine, shader and test text')
+        p.add_argument('--project', metavar='DIR', help='include sources of this project (defaults to current or paired workspace project)')
+        p.add_argument('--live', action='store_true', help='read graphics.get fields and match shader paths to recorded programs and texture writers via perf.get sources=true')
+    if not mode:
+        p.add_argument('--members', metavar='SYMBOL', help='page through direct members, including inherited API')
+    p.add_argument('--module', metavar='NAME')
+    p.add_argument('--limit', type=int, help='1..100, default 20')
+    p.add_argument('--offset', type=int, help='zero-based result offset')
+    return p
+
+
+USAGE = command_parser().format_usage().strip()
+
+
+def help_topic(words, parser):
+    from .contracts import help_args
+    if words and words[0] in MODES:
+        return command_parser(words[0]), {}, {}, []
+    return parser, {}, {k: help_args('api', k) for k in MODES}, []
+
+
+def main(args):
+    rest = list(args.rest)
+    if len(rest) == 1 and rest[0].upper().startswith('NV-'):
+        from .cmd_docs import explain
+        return explain(rest[0])
+    try:
+        mode = rest.pop(0) if rest and rest[0] in MODES else ''
+        opts = vars(command_parser(mode).parse_intermixed_args(rest))
+        if mode in ('map', 'discover'):
+            try:
+                result = capability_map() if mode == 'map' else discover_task(opts['task'])
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                return summary('api', 'error', EXIT_ERROR, mode=mode, message=str(exc))
+            return summary('api', result.pop('status', 'ok'), 0, **result)
+        words = opts.pop('words')
+        project = opts.pop('project', None)
+        live = opts.pop('live', False)
+        source = opts.pop('source', False) or live or project is not None
+        if source and (opts.get('module') or not ' '.join(words).strip()):
+            raise ValueError('source evidence requires a nonempty query without --module')
+        if source and opts.get('limit') is None:
+            opts['limit'] = 5
+        options = {k: v for k, v in opts.items() if v is not None}
+        if not 1 <= options.get('limit', 20) <= 100 or not 0 <= options.get('offset', 0) <= 2**31 - 1:
+            raise ValueError(USAGE)
+        if 'members' in options and (words or 'module' in options):
+            raise ValueError('--members takes one symbol and optional pagination')
+        query = ' '.join(words).strip()
+        if mode == 'batch':
+            if len(words) > BATCH_LIMIT:
+                raise ValueError(MODES[mode])
+            query = words
+        elif mode == 'search':
+            query = 'search ' + query
+        if not query and options and not (options.get('module') or options.get('members')):
+            raise ValueError(USAGE)
+    except ValueError as exc:
+        return summary('api', 'usage-error', EXIT_USAGE, message=str(exc), usage=USAGE)
+    try:
+        if source:
+            from .api_sources import evidence, source_project
+            directory = source_project(project, live)
+            if directory:
+                options['project'] = str(directory)
+        result = lookup(query, **options)
+        if source:
+            result['evidence'] = evidence(query[7:], result, directory, live)
+            if page := result['next'].get('page'):
+                page.append('--live' if live else '--source')
+                if project:
+                    page.extend(['--project', project])
+            result['next'].pop('source', None)
+            if not live and 'project' in result['evidence']['indexes']:
+                result['next']['live'] = ['api', 'search', query[7:], '--live', '--project', result['evidence']['indexes']['project']['root']]
+        if result['mode'] == 'catalog':
+            result.update(usage=USAGE, tools='nova --help --json', runtime='nova ctl list',
+                          example='nova api --module scene', guide='ENGINE-GUIDE.md',
+                          expand='nova api --module NAME | --members SYMBOL | SYMBOL | map | discover --task FILE | search WORDS [--source|--live] | batch SYMBOL ...')
+        if result.get('match_type') == 'ambiguous':
+            result['status'] = 'ambiguous'
+        elif result.get('total') == 0 and result.get('semantic', {}).get('suggestions'):
+            result['status'] = 'suggestions'
+        if source and not result['total'] and (result['evidence']['groups'] or
+                result['evidence'].get('live', {}).get('presentation', {}).get('status') == 'matched'):
+            result['status'] = 'source-matches'
+        status = result.pop('status', 'no-match' if result.get('total') == 0 else 'partial' if result.get('partial') else 'ok')
+        return summary('api', status, 0, **result)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        return summary('api', 'error', EXIT_ERROR, message=str(exc))
