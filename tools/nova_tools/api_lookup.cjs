@@ -124,17 +124,56 @@ function detail(row) {
 }
 const hints = {"碰撞":"collision", "水波":"ocean", "灯光":"light", "光照":"light", "动画":"animation",
     "物理":"physics", "输入":"input", "声音":"audio", "材质":"material", "渲染":"render", "相机":"camera", lighting:"light"};
+// A declaration can contain a compound word split by other words in the request, or vice versa.
+// Return literal evidence only. Never join across punctuation or match a single Han character.
+function fragments(q, term) {
+    if (q.includes(term)) return [term];
+    const chars = [...term], parts = [];
+    for (let i = 0; i + 1 < chars.length; i++) {
+        let piece = chars[i] + chars[i+1];
+        if (!q.includes(piece)) continue;
+        let end = i + 2;
+        while (end < chars.length && q.includes(piece + chars[end])) piece += chars[end++];
+        parts.push(piece);
+        i = end - 2;
+    }
+    return parts;
+}
+function partialHits(q, pool) {
+    const aliases = Object.entries(hints).filter(([key]) => /\p{Script=Han}/u.test(key) && q.includes(key));
+    const candidates = [], locations = new Set(), supported = new Set();
+    for (const row of [...pool, ...(input.discovery || [])]) {
+        if (row.module === "nova-native" && input.module !== "nova-native") continue;
+        const terms = (row.doc || row.summary || "").match(/\p{Script=Han}{2,}/gu) || [];
+        for (const [key, name] of aliases) if (row.name.toLowerCase() === name) terms.push(key);
+        if (!terms.length) continue;
+        if (row.name.endsWith(".constructor") && byName.get(ownerOf(row.name))?.doc === row.doc) continue;
+        const parts = [...new Set(terms.flatMap(t => fragments(q,t)))];
+        if (!parts.length) continue;
+        const location = `${row.source}:${row.line}:${row.name.split(".").at(-1)}`;
+        if (locations.has(location)) continue;
+        locations.add(location);
+        const matched = parts.filter(t => !parts.some(other => other !== t && other.includes(t)));
+        const score = matched.reduce((n,t) => n + t.length ** 2 + Number(terms.includes(t)), 0);
+        const weak = matched.length === 1 && !terms.includes(matched[0]);
+        if (!weak) for (const t of matched) supported.add(t);
+        candidates.push({row, matched, score, weak});
+    }
+    // Suppress a lone substring if the same word has stronger evidence. Keep competing multi-term routes.
+    return candidates.filter(({matched, weak}) => !weak || !supported.has(matched[0]));
+}
 function query(text) {
     const raw = text.trim();
-    const search = /^search(?:\s|$)/i.test(raw);
+    const explicit = /^search(?:\s|$)/i.test(raw);
     const phrase = raw.replace(/^search(?:\s+|$)/i, "");
     const q = phrase.toLowerCase();
     const pool = input.members ? (children.get(input.members) || []) : input.module ? rows.filter(r => group(r) === input.module) : rows;
-    let matches = search ? [] : pool.filter(r => r.name === phrase);
-    if (!search && !matches.length) matches = pool.filter(r => r.name.toLowerCase() === q);
+    let matches = explicit ? [] : pool.filter(r => r.name === phrase);
+    if (!explicit && !matches.length) matches = pool.filter(r => r.name.toLowerCase() === q);
     const scope = seen.has(input.members) || matches.some(r => r.module === "nova-native") || input.module === "nova-native" ? "nova-native-types" : "nova-root-exports";
     const base = {query: raw, scope, typescript_version: version};
     if (matches.length) return {...base, mode:"exact", total: matches.length, matches:matches.map(detail)};
+    const search = explicit || /\p{Script=Han}/u.test(q);
     if (!search && phrase.includes(".") && children.has(ownerOf(phrase))) {
         return {...base, mode:"search", total:0, matches:[], next:{members:["api", "--members", ownerOf(phrase)]}};
     }
@@ -164,19 +203,8 @@ function query(text) {
             if (!scores.includes(0)) scored.push({row, score:scores.reduce((a,b) => a+b,0)});
         }
     }
-    // A longer unsegmented request may contain terms only present in declarations. Keep partial hits explicit.
-    if (search && !scored.length && /\p{Script=Han}/u.test(q)) {
-        const partial = new Set();
-        for (const row of [...pool, ...(input.discovery || [])]) {
-            if (row.module === "nova-native" && input.module !== "nova-native" && !input.members) continue;
-            const terms = (row.doc || row.summary || "").match(/\p{Script=Han}{2,}/gu) || [];
-            const matched = [...new Set(terms.filter(term => q.includes(term)))];
-            if (!matched.length) continue;
-            const location = `${row.source}:${row.line}:${row.name.split(".").at(-1)}`;
-            if (partial.has(location)) continue;
-            partial.add(location);
-            scored.push({row, matched, score:matched.reduce((n,t) => n+t.length,0)});
-        }
+    if (!scored.length && !input.members && /\p{Script=Han}/u.test(q)) {
+        scored.push(...partialHits(q, pool));
         if (scored.length) base.partial = true;
     }
     scored.sort((a,b) => b.score - a.score || a.row.name.localeCompare(b.row.name));

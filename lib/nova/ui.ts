@@ -108,7 +108,7 @@ export class UIDocument {
 const automaticLayers = new WeakSet<Renderer>();
 const textSurfaces = new Set<number>();
 
-/** Independent UI surface. Document ids, layout, input, time and GPU storage belong to the surface.
+/** Independent UI surface. RML text layout (字体排版) uses {@link UI.loadFont}. Document ids, layout, input, time and GPU storage belong to the surface.
  * Font registrations are shared until the last surface closes. Dispose each surface when done.
  * @example
  * ```ts
@@ -222,7 +222,7 @@ export class UI {
         return n;
     }
 
-    /** Loads a font. `path` is a project file, or `system:<file>` for a file of the Windows font folder. */
+    /** Loads a font for UI text (中文文字、字体回退). See {@link FontOptions.fallback}. `path` is a project file, or `system:<file>` for a file of the Windows font folder. */
     loadFont(path: string, options: FontOptions): void {
         native.uiLoadFont(this.surface, path, options.family, options.fallback ?? false, options.bold ?? false, options.italic ?? false);
     }

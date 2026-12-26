@@ -20,7 +20,7 @@ export type Vec3 = [number, number, number];
 /** A quaternion as `[x, y, z, w]`. */
 export type Quat = [number, number, number, number];
 
-/** Collision shape kinds of a body. */
+/** Collision shape kinds of a body (碰撞形状). */
 export type BodyShape = "box" | "sphere" | "capsule" | "cylinder" | "hull" | "mesh" | "refitMesh";
 /** How a body moves: never (static), by script (kinematic) or by the simulation (dynamic). */
 export type MotionType = "static" | "kinematic" | "dynamic";

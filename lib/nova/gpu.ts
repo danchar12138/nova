@@ -255,7 +255,8 @@ export interface TextureDesc {
     name?: string;
 }
 
-/** A GPU texture (GPU 纹理, 2D, array or 3D). Call dispose() when done. */
+/** A GPU texture (GPU 纹理, 2D, array or 3D). Use {@link GpuTexture.read} for raw bytes or
+ * {@link GpuTexture.readFloats} for float channels. Call dispose() when done. */
 export class GpuTexture extends GpuObject {
     /** Depth in texels, one for 2D textures. */
     readonly depth: number;
@@ -312,7 +313,7 @@ export class GpuTexture extends GpuObject {
         native.gpuClearTexture(this.id, color[0], color[1], color[2], color[3], depth);
     }
 
-    /** Read raw bytes at mip 0, first layer and slice (about two frames later). For packed floating-point
+    /** Read raw bytes (纹理数据读回) at mip 0, first layer and slice (about two frames later). For packed floating-point
      * pixels use {@link GpuTexture.readFloats}. Pass RGBA8 results to {@link encodePng} for export or cropping. */
     read(): Promise<TextureReadback> {
         this.alive("read");

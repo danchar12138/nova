@@ -19,7 +19,7 @@ TOOLS = {
     'ctl': 'List methods or control a running project',
     'asset': 'Inspect, validate, generate or cook assets',
     'world': 'Bake or measure height fields',
-    'record': 'Capture replay video (录制视频), mix audio or sample frames',
+    'record': 'Capture replay video (录制视频), include mixer audio when active (有声录像、音画合并) or sample frames',
     'shots': 'Capture project-defined views',
     'cinema': 'Render at fixed times',
     'look': 'Measure images or recorded frames',

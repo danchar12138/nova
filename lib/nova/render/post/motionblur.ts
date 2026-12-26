@@ -3,7 +3,7 @@ import { GpuSampler, createComputePipeline, createSampler, type ComputePipeline,
 import { PostEffect, type PostContext } from "../post";
 
 /**
- * Motion blur of moving objects and of camera motion, using the per-pixel motion vectors of the scene. The blur length is the distance a
+ * Motion blur (运动模糊) of moving objects and of camera motion, using the per-pixel motion vectors of the scene. The blur length is the distance a
  * pixel travelled during one frame times `shutter / frame time`: a 1/125 s shutter at 60 fps blurs by 0.48 of the per-frame motion, a
  * 1/30 s shutter at 60 fps by the full motion (the shutter fraction is limited to 1). Depth ordering keeps still objects sharp in front of
  * moving ones. Off by default; costs nothing for pixels where nothing moves.

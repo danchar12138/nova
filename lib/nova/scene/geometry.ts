@@ -173,7 +173,7 @@ export class BufferAttribute {
         changes.delete(this);
         invalidate(this);
     }
-    /** Publish in-place edits to all owners and {@link GpuGeometryCache} consumers, including Renderer.
+    /** Publish in-place edits (网格局部更新) to all owners and {@link GpuGeometryCache} consumers, including Renderer.
      * Start and count use zero-based vertex or index items. No needsUpdate or reset required.
      * See {@link GpuGeometryCache.uploadedBytes} or {@link Renderer.graphicsSnapshot} for upload costs.
      * Bounds and index groupings invalidate as for a full edit. Query published ranges with {@link BufferAttribute.changesSince}.
@@ -199,7 +199,7 @@ export class BufferAttribute {
         } else stamp(history, start, end, step);
         invalidate(this);
     }
-    /** Published item ranges (增量修改、版本追踪) since a saved version of this same attribute.
+    /** Published item ranges (顶点变化范围、索引修改范围、增量修改、版本追踪) since a saved version of this same attribute.
      * Sorted and disjoint. [] means no publications. null requires a full refresh (invalid version,
      * missing history or needsUpdate). Check attribute identity and {@link geometryLayoutVersion} separately.
      * Each query is independent. Save the new version after consuming the data. Unmarked CPU writes and direct

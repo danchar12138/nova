@@ -212,6 +212,40 @@ print(json.dumps(list(root['commands'])))
         self.assertIn('DirectionalShadowMaps', softness['matches'][0]['related'])
         self.assertEqual(hidden['matches'], [])
 
+    def test_natural_requests_distinguish_partial_evidence_from_complete_matches(self):
+        requests = ['修改了哪些顶点', '网格局部更新', '怎么录制带声音的视频', '移动相机', '画面远景闪烁',
+                    '怎么绘制中文文字', '查看碰撞形状', '运动模糊', '顶层谜题', '何以解忧', '如何全屏并录制带声音的视频']
+        results = cmd_api.lookup(requests + ['search ' + q for q in requests])['results']
+        for plain, explicit in zip(results, results[len(requests):]):
+            self.assertEqual(plain['matches'], explicit['matches'])
+            self.assertEqual(plain.get('partial'), explicit.get('partial'))
+            if plain.get('partial'):
+                for match in plain['matches']:
+                    self.assertTrue(match['matched'])
+                    for term in match['matched']:
+                        self.assertGreaterEqual(len(term), 2)
+                        self.assertIn(term, plain['query'])
+        changed, update, video, camera, temporal, text, shape, blur, short, unknown, compound = results[:len(requests)]
+        self.assertEqual(changed['matches'][0]['name'], 'BufferAttribute.changesSince')
+        self.assertEqual(set(changed['matches'][0]['matched']), {'修改', '顶点'})
+        self.assertEqual(update['matches'][0]['name'], 'BufferAttribute.markUpdated')
+        self.assertNotIn('partial', update)
+        self.assertEqual(video['matches'][0]['matched'], ['录制', '视频'])
+        self.assertEqual(video['matches'][0]['name'], 'record')
+        self.assertEqual([r['matches'][0]['name'] for r in [camera, temporal, text, shape, blur]],
+                         ['Camera', 'TemporalResolve', 'UI.loadFont', 'BodyShape', 'MotionBlur'])
+        self.assertEqual([short['total'], unknown['total']], [0, 0])
+        self.assertEqual({r['name'] for r in compound['matches']}, {'record', 'nova.json.window.mode'})
+        related = cmd_api.lookup('细线在远景看着总是闪烁')['matches']
+        self.assertTrue({'Renderer.antialiasing', 'TemporalResolve'} <= {m['name'] for m in related})
+        scoped = cmd_api.lookup(requests[2], module='scene')
+        self.assertEqual(scoped['matches'], [])
+        page = self.invoke('api', requests[-1], '--limit', '1')
+        self.assertEqual(page['result'], 'partial')
+        second = self.invoke(*page['next']['page'])
+        self.assertEqual(page['matches'] + second['matches'], compound['matches'])
+        self.assertIn('audio', self.invoke(*video['matches'][0]['lookup_args'])['bindings'])
+
     def test_search_routes_reach_the_declared_configuration_tool_and_api(self):
         start = self.invoke('api')['next']['config']
         self.assertEqual(self.invoke('run', '-h', '--json')['config_args'], start)

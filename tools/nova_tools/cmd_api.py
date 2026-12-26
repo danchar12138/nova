@@ -60,7 +60,8 @@ def lookup(query, **options):
         raise ValueError("local Node and TypeScript are required for API lookup")
     library = REPO / "lib" / "nova"
     queries = query if isinstance(query, list) else [query]
-    if not options.get('module') and not options.get('members') and any(q.lower().startswith('search ') for q in queries):
+    if not options.get('module') and not options.get('members') and any(
+            q.lower().startswith('search ') or not q.isascii() for q in queries):
         options['discovery'] = list(discovery_rows())
     payload = json.dumps({**options, "query": query, "batchLimit": BATCH_LIMIT,
                           "entry": str((library / "index.ts").resolve()),
