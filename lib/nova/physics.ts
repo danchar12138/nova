@@ -58,7 +58,7 @@ export interface Hit {
     normal: Vec3;
 }
 
-/** A body in the world. Created by `Physics.addBody`.
+/** Rigid body (刚体) owned by one physics simulation. Created by {@link Physics.addBody}.
  * @example const body: RigidBody = physics.addBody();
  */
 export class RigidBody {
@@ -267,7 +267,7 @@ export class Physics {
         onDispose(() => this.dispose());
     }
 
-    /** Creates a body and returns it. Static mesh inputs copy local XYZ (Float32Array, metres) and triangle
+    /** Create a rigid body with a collision shape (碰撞体). Dynamic bodies respond to gravity (重力) during simulation. Static mesh inputs copy local XYZ (Float32Array, metres) and triangle
      * indices (Uint32Array, zero-based) or ordinary arrays. Later edits do not update the body.
      * Choose shape "refitMesh" for {@link RigidBody.updateMesh} edits or {@link RigidBody.moveMesh} motion. It retains float32 positions,
      * face adjacency and a spatial index, accepts nondegenerate triangles only and preserves original triangle IDs.

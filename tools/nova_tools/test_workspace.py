@@ -34,6 +34,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn("third_party/potion/zh-en.nvec", sources)
         self.assertIn("third_party/potion/LICENSE", sources)
         self.assertIn("tools/nova_tools/api_vectors.cjs", sources)
+        self.assertIn("tools/nova_tools/api_references.cjs", sources)
         self.assertIn("ENGINE-GUIDE.md", sources)
         self.assertIn("third_party/_downloads/typescript/package/lib/typescript.js", sources)
         self.assertFalse(any(p.endswith(("/tsc", "/tsc.js", "/_tsc.js")) for p in sources))

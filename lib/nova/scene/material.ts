@@ -35,7 +35,7 @@ export class Material {
     type = "Material";
     /** Which faces are drawn: FrontSide (0), BackSide (1) or DoubleSide (2). */
     side: Side = FrontSide;
-    /** Draw with alpha blending, sorted back to front after the opaque objects. */
+    /** Alpha blending (半透明材质). Transparent objects draw back to front after opaque objects. */
     transparent = false;
     /** Alpha multiplier (needs `transparent = true` to blend). */
     opacity = 1;
@@ -138,6 +138,7 @@ export class MeshBasicMaterial extends Material {
 export class MeshStandardMaterial extends Material {
     readonly isMeshStandardMaterial = true;
     color = new Color(0xffffff);
+    /** Surface roughness (表面粗糙度), multiplied by the green channel of {@link MeshStandardMaterial.roughnessMap}. */
     roughness = 1;
     metalness = 0;
     map: Texture | null = null;

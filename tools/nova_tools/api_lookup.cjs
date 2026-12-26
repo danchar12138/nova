@@ -6,10 +6,8 @@ const crypto = require("node:crypto");
 const input = JSON.parse(fs.readFileSync(0, "utf8"));
 const rootPath = path.resolve(input.repoRoot);
 const references = text => [...new Set(text.match(/[A-Za-z_$][\w$]*/g) || [])];
-const cache = path.join(rootPath, "build", "cache", "api.idx");
 const hash = bytes => crypto.createHash("sha256").update(bytes).digest("hex");
 const compiler = path.resolve(process.argv[2]);
-const indexer = require.resolve("./api_index.cjs");
 function fingerprint(file) {
     try { return hash(fs.readFileSync(file)); } catch { return null; }
 }
@@ -17,13 +15,15 @@ function kind(file) {
     const stat = fs.statSync(file, {throwIfNoEntry:false});
     return stat?.isDirectory() ? "dir" : stat?.isFile() ? "file" : "missing";
 }
-function current(manifest) {
-    return manifest.root === rootPath && manifest.entry === input.entry && manifest.tsconfig === input.tsconfig &&
-        manifest.compiler === compiler && manifest.node === process.version &&
-        manifest.files.every(([file, digest]) => fingerprint(file) === digest) &&
-        manifest.probes.every(([file, type]) => kind(file) === type);
-}
-function load() {
+function load(cache, indexer, config, build) {
+    function current(manifest) {
+        return manifest.root === rootPath && manifest.entry === input.entry && manifest.tsconfig === config &&
+            manifest.compiler === compiler && manifest.node === process.version && manifest.indexer === indexer &&
+            manifest.files.every(([file, digest]) => fingerprint(file) === digest) &&
+            manifest.probes.every(([file, type]) => kind(file) === type) &&
+            manifest.scans.every(([args, names]) => JSON.stringify(require(compiler).sys.readDirectory(
+                ...args.map(a => a === null ? undefined : a))) === names);
+    }
     try {
         const text = fs.readFileSync(cache, "utf8"), body = text.slice(65);
         if (hash(body) === text.slice(0,64)) {
@@ -33,10 +33,15 @@ function load() {
     } catch { /* absent, partial or unreadable cache: compile directly */ }
     const files = new Map([__filename, indexer, compiler].map(file => [file,fingerprint(file)]));
     const probes = new Map();
-    const ts = require(compiler);
-    for (const key of ["readFile", "fileExists", "directoryExists"]) {
-        const original = ts.sys[key];
+    const ts = require(compiler), originals = {}, scans = [];
+    for (const key of ["readFile", "fileExists", "directoryExists", "readDirectory"]) {
+        const original = originals[key] = ts.sys[key];
         ts.sys[key] = (name, ...args) => {
+            if (key === "readDirectory") {
+                const names = original(name, ...args);
+                scans.push([[name, ...args], JSON.stringify(names)]);
+                return names;
+            }
             const file = path.resolve(name);
             if (key === "readFile") {
                 if (!files.has(file)) files.set(file, fingerprint(file));
@@ -44,10 +49,12 @@ function load() {
             return original(name, ...args);
         };
     }
-    const index = require(indexer)(ts, input, rootPath, references);
+    let index;
+    try { index = build(require(indexer), ts); }
+    finally { Object.assign(ts.sys, originals); }
     const temp = `${cache}.${process.pid}.tmp`;
     try {
-        const manifest = {root:rootPath, entry:input.entry, tsconfig:input.tsconfig, compiler,
+        const manifest = {root:rootPath, entry:input.entry, tsconfig:config, compiler, indexer, scans,
             node:process.version, files:[...files], probes:[...probes]};
         if (current(manifest)) {
             fs.mkdirSync(path.dirname(cache), {recursive:true});
@@ -59,7 +66,8 @@ function load() {
     finally { try { fs.unlinkSync(temp); } catch {} }
     return index;
 }
-const {rows, settings, version, nativeNames} = load();
+const {rows, settings, version, nativeNames} = load(path.join(rootPath, "build/cache/api.idx"),
+    require.resolve("./api_index.cjs"), input.tsconfig, (build, ts) => build(ts, input, rootPath, references));
 const renderPath = "nova.json.render";
 const settingByName = new Map(settings.map(row => [row.name, row]));
 if (input.discovery) {
@@ -181,11 +189,13 @@ function semantic(text, scored, base, limit) {
         const {nearest, ...info} = vectors;
         base.semantic = info;
         if (!nearest) return;
-        const ranked = nearest(text);
+        const {ranked, symbol} = nearest(text);
         if (text.length > 1024) info.truncated = true;
         const matches = new Map(scored.map(m => [m.row, m]));
         info.suggestions = [];
-        for (const {row, score} of ranked) {
+        const cutoff = Math.max(0.45, (ranked[0]?.score ?? 0) - 0.1);
+        const suggestions = !scored.length || base.partial || /\s/.test(text);
+        for (const {row, score, via} of ranked) {
             const match = matches.get(row);
             if (match) {
                 match.similarity = Number(score.toFixed(3));
@@ -193,9 +203,16 @@ function semantic(text, scored, base, limit) {
             }
             // Weak associations stay out of the output. Limit alternatives
             // to a small neighborhood of the strongest candidate.
-            if (score < Math.max(0.45, ranked[0].score - 0.1) || info.suggestions.length >= Math.min(3, limit)) continue;
-            if (scored.length && !base.partial && !/\s/.test(text)) continue;
-            info.suggestions.push({name:row.name, similarity:Number(score.toFixed(3)),
+            if (score < cutoff || info.suggestions.length >= Math.min(3, limit)) continue;
+            if (!suggestions) continue;
+            add(row, via, score);
+        }
+        if (symbol && symbol.score >= cutoff && !matches.has(symbol.row) && info.suggestions.length < limit &&
+            suggestions && !info.suggestions.some(s => s.name === symbol.row.name)) {
+            add(symbol.row, symbol.via, symbol.score);
+        }
+        function add(row, via, score) {
+            info.suggestions.push({name:row.name, via, similarity:Number(score.toFixed(3)),
                 lookup_args:row.lookup_args || ['api', row.name], source:row.source, line:row.line,
                 summary:(row.doc || row.summary || '').split(/\r?\n|(?<=[.!?])\s/)[0].slice(0, 150)});
         }
@@ -264,7 +281,9 @@ function query(text) {
     }
     const offset = input.offset ?? 0, limit = input.limit ?? 20;
     if (search && tokens.length && !input.module && !input.members) semantic(phrase, scored, base, limit);
-    scored.sort((a,b) => b.score - a.score || (b.similarity || 0) - (a.similarity || 0) || a.row.name.localeCompare(b.row.name));
+    // Never let term frequency or a similar embedding outrank an exact qualified name.
+    const exact = row => row.name.toLowerCase() === q || (row.kind === "control" && row.name.slice(4) === q);
+    scored.sort((a,b) => Number(exact(b.row)) - Number(exact(a.row)) || b.score - a.score || (b.similarity || 0) - (a.similarity || 0) || a.row.name.localeCompare(b.row.name));
     matches = scored.slice(offset, offset + limit).map(({row,matched,similarity}) => row.lookup_args ? {...row,matched,similarity} : ({
         matched, similarity,
         lookup_args: ["api", row.name], name: row.name, kind: row.kind, module: row.module, source: row.source, line: row.line,
@@ -275,6 +294,10 @@ function query(text) {
     const next_offset = offset + limit < scored.length ? offset + limit : null;
     const next = {catalog:["api"]};
     if (phrase && !input.module && !input.members) next.source = ["api", "search", phrase, "--source"];
+    if (matches.length && matches[0].name === phrase && byName.has(phrase)) {
+        const types = references(byName.get(phrase).signature).filter(name => name !== phrase && /^[A-Z]/.test(name) && roots.has(name));
+        if (types.length) matches[0].related_types = types.slice(0,3);
+    }
     if (next_offset !== null) next.page = ["api", ...(input.module ? ["--module", input.module] : []),
         ...(input.members ? ["--members", input.members] : []), ...(raw ? raw.split(/\s+/) : []),
         "--offset", String(next_offset), "--limit", String(limit)];
@@ -287,4 +310,15 @@ let result;
 if (Array.isArray(input.query)) {
     result = {mode:"batch", results:input.query.map(query)};
 } else result = input.query || input.module || input.members ? query(input.query || "") : catalog();
+if (input.project && result.mode === "search") {
+    try {
+        const config = path.join(input.project, "tsconfig.json");
+        const indexer = require.resolve("./api_references.cjs");
+        const uses = load(path.join(input.project, ".nova/cache/api.refs"), indexer, config,
+            (build, ts) => build.index(ts, config, rootPath));
+        result.references = require(indexer).select(uses, rows, result, input.query.slice(7));
+    } catch (error) {
+        result.references = {status:"unavailable", reason:error.message.slice(0,240)};
+    }
+}
 process.stdout.write(JSON.stringify(result));

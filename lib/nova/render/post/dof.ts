@@ -3,7 +3,7 @@ import { createComputePipeline, type ComputePipeline, type GpuTexture } from "..
 import { PostEffect, type PostContext } from "../post";
 
 /**
- * Depth of field from the physical camera (`renderer.physicalCamera`): the circle of confusion of a point at distance S2 is
+ * Depth of field (景深) from the physical camera (`renderer.physicalCamera`): the circle of confusion of a point at distance S2 is
  * `c = f^2 / (N (S1 - f)) * |S2 - S1| / S2` on the sensor (f focal length, N aperture f-number, S1 focus distance), converted to pixels
  * with the sensor width. Points in front of the focus plane blur over what is behind them (near field, with a soft edge); points behind
  * it blur without bleeding over sharp objects in front (far field). The sky is at infinity. The aperture can be round or a polygon of

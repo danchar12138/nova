@@ -507,7 +507,7 @@ export class EditableMesh {
         return new EditableMesh(vertices, [front, back, ...walls(vertices, bottom, top, 2)]);
     }
 
-    /** Combine this closed solid with another using a robust manifold Boolean. Returns a new mesh and leaves both inputs unchanged.
+    /** Boolean union, subtraction or intersection of closed solid meshes (布尔并集、差集、交集). Returns a new mesh and leaves both inputs unchanged.
      * Supported operations are `union`, `subtract` (this minus other) and `intersect`. Every resulting face records its
      * source mesh and source face in `toGeometry()` attributes, with the material slot and corner UVs inherited from that operand.
      * Skinned operands need a shared palette. Barycentric weights are accumulated by joint ID.

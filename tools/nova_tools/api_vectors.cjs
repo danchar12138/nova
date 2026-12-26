@@ -98,18 +98,28 @@ function create(root, rows, override = process.env.NOVA_API_MODEL) {
         if (unique.has(key) || row.name.endsWith('.constructor')) continue;
         unique.add(key);
         entries.push(row);
-        texts.push(row.name + ' ' + summary);
+        // Preserve symbol-only retrieval when a long first sentence dilutes the API name.
+        texts.push(row.name, row.name + ' ' + summary);
     }
     const key = digest(JSON.stringify([digest(fs.readFileSync(__filename)), pin, texts]));
     const data = matrix(path.join(root, 'build/cache/api.vectors'), key, texts, model);
     function nearest(text) {
         const q = model.encode(text.slice(0, 1024)), ranked = [];
+        let symbol;
         for (let i = 0; i < entries.length; i++) {
-            let sim = 0;
-            for (let k = 0; k < dim; k++) sim += q[k] * data[i * dim + k];
-            if (sim > 0) ranked.push({row:entries[i], score:sim});
+            let name = 0, described = 0;
+            const start = 2 * i * dim;
+            for (let k = 0; k < dim; k++) {
+                name += q[k] * data[start + k];
+                described += q[k] * data[start + dim + k];
+            }
+            if (described > 0) ranked.push({row:entries[i], score:described, via:'symbol+summary'});
+            if (name > 0 && (!symbol || name > symbol.score)) symbol = {row:entries[i],score:name,via:'symbol'};
         }
-        return ranked.sort((a,b) => b.score - a.score);
+        // The best bare name is an independent fallback. Similar short names must never
+        // crowd out the contextual matches, or raise their acceptance threshold.
+        ranked.sort((a,b) => b.score - a.score);
+        return {ranked, symbol};
     }
     return {status:'ready', model:override ? path.basename(file) : component.name, pin, dim, nearest};
 }

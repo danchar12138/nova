@@ -112,7 +112,7 @@ export class AudioBus {
     /** Silences the bus without losing its volume. */
     get muted(): boolean { return this.mute; }
     set muted(m: boolean) { this.mute = m; this.apply(0.02); }
-    /** Moves the volume to `volume` linearly over `seconds`. */
+    /** Ramp audio bus gain (总线增益渐变) linearly to `volume` over `seconds`. */
     fade(volume: number, seconds: number): void {
         this.vol = Math.max(0, volume);
         this.apply(seconds);
@@ -121,7 +121,7 @@ export class AudioBus {
     get gain(): number { return this.mute ? 0 : this.vol * this.duckGain; }
     /** Number of sources playing on this bus and its child buses. */
     get active(): number { return native.audioBusActive(this.handle); }
-    /** A fixed reverb on the bus (null removes it). Reverb zones add to it while the listener is inside them. */
+    /** Fixed room reverb (房间混响) on this bus. Set null to remove it. Reverb zones add to it while the listener is inside them. */
     get reverb(): ReverbSettings | null { return this.rev; }
     set reverb(r: ReverbSettings | null) { this.rev = r; this.applyReverb(0.25); }
 
@@ -196,6 +196,7 @@ export class AudioSource {
         this.pos = p;
         native.audioSetPosition(this.handle, p);
     }
+    /** Linear gain on this playing source. Bus and master levels also affect the output. */
     set volume(v: number) { native.audioSetVolume(this.handle, v); }
     set pitch(v: number) { native.audioSetPitch(this.handle, v); }
     /** The values the mixer applies right now. */

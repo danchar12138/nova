@@ -116,6 +116,10 @@ def terms(query, result):
     # neighbor never masquerades as an exact reference or a type-checked call site.
     words = {query.lower(): 'literal'}
     rows = result['matches'][:3] or result.get('semantic', {}).get('suggestions', [])[:2]
+    if rows and rows[0]['name'] == query:
+        rows = rows[:1]
+        for name in rows[0].get('related_types', []):
+            words.setdefault(name.lower(), 'related type ' + name)
     for row in rows:
         name = row['name']
         for part in (name, name.split('.')[-1]):
@@ -171,7 +175,7 @@ def live_graphics(project, words):
     return dict(data, status='observed' if fields else 'no-related-field', frame=graphics.get('frame'), fields=fields)
 
 
-def evidence(query, result, directory=None, live=False):
+def source_project(directory, live):
     project = Path(directory).resolve() if directory else Path.cwd()
     if not directory and not (project / 'nova.json').is_file():
         project = REPO.parent / 'project' if LOCAL_TOOLS else None
@@ -181,6 +185,10 @@ def evidence(query, result, directory=None, live=False):
         project = None
     if live and not project:
         raise ValueError('--live requires a project with nova.json, pass --project DIR')
+    return project
+
+
+def evidence(query, result, project, live):
     words = terms(query, result)
     groups, indexes = {}, {}
     candidates = {}
@@ -201,10 +209,12 @@ def evidence(query, result, directory=None, live=False):
         chosen = list(first.values())[:2]
         chosen.extend(h for h in ordered[:3] if h not in chosen)
         found[kind] = dict(lines=len(hits), snippets=[h[-1] for h in chosen[:3]])
-    report = dict(scope='Static text matches only. Paths relative to index roots. No execution or causality inferred.',
+    report = dict(scope='Groups are text matches. References use TypeScript declarations. Neither implies execution. Paths relative to index roots.',
                   indexes=indexes, groups=found,
                   coverage=dict(engine_tests=(REPO / 'tests').is_dir(), native_source=(REPO / 'engine/app/src/run.cpp').is_file(),
                                 project=bool(project)))
+    if 'references' in result:
+        report['references'] = result.pop('references')
     if live:
         report['live'] = live_graphics(project, words)
     return report

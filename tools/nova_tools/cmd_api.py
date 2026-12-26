@@ -62,9 +62,12 @@ def config_lookup(query, script=None):
 
 def discovery_rows():
     from .cli import TOOLS
-    from .contracts import help_args, project_fields, project_source
+    from .contracts import CONTROL, help_args, native_fields, project_fields, project_source
     for key, purpose in TOOLS.items():
         yield dict(name=key, kind='command', summary=purpose, source='tools/nova_tools/cli.py', lookup_args=help_args(key))
+    for method, spec in native_fields(CONTROL).items():
+        yield dict(name='ctl.' + method, kind='control', summary=spec['description'], source=CONTROL,
+                   signature=json.dumps(spec['fields'], ensure_ascii=False), lookup_args=help_args('ctl', method))
     for section, fields in project_fields().items():
         for key, rule in fields.items():
             if 'removed' in rule:
@@ -122,7 +125,7 @@ def command_parser(mode=''):
                'No arguments lists live modules. Query nova.json[.section.field], SYMBOL, Class.member, NV-... or use search / batch.'))
     p.add_argument('words', nargs='+' if mode else '*', metavar='SYMBOL' if mode != 'search' else 'WORD')
     if mode == 'search':
-        p.add_argument('--source', action='store_true', help='show matching project, engine, shader and test lines')
+        p.add_argument('--source', action='store_true', help='show TypeScript declaration references plus project, engine, shader and test text')
         p.add_argument('--project', metavar='DIR', help='include sources of this project (defaults to current or paired workspace project)')
         p.add_argument('--live', action='store_true', help='also read related graphics.get fields from the running project')
     if not mode:
@@ -176,10 +179,14 @@ def main(args):
     except ValueError as exc:
         return summary('api', 'usage-error', EXIT_USAGE, message=str(exc), usage=USAGE)
     try:
+        if source:
+            from .api_sources import evidence, source_project
+            directory = source_project(project, live)
+            if directory:
+                options['project'] = str(directory)
         result = lookup(query, **options)
         if source:
-            from .api_sources import evidence
-            result['evidence'] = evidence(query[7:], result, project, live)
+            result['evidence'] = evidence(query[7:], result, directory, live)
             if page := result['next'].get('page'):
                 page.append('--live' if live else '--source')
                 if project:

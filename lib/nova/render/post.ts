@@ -66,7 +66,7 @@ export interface PhysicalCameraSettings {
     shutter: number;
     /** Sensor sensitivity (ISO). */
     iso: number;
-    /** Distance of the plane in perfect focus, meters. */
+    /** Lens focus distance (镜头对焦距离) in meters. Objects on this plane stay sharp in {@link DepthOfField}. */
     focusDistance: number;
     /** Sensor width in millimeters (36 = full frame). */
     sensorWidth: number;

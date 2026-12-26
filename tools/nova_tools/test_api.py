@@ -71,10 +71,56 @@ class SourceEvidenceTests(unittest.TestCase):
             self.assertEqual(evidence['groups']['project']['snippets'][0]['line'], 2)
             self.assertEqual(evidence['live']['fields'], {'volumetricFog': False})
             self.assertEqual(evidence['live']['frame'], 9)
+            self.assertEqual(evidence['references']['status'], 'unavailable')
             client.call.assert_called_once_with('graphics.get')
+            exact = invoke('Renderer.fog', '--limit', '1', '--project', folder, '--live')
+            self.assertEqual(exact['evidence']['live']['fields'], {'volumetricFog': False})
             connect.side_effect = CtlError(-1, 'offline')
             live = invoke('体积雾', '--project', folder, '--live')['evidence']['live']
             self.assertEqual(live['status'], 'unavailable')
+
+    def test_typed_references_follow_imports_and_reject_same_spelling(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'nova.json').write_text('{}')
+            config = root / 'tsconfig.json'
+            config.write_text(json.dumps({'extends': (cmd_api.REPO / 'lib/tsconfig.base.json').as_posix(), 'include': ['*.ts']}))
+            (root / 'bridge.ts').write_text('export { Renderer as Target } from "nova";')
+            code = ('import { Target as View } from "./bridge";\n'
+                    'const other = {fog: 42}; console.log(other.fog);\n'
+                    'const r = new View(); r.fog.enabled = true;\n'
+                    'const f = r["fog"];')
+            file = root / 'main.ts'
+            file.write_text(code)
+            def refs(term='Renderer.fog'):
+                return lookup('search ' + term, project=folder)['references']
+            data = refs()
+            hit, = data['hits']
+            self.assertEqual(hit['declaration']['name'], 'Renderer.fog')
+            self.assertEqual([(i['path'], i['line']) for i in hit['examples']], [('main.ts', 3), ('main.ts', 4)])
+            cache = root / '.nova/cache/api.refs'
+            saved = cache.stat().st_mtime_ns
+            constructor, = refs('Renderer')['hits']
+            self.assertEqual(constructor['examples'][0]['role'], 'new')
+            self.assertEqual(saved, cache.stat().st_mtime_ns)
+            copy = root / 'extra.ts'
+            copy.write_text(code)
+            self.assertEqual(refs()['hits'][0]['total'], 4)
+            copy.unlink()
+            bridge = root / 'bridge.ts'
+            stamp = bridge.stat().st_mtime_ns
+            bridge.write_text('export class Target {fog = {enabled:false}}')
+            os.utime(bridge, ns=(stamp, stamp))
+            self.assertEqual(refs()['status'], 'no-reference')
+            config.write_text('{')
+            self.assertEqual(refs()['status'], 'unavailable')
+
+    def test_control_methods_use_live_contracts(self):
+        from .cmd_ctl import methods
+        for method in ('time.pause', 'state.restore'):
+            row = lookup('search ' + method)['matches'][0]
+            self.assertEqual(row['lookup_args'], ['ctl', method, '-h', '--json'])
+            self.assertEqual(row['summary'], methods()[method]['description'])
 
     def test_saved_control_snapshot_accepts_powershell_redirect(self):
         from . import cmd_ctl
@@ -148,8 +194,16 @@ class ApiLookupTests(unittest.TestCase):
                     hits.add(question)
             return hits
         literal, hybrid = measure('off'), measure('')
-        self.assertGreaterEqual(len(hybrid), 17, sorted(questions.keys() - hybrid))
+        self.assertGreaterEqual(len(hybrid), 22, sorted(questions.keys() - hybrid))
         self.assertTrue(literal <= hybrid, sorted(literal - hybrid))
+
+    def test_opposite_input_edges_and_cross_domain_ambiguity(self):
+        queries = {'按键抬起':'input.wasReleased', '按键按下':'input.wasPressed', '半透明材质':'Material.transparent',
+                   '镜头对焦距离':'focusDistance', 'mesh subtraction':'EditableMesh.boolean', 'pause simulation':'ctl.time.pause',
+                   'ramp audio gain':'AudioBus.fade', 'surface roughness':'MeshStandardMaterial.roughness'}
+        results = lookup(['search ' + q for q in queries])['results']
+        for question, result in zip(queries, results):
+            self.assertTrue(result['matches'][0]['name'].endswith(queries[question]), question)
 
     def test_vector_override_disable_and_corruption_preserve_symbol_lookup(self):
         import struct

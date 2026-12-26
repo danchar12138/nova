@@ -188,7 +188,9 @@ export class Synth {
     lowpass(src: SynthInput, cutoff: SynthInput, q: SynthInput = 0.707): SynthNode { return new Biquad(this, src, "lowpass", cutoff, q); }
     highpass(src: SynthInput, cutoff: SynthInput, q: SynthInput = 0.707): SynthNode { return new Biquad(this, src, "highpass", cutoff, q); }
     bandpass(src: SynthInput, center: SynthInput, q: SynthInput = 2): SynthNode { return new Biquad(this, src, "bandpass", center, q); }
+    /** Feedback delay (延迟回声). `seconds` rounds to whole samples, minimum one. `mix` is the delayed fraction. */
     delay(src: SynthInput, seconds: number, feedback = 0.35, mix = 0.4): SynthNode { return new Delay(this, src, seconds, feedback, mix); }
+    /** Synthesized reverberation (混响) on a mono signal. `decaySeconds` controls the tail. */
     reverb(src: SynthInput, decaySeconds = 1.5, wet = 0.3): SynthNode { return new Reverb(this, src, decaySeconds, wet); }
     /** Soft clipper (tanh), for drive and to keep the peak below 1. */
     softClip(src: SynthInput, drive = 1): SynthNode { return new Func(this, () => Math.tanh(this.read(src) * drive)); }

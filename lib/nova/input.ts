@@ -149,15 +149,15 @@ export function setUiTextFocus(focused: boolean): void {
 
 /** Current frame input state, including keyboard (键盘), mouse and gamepad. */
 export const input = {
-    /** True while the key is held. Enter/Esc alias Return/Escape; Shift/Ctrl/Control/Alt match either side. */
+    /** True while the key is held (按键持续按住). Enter/Esc alias Return/Escape; Shift/Ctrl/Control/Alt match either side. */
     isDown(key: string): boolean {
         return keyState(down, key);
     },
-    /** True on a key press. For Shift/Ctrl/Control/Alt, true only when the group first becomes held. */
+    /** True on the key-down edge (按键按下). For Shift/Ctrl/Control/Alt, true only when the group first becomes held. */
     wasPressed(key: string): boolean {
         return keyState(pressed, key);
     },
-    /** True on a key release. For Shift/Ctrl/Control/Alt, true only when the last held side is released. */
+    /** True on the key release edge (按键抬起). For Shift/Ctrl/Control/Alt, true only when the last held side is released. */
     wasReleased(key: string): boolean {
         return keyState(released, key);
     },

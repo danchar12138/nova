@@ -27,7 +27,7 @@ export class Camera extends Object3D {
     }
 }
 
-/** A perspective camera. `fov` is the vertical field of view in degrees (like Three.js). */
+/** Perspective camera (透视投影). `fov` is the vertical field of view (垂直视野角度) in degrees. After edits call {@link PerspectiveCamera.updateProjectionMatrix}. */
 export class PerspectiveCamera extends Camera {
     readonly isPerspectiveCamera = true;
 

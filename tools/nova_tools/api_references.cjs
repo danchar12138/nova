@@ -1,0 +1,92 @@
+// Bind project uses to the same declaration coordinates as api_index. Never execute project code.
+const path = require('node:path');
+const relative = (root, file) => path.relative(root, file.fileName).split(path.sep).join('/');
+const key = (file, line, column) => `${file}:${line}:${column}`;
+
+function index(ts, config, root) {
+    const project = path.dirname(config);
+    const errors = [];
+    const parsed = ts.getParsedCommandLineOfConfigFile(config, {noEmit:true},
+        {...ts.sys, onUnRecoverableConfigFileDiagnostic: d => errors.push(d)});
+    const error = errors[0] || parsed?.errors[0];
+    if (error) throw Error(ts.flattenDiagnosticMessageText(error.messageText, ' '));
+    const program = ts.createProgram({rootNames:parsed.fileNames, options:parsed.options, projectReferences:parsed.projectReferences});
+    const checker = program.getTypeChecker();
+    const uses = {};
+    let files = 0;
+    let imported = false, syntaxErrors = 0;
+    for (const file of program.getSourceFiles()) {
+        const source = relative(root, file);
+        if (source === 'lib/nova/index.ts') imported = true;
+        if (file.isDeclarationFile || source.startsWith('lib/nova/')) continue;
+        const name = relative(project, file);
+        if (name.startsWith('../') || path.isAbsolute(name) || /(^|\/)(node_modules|\.nova)\//.test(name)) continue;
+        files++;
+        syntaxErrors += program.getSyntacticDiagnostics(file).length;
+        const lines = file.text.split(/\r\n?|\n|\u2028|\u2029/);
+        function add(node, declaration, role) {
+            const src = declaration.getSourceFile(), origin = relative(root, src);
+            if (!origin.startsWith('lib/nova/') && origin !== 'types/nova-native.d.ts') return;
+            const at = src.getLineAndCharacterOfPosition(declaration.getStart(src));
+            const id = key(origin, at.line + 1, at.character + 1);
+            const {line,character} = file.getLineAndCharacterOfPosition(node.getStart(file));
+            const text = lines[line], start = Math.max(0, character - 72);
+            const bucket = uses[id] ??= {total:0, examples:[]};
+            bucket.total++;
+            // Keep runtime expressions ahead of imports and type-only uses, even in large projects.
+            const rank = role === 'import' || role === 'type' ? 1 : 0;
+            if (bucket.examples.length >= 3 && rank >= bucket.examples[2].rank) return;
+            if (bucket.examples.some(item => item.path === name && item.line === line+1 && item.rank <= rank)) return;
+            bucket.examples.push({path:name, line:line+1, column:character+1, role, rank,
+                text:text.slice(start, start+220).trim(), truncated:start>0 || text.length>220});
+            bucket.examples.sort((a,b) => a.rank-b.rank);
+            bucket.examples.length = Math.min(3,bucket.examples.length);
+        }
+        function visit(node) {
+            const p = node.parent;
+            if (ts.isIdentifier(node) || (ts.isStringLiteral(node) && ts.isElementAccessExpression(p) && p.argumentExpression === node)) {
+                if (ts.isImportSpecifier(p) && p.propertyName === node) return;
+                let symbol = checker.getSymbolAtLocation(node);
+                if (symbol?.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+                // A union of unrelated properties cannot establish a unique origin.
+                const declarations = symbol?.declarations;
+                if (declarations?.length && declarations.every(d => d.parent === declarations[0].parent)) {
+                    const expr = (ts.isPropertyAccessExpression(p) && p.name === node) ||
+                        (ts.isElementAccessExpression(p) && p.argumentExpression === node) ? p : node;
+                    const owner = expr.parent;
+                    const construct = ts.isNewExpression(owner) && owner.expression === expr;
+                    const role = ts.isImportSpecifier(p) || ts.isExportSpecifier(p) || ts.isImportClause(p) ? 'import' :
+                        construct ? 'new' : ts.isCallExpression(owner) && owner.expression === expr ? 'call' :
+                        ts.isTypeNode(owner) ? 'type' : 'reference';
+                    add(node, declarations[0], role);
+                    if (construct) {
+                        const ctor = checker.getResolvedSignature(owner)?.getDeclaration();
+                        if (ctor && ts.isConstructorDeclaration(ctor)) add(node, ctor, 'new');
+                    }
+                }
+            }
+            ts.forEachChild(node, visit);
+        }
+        visit(file);
+    }
+    return {uses, files, imported, syntaxErrors};
+}
+
+function select(index, rows, result, phrase) {
+    const exact = rows.filter(row => row.name === phrase);
+    const selected = exact.length ? exact : [...result.matches, ...(result.semantic?.suggestions || [])].slice(0,5);
+    const seen = new Set(), hits = [];
+    for (const item of selected) {
+        const row = exact.length ? item : rows.find(r => r.name === item.name && r.source === item.source && r.line === item.line);
+        if (!row) continue;
+        const id = key(row.source,row.line,row.column), bucket = index.uses[id];
+        if (!bucket || seen.has(id)) continue;
+        seen.add(id);
+        hits.push({declaration:{name:row.name,path:row.source,line:row.line,column:row.column}, total:bucket.total,
+            examples:bucket.examples.map(({rank,...use}) => use)});
+    }
+    return {status:index.syntaxErrors ? 'partial' : hits.length ? 'resolved' : 'no-reference',
+        scope:'Static declaration identity in project tsconfig. No type validation or execution implied.',
+        files:index.files, uses_engine_entry:index.imported, syntax_errors:index.syntaxErrors, hits};
+}
+module.exports = {index,select};

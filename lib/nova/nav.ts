@@ -83,7 +83,7 @@ export interface Path {
     length: number;
 }
 
-/** A baked navigation mesh. */
+/** A baked navigation mesh (导航网格) of walkable surfaces. Use {@link NavMesh.findPath} for routes. */
 export class NavMesh {
     /** Handle of the native mesh. */
     readonly id: number;
@@ -136,7 +136,7 @@ export class NavMesh {
         native.navRemoveObstacle(this.id, id);
     }
 
-    /** Shortest path (寻路、绕开障碍物); each end is snapped to the mesh within `extents` (default 2 x 4 x 2 m). */
+    /** Find a walking route on the baked mesh (寻路、绕开障碍物). Each end is snapped to the mesh within `extents` (default 2 x 4 x 2 m). */
     findPath(start: Vec3, end: Vec3, extents: Vec3 = [2, 4, 2]): Path {
         const p = native.navFindPath(this.id, start, end, extents);
         const flat = p.points ?? [];

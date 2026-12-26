@@ -22,7 +22,7 @@ interface Cascade {
     key: string;
 }
 
-/** Perspective height field from two GPU FFT cascades. Project supplies wind (m/s, degrees from +x toward +z),
+/** Water surface waves (水面波浪) from two GPU FFT cascades for a perspective view. Project supplies wind (m/s, degrees from +x toward +z),
  * absorption (1/m RGB) and linear scattered light colour. Disturbances affect surface shading, not ray transport.
  */
 export class Ocean extends PostEffect {

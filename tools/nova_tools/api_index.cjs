@@ -122,7 +122,7 @@ module.exports = function compile(ts, input, rootPath, references) {
             kind: ts.SyntaxKind[declaration.kind] || "Symbol",
             module: "nova",
             source: path.relative(rootPath, source.fileName).replace(/\\/g, "/"),
-            line: start.line + 1,
+            line: start.line + 1, column: start.character + 1,
             signature: signatureFor(symbol, declaration, name, role),
             doc: declarationDocs(symbol, declaration, role !== "constructor"),
             import: importFor(name, parent, declaration, symbol)
