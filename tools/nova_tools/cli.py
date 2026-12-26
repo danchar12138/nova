@@ -19,7 +19,7 @@ TOOLS = {
     'ctl': 'List methods or control a running project',
     'asset': 'Inspect, validate, generate or cook assets',
     'world': 'Bake or measure height fields',
-    'record': 'Capture replay video (录制视频), include mixer audio when active (有声录像、音画合并) or sample frames',
+    'record': 'Capture replay video (录制视频、录屏), include mixer audio when active (有声录像、音画合并) or sample frames',
     'shots': 'Capture project-defined views',
     'cinema': 'Render at fixed times',
     'look': 'Measure images or recorded frames',
@@ -28,7 +28,7 @@ TOOLS = {
     'test': 'Run TypeScript or golden image tests',
     'review': 'Measure project diagnostics',
     'trial': 'Record and audit project evidence; brief manages optional task input',
-    'package': 'Build, verify, audit or diagnose a distribution',
+    'package': 'Build, verify, audit or diagnose a distribution (打包发布、项目导出)',
     'job': 'Start, list or retrieve background jobs',
 }
 PASSTHROUGH = tuple(TOOLS)

@@ -57,7 +57,7 @@ export class SaveGames {
         return `${this.directory}/${slot}.json`;
     }
 
-    /** Writes a slot. `data` must be JSON serialisable. */
+    /** Store a JSON-serialisable checkpoint (保存进度、存档) in a named slot. Read it with {@link SaveGames.read}. */
     write(slot: string, data: unknown): void {
         const body = JSON.stringify(data);
         const file = `{"format":1,"version":${this.version},"checksum":"${checksum(body)}","data":${body}}`;

@@ -440,7 +440,7 @@ export class Physics {
         return null;
     }
 
-    /** Limit a camera boom by sphere cast from a clear pivot. All distances in metres. Does not depenetrate a blocked pivot.
+    /** Limit a camera boom by sphere cast from a clear pivot (防止相机穿墙). All distances in metres. Does not depenetrate a blocked pivot.
      * @example const { position } = physics.limitCamera(pivot, desired, 0.12, { ignore: player });
      */
     limitCamera(pivot: Vec3, desired: Vec3, radius: number, options: { layerMask?: number; ignore?: RigidBody; margin?: number } = {}):

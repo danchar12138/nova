@@ -348,6 +348,7 @@ export interface BodyDesc {
   /** collision layer 0..15 (see Physics.setLayerCollision) */
   layer?: number;
   friction?: number;
+  /** collision restitution (弹跳系数、恢复系数), unitless, default 0 */
   restitution?: number;
   /** kg/m^3, used when mass is 0 */
   density?: number;
@@ -473,8 +474,9 @@ export interface CharacterState {
   position?: [number, number, number];
   /** m/s */
   velocity?: [number, number, number];
+  /** grounded on a walkable surface (角色着地). Steep support sets slipping instead. */
   onGround?: boolean;
-  /** standing on ground that is too steep */
+  /** standing on ground that is too steep (陡坡打滑) */
   slipping?: boolean;
   groundNormal?: [number, number, number];
   groundBody?: number;

@@ -34,7 +34,7 @@ export interface SoundPlayOptions {
     volume?: number;
     pitch?: number;
     loop?: boolean;
-    /** World position in metres; giving one makes the source spatial. */
+    /** World position in metres. Enables spatial sound (空间方向、声源定位) relative to the listener. */
     position?: Vec3;
     /** Full volume within this distance (default 1 m). */
     minDistance?: number;
@@ -106,13 +106,16 @@ export class AudioBus {
     private sent = { wet: 0, room: -1, damping: -1 };
     constructor(readonly system: AudioSystem, readonly name: string, readonly handle: number, readonly parent: AudioBus | null) {}
 
-    /** Linear volume (1 = unchanged, 0 = silent); changes ramp over 20 ms so they do not click. */
+    /** Shared bus volume (总线音量) for a group such as background music (背景音乐) or sound effects.
+     * Linear gain, 1 unchanged, 0 silent, with a 20 ms ramp. Route sources via {@link SoundPlayOptions.bus}.
+     * @example audio.bus("music").volume = 0.5; // Make the soundtrack quieter without changing the effects bus. */
     get volume(): number { return this.vol; }
     set volume(v: number) { this.fade(v, 0.02); }
     /** Silences the bus without losing its volume. */
     get muted(): boolean { return this.mute; }
     set muted(m: boolean) { this.mute = m; this.apply(0.02); }
-    /** Ramp audio bus gain (总线增益渐变) linearly to `volume` over `seconds`. */
+    /** Ramp audio bus gain (总线增益渐变) linearly to `volume` over `seconds`.
+     * @example audio.bus("music").fade(0, 2); // Two-second fade for the music group. */
     fade(volume: number, seconds: number): void {
         this.vol = Math.max(0, volume);
         this.apply(seconds);
@@ -196,7 +199,9 @@ export class AudioSource {
         this.pos = p;
         native.audioSetPosition(this.handle, p);
     }
-    /** Linear gain on this playing source. Bus and master levels also affect the output. */
+    /** Adjust one playing source's volume (单个音源音量). Linear gain, not a loudness measurement.
+     * For background music assigned to the music bus, {@link AudioBus.volume} controls the whole group.
+     * @example const source = audio.play(sound, { bus: "music" }); source.volume = 0.5; */
     set volume(v: number) { native.audioSetVolume(this.handle, v); }
     set pitch(v: number) { native.audioSetPitch(this.handle, v); }
     /** The values the mixer applies right now. */

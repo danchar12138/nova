@@ -42,7 +42,7 @@ struct BodyDesc {
     std::string motion = "dynamic";         // static | kinematic | dynamic
     uint32_t layer = 0;                     // collision layer 0..15 (see Physics.setLayerCollision)
     float friction = 0.5f;
-    float restitution = 0.0f;
+    float restitution = 0.0f;               // collision restitution (弹跳系数、恢复系数), unitless, default 0
     float density = 1000.0f;                // kg/m^3, used when mass is 0
     float mass = 0.0f;                      // kg; 0 = from density and shape volume
     float linearDamping = 0.05f;            // 1/s
@@ -131,8 +131,8 @@ struct CharacterInput {
 struct CharacterState {
     std::array<float, 3> position = {0.0f, 0.0f, 0.0f};   // feet, metres
     std::array<float, 3> velocity = {0.0f, 0.0f, 0.0f};   // m/s
-    bool onGround = false;
-    bool slipping = false;                  // standing on ground that is too steep
+    bool onGround = false;  // grounded on a walkable surface (角色着地). Steep support sets slipping instead.
+    bool slipping = false;  // standing on ground that is too steep (陡坡打滑)
     std::array<float, 3> groundNormal = {0.0f, 1.0f, 0.0f};
     uint32_t groundBody = 0;
 };

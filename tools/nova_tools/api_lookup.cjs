@@ -79,7 +79,8 @@ if (input.discovery) {
 const seen = new Set(nativeNames), roots = new Set(rows.filter(r => !r.name.includes(".") && !seen.has(r.name)).map(r => r.name));
 function group(row) {
     if (row.module === "nova-native") return row.module;
-    const relative = row.source.replace(/^lib\/nova\//, "").replace(/\.ts$/, "");
+    const source = row.source.endsWith(".d.ts") ? byName.get(row.name.split(".")[0]).source : row.source;
+    const relative = source.replace(/^lib\/nova\//, "").replace(/\.ts$/, "");
     return relative.split("/")[0];
 }
 function catalog() {
@@ -110,6 +111,7 @@ function detail(row) {
     const next = {module:["api", "--module", group(row)], source:["api", "search", row.name, "--source"]};
     if (row.name === "InputEvent" || group(row) === "input") next.replay = ["run", "input", "-h", "--json"];
     const result = {...row, related, next};
+    if (row.type_users?.length) next.type_users = ["api", "batch", ...row.type_users.slice(0, input.batchLimit)];
     if (row.settings) next.config = ["api", row.settings[0]];
     if (row.kind === "InterfaceDeclaration" && fields.length <= 12) {
         const types = new Map();
@@ -160,7 +162,7 @@ function partialHits(q, pool) {
     const aliases = Object.entries(hints).filter(([key]) => /\p{Script=Han}/u.test(key) && q.includes(key));
     const candidates = [], locations = new Set(), supported = new Set();
     for (const row of [...pool, ...(input.discovery || [])]) {
-        if (row.qualified_only || (row.module === "nova-native" && input.module !== "nova-native")) continue;
+        if (row.qualified_only || (row.module === "nova-native" && !row.type_users && input.module !== "nova-native")) continue;
         const terms = (row.doc || row.summary || "").match(/\p{Script=Han}{2,}/gu) || [];
         for (const [key, name] of aliases) if (row.name.toLowerCase() === name) terms.push(key);
         if (!terms.length) continue;
@@ -176,8 +178,10 @@ function partialHits(q, pool) {
         if (!weak) for (const t of matched) supported.add(t);
         candidates.push({row, matched, score, weak});
     }
-    // Suppress a lone substring if the same word has stronger evidence. Keep competing multi-term routes.
-    return candidates.filter(({matched, weak}) => !weak || !supported.has(matched[0]));
+    // A two-character fragment of a longer term is weak evidence when a whole
+    // term already matches. Retain longer and multi-term routes for disambiguation.
+    return candidates.filter(({matched, weak}) => !weak || (!supported.has(matched[0]) &&
+        (!supported.size || [...matched[0]].length > 2)));
 }
 // Keep vector suggestions separate from literal evidence. A similarity score
 // cannot establish that an API exists, satisfies a constraint or was executed.
@@ -185,7 +189,7 @@ let vectors;
 function semantic(text, scored, base, limit) {
     try {
         if (!vectors) vectors = require('./api_vectors.cjs').create(rootPath,
-            [...rows.filter(r => r.module !== 'nova-native'), ...(input.discovery || []).filter(r => !r.qualified_only && (r.kind !== "option" || r.summary))]);
+            [...rows.filter(r => r.module !== 'nova-native' || r.type_users), ...(input.discovery || []).filter(r => !r.qualified_only && (r.kind !== "option" || r.summary))]);
         const {nearest, ...info} = vectors;
         base.semantic = info;
         if (!nearest) return;
@@ -263,7 +267,8 @@ function query(text) {
     const docScore = (doc, t, weight) => !doc.includes(t) ? 0 : terms.get(t)?.test(doc) ? 7 : weight;
     const scored = [], locations = new Set();
     for (const row of direct.length ? [] : pool) {
-        if (row.module === "nova-native" && input.module !== "nova-native" && !input.members) continue;
+        if (row.module === "nova-native" && input.module !== "nova-native" && !input.members &&
+            (!search || (!row.type_users && row.name.toLowerCase() !== q))) continue;
         if (!input.members && !tokens.length && (phrase || !input.module || row.name.includes("."))) continue;
         const name = row.name.toLowerCase(), leaf = name.split(".").at(-1);
         const signature = row.signature.toLowerCase(), doc = row.doc.toLowerCase();
@@ -303,7 +308,7 @@ function query(text) {
     const exact = row => row.name.toLowerCase() === q || (row.kind === "control" && row.name.slice(4) === q);
     scored.sort((a,b) => Number(exact(b.row)) - Number(exact(a.row)) || b.score - a.score || (b.similarity || 0) - (a.similarity || 0) || a.row.name.localeCompare(b.row.name));
     matches = scored.slice(offset, offset + limit).map(({row,matched,similarity}) => row.lookup_args ? {...row,qualified_only:undefined,matched,similarity} : ({
-        matched, similarity,
+        matched, similarity, type_users:row.type_users?.slice(0,3),
         lookup_args: ["api", row.name], name: row.name, kind: row.kind, module: row.module, source: row.source, line: row.line,
         signature: row.signature.length > 400 ? row.signature.slice(0,397) + "..." : row.signature,
         signature_truncated: row.signature.length > 400,

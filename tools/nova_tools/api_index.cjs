@@ -112,6 +112,9 @@ module.exports = function compile(ts, input, rootPath, references) {
         const imported = parent ? parent.split(".")[0] : root;
         return `import ${typeOnly ? "type " : ""}{ ${imported} } from "nova"`;
     }
+    // The public owner determines the import. An inherited field may physically live
+    // in nova-native.d.ts while its containing options type is exported from nova.
+    const roots = new Set();
     function addRecord(name, symbol, declaration, parent = "", role = "root") {
         if (!declaration || isHidden(declaration)) return;
         const source = declaration.getSourceFile();
@@ -127,7 +130,7 @@ module.exports = function compile(ts, input, rootPath, references) {
             doc: declarationDocs(symbol, declaration, role !== "constructor"),
             import: importFor(name, parent, declaration, symbol)
         };
-        if (source.isDeclarationFile && record.source === "types/nova-native.d.ts") {
+        if (source.isDeclarationFile && record.source === "types/nova-native.d.ts" && !roots.has(qualified.split(".")[0])) {
             record.module = "nova-native";
             record.import = `import type { ${qualified.split(".")[0]} } from "nova-native"`;
         }
@@ -166,6 +169,7 @@ module.exports = function compile(ts, input, rootPath, references) {
         const declaration = primaryDeclaration(symbol);
         if (!declaration || declaration.getSourceFile().isDeclarationFile || isHidden(declaration)) continue;
         const name = exported.getName();
+        roots.add(name);
         if (!(symbol.flags & ts.SymbolFlags.Value)) typeRoots.add(name);
         addRecord(name, symbol, declaration);
         const isClass = (symbol.flags & ts.SymbolFlags.Class) !== 0 || ts.isClassDeclaration(declaration);
@@ -189,7 +193,6 @@ module.exports = function compile(ts, input, rootPath, references) {
     }
 
     // Native parameter/result types are part of the reachable contract, not root value exports.
-    const roots = new Set(rows.filter(r => !r.name.includes(".")).map(r => r.name));
     const nativeFile = program.getSourceFile(path.join(rootPath, "types/nova-native.d.ts"));
     const native = nativeFile && checker.getSymbolAtLocation(nativeFile);
     const dependencies = new Map();
@@ -209,6 +212,7 @@ module.exports = function compile(ts, input, rootPath, references) {
             if (ts.isInterfaceDeclaration(decl)) addMembers(name, checker.getDeclaredTypeOfSymbol(symbol), "member");
         }
     }
+    const typeUsers = new Map();
     // Explain local aliases in the selected signature only. Follow actual type symbols across imports,
     // never index function bodies or suggest that a non-exported alias can be imported from nova.
     function localTypes(row) {
@@ -219,7 +223,13 @@ module.exports = function compile(ts, input, rootPath, references) {
             if (ts.isTypeReferenceNode(node) && ts.isIdentifier(node.typeName)) {
                 const name = node.typeName.text;
                 const ref = checker.getSymbolAtLocation(node.typeName);
-                const decl = ref && primaryDeclaration(resolveExport(ref));
+                const target = ref && resolveExport(ref);
+                const decl = target && primaryDeclaration(target);
+                // A type reference identifies a public signature, not a read of any particular field.
+                if (row.module === "nova" && target && dependencies.get(target.name) === target && seen.has(target.name)) {
+                    if (!typeUsers.has(target.name)) typeUsers.set(target.name, new Set());
+                    typeUsers.get(target.name).add(row.name);
+                }
                 if (decl && ts.isTypeAliasDeclaration(decl) && !isHidden(decl) && !visited.has(decl) &&
                     !roots.has(name) && !seen.has(name)) {
                     const source = decl.getSourceFile();
@@ -246,6 +256,10 @@ module.exports = function compile(ts, input, rootPath, references) {
         if (truncated) row.local_types_truncated = true;
     }
     for (const row of rows) localTypes(row);
+    for (const row of rows) if (row.module === "nova-native") {
+        const used = typeUsers.get(row.name.split(".")[0]);
+        if (used) row.type_users = [...used];
+    }
     // Tie script-owned JSON paths to the members actually written. Never infer a setting
     // merely from a public field: counters, methods and intermediate buffers are not inputs.
     const settings = [], publicMembers = new Map();

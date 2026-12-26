@@ -41,7 +41,8 @@ export class Ocean extends PostEffect {
             throw new NovaError("NV-RENDER-0001", "Ocean requires finite wind direction, nonnegative wind speed, absorption RGB, scatter RGB, foam and caustics");
         }
     }
-    /** Multiplier of the wave height and slope (1 = what the wind speed gives). */
+    /** Wave height and surface slope multiplier (水面起伏、波高). 1 uses the wind-driven spectrum.
+     * Applies to the whole {@link Ocean} surface, including lake views. */
     waveScale = 1;
     /** Horizontal choppiness (sharper crests), 0..2. */
     choppy = 1.1;

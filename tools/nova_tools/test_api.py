@@ -180,8 +180,8 @@ class ApiLookupTests(unittest.TestCase):
 
     def test_offline_semantics_are_traceable_and_separate_from_literal_matches(self):
         with patch.dict(os.environ, NOVA_API_MODEL=''):
-            rows = lookup(['search ' + term for term in ('sea waves', '天空', '降低音量', '体积雾', '倒角', '光追反射', '何以解忧')])['results']
-        for result, expected in zip(rows, ('Ocean.', 'Atmosphere.', 'AudioSource.volume')):
+            rows = lookup(['search ' + term for term in ('sea waves', '天空', '风速', '体积雾', '倒角', '光追反射', '何以解忧')])['results']
+        for result, expected in zip(rows, ('Ocean.', 'Atmosphere.', 'WindField.speed')):
             self.assertEqual(result['matches'], [])
             info = result['semantic']
             self.assertEqual(info['status'], 'ready')
@@ -306,6 +306,28 @@ class ApiLookupTests(unittest.TestCase):
         self.assertEqual(point["import"], 'import type { Point } from "nova"')
         option, = self.exact("BodyOptions.shape")
         self.assertEqual(option["import"], 'import type { BodyOptions } from "nova"')
+
+    def test_inherited_and_native_contracts_have_their_actual_imports_and_signature_users(self):
+        for model in ('off', ''):
+            with patch.dict(os.environ, NOVA_API_MODEL=model):
+                terms = ['onGround', 'jumpSpeed', '判断角色是否着地', '弹跳系数', '降低音量', '一边录屏一边把游戏声音一起保存']
+                ground, jump, landed, bounce, volume, capture = lookup(['search ' + q for q in terms])['results']
+            for result in (ground, landed):
+                top = result['matches'][0]
+                self.assertEqual(top['name'], 'CharacterState.onGround')
+                self.assertEqual(set(top['type_users']), {'Character.state', 'Character.move'})
+            self.assertEqual(jump['matches'][0]['name'], 'CharacterInput.jumpSpeed')
+            self.assertEqual(bounce['matches'][0]['name'], 'BodyOptions.restitution')
+            self.assertIn('AudioSource.volume', [item['name'] for item in volume['matches']])
+            self.assertEqual([item['name'] for item in capture['matches']], ['record'])
+        public, native, ground = [r['matches'][0] for r in lookup([
+            'BodyOptions.restitution', 'BodyDesc.restitution', 'CharacterState.onGround'])['results']]
+        self.assertEqual(public['import'], 'import type { BodyOptions } from "nova"')
+        self.assertEqual(public['next']['module'], ['api', '--module', 'physics'])
+        self.assertEqual(native['import'], 'import type { BodyDesc } from "nova-native"')
+        self.assertEqual((public['source'], public['line']), (native['source'], native['line']))
+        self.assertEqual(ground['next']['type_users'], ['api', 'batch', *ground['type_users']])
+        self.assertEqual(ground['import'], 'import type { CharacterState } from "nova-native"')
 
     def test_constructor_uses_the_class_construct_signature(self):
         constructor, = self.exact("Physics.constructor")
