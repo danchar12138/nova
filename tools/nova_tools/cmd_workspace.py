@@ -1,5 +1,4 @@
-"""Prepare a separate local copy of the creation tools and a blank project."""
-import ast
+"""One relocatable project and an editable engine from a single pinned Git snapshot."""
 import json
 import os
 from pathlib import Path
@@ -7,115 +6,69 @@ import shutil
 import subprocess
 import tempfile
 import time
+import zipfile
 
-from .contracts import CONTROL, NATIVE_FILES, PROJECT_FIELDS, REPLAY, native_fields, native_options
-from .cli import PASSTHROUGH, SUBTOOLS
-from .cmd_check import node_exe, tsc_js
+from .contracts import CONTROL, PROJECT_FIELDS, REPLAY, native_fields, native_options
 from .cmd_new import instantiate
-from .common import EXIT_ERROR, REPO, WORKSPACE_CONFIGS, summary
-from .project_inputs import file_digest
+from .common import EXIT_ERROR, REPO, WORKSPACE_CONFIGS, log, summary
 from .version import source_version
+from .cmd_fetch import restore
+from .provenance import inspect_build, nrd_missing
 
 
-def tool_files():
-    # Start with public dispatch roots, follow local imports (including lazy ones).
-    pending = {'__init__', 'cli', 'cmd_doctor', *('cmd_' + k for k in (*PASSTHROUGH, *SUBTOOLS.values()))}
-    checkout_only = {'cmd_workspace', 'cmd_build', 'clang_checks'}
-    modules = set()
-    while pending:
-        name = pending.pop()
-        if name in modules or name in checkout_only:
-            continue
-        modules.add(name)
-        tree = ast.parse(Path(__file__).with_name(name + '.py').read_text(encoding='utf-8'))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and node.level == 1:
-                pending.update([node.module] if node.module else [a.name for a in node.names])
-    return [Path(f'tools/nova_tools/{m}.py') for m in sorted(modules)] + [
-        Path('tools/nova_tools/api_lookup.cjs'), Path('tools/nova_tools/api_index.cjs'), Path('tools/nova_tools/api_references.cjs'), Path('tools/nova_tools/api_vectors.cjs'), Path('tools/nova_tools/check_project.cjs'), Path('tools/nova_tools/check_render_settings.cjs'), Path('tools/nova.py')]
+OWNED = ('runtime', 'project', 'workspace.json', 'nova.cmd', 'AGENTS.md', '.git', '.gitignore', '.gitattributes')
+LAUNCHER = '@"%~dp0runtime\\nova.cmd" %*\n'
 
 
-def runtime_files(config):
-    directory = REPO / "build" / config / "bin"
-    yield directory / "nova.exe"
-    if config == "shipping":
-        yield directory / "nova.pdb"  # required next to the release for crash symbolization
-    else:
-        for name in ("nova_mp4.exe", "nova_flip.exe", "nova_gpu_probe.exe"):
-            yield directory / name
-    # Only runtime inputs. Never carry arbitrary plugins, tests or stale build products.
-    for name in """D3D12/D3D12Core.dll D3D12/d3d12SDKLayers.dll dstorage.dll dstoragecore.dll
-                 dxcompiler.dll dxil.dll icudtl.dat icuuc.dll third_party_abseil-cpp_absl.dll
-                 third_party_icu_icui18n.dll third_party_zlib.dll v8.dll v8_libbase.dll v8_libplatform.dll
-                 slang.dll slang-compiler.dll slang-glsl-module.dll slang-glslang.dll slang-rt.dll""".split():
-        path = directory / name
-        if path.is_file():
-            yield path
-    for name in """amd_fidelityfx_loader_dx12.dll amd_fidelityfx_upscaler_dx12.dll
-                 nvngx_dlss.dll nvngx_dlssd.dll nvngx_dlssg.dll sl.common.dll sl.dlss.dll sl.dlss_d.dll
-                 sl.dlss_g.dll sl.interposer.dll sl.pcl.dll sl.reflex.dll""".split():
-        if (directory / name).exists():
-            yield directory / name
-    yield from directory.glob("*.license.txt")
+def git(root, *args):
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('GIT_DIR', 'GIT_INDEX_', 'GIT_WORK_TREE', 'GIT_OBJECT_', 'GIT_ALTERNATE_'))}
+    proc = subprocess.run(['git', '--no-optional-locks', *args], cwd=root, env=env, capture_output=True, timeout=180)
+    if proc.returncode:
+        raise ValueError(proc.stderr.decode('utf8', 'replace')[-600:] or 'git failed')
+    return proc.stdout.decode('utf8').strip()
 
 
-def sources():
-    for name in ("VERSION", "nova.cmd", "types/nova-native.d.ts",
-                 "third_party/components.json", "third_party/potion/zh-en.nvec", "engine/core/include/nova/core/error_codes.def", *NATIVE_FILES, "lib/tsconfig.base.json",
-                 "ENGINE-GUIDE.md", *tool_files()):
-        yield REPO / name
-    # Ignore untracked local experiments and build caches, even under the public source tree.
-    raw = subprocess.check_output(["git", "ls-files", "-z", "--", "lib/nova", "lib/shaders"], cwd=REPO)
-    for name in raw.decode("utf-8").split("\0"):
-        if name.endswith((".ts", ".slang")):
-            yield REPO / name
-    for config in WORKSPACE_CONFIGS:
-        yield from runtime_files(config)
-    node, tsc = node_exe(), tsc_js()
-    if not node or not tsc:
-        raise ValueError("missing local Node or TypeScript installation")
-    yield node
-    yield node.with_name("LICENSE")
-    yield tsc
-    package = tsc.parent.parent
-    yield package / "package.json"
-    yield from (package / "lib").glob("*.d.ts")
-    third = REPO / "third_party"
-    yield third / "_downloads/esbuild/package/esbuild.exe"
-    for pattern in ("*/*", "_downloads/*/*", "_downloads/*/package/*"):
-        for path in third.glob(pattern):
-            if path.is_file() and path.name.lower().startswith(("license", "licence", "copying", "notice", "thirdpartynotice", "ftl.txt")):
-                yield path
+def export(root, head, output, exclude=()):
+    # Git reads blobs, never the index or the working files. No .git directories or borrowed objects.
+    with tempfile.TemporaryDirectory(dir=output.parent) as scratch:
+        bundle = Path(scratch) / 'snapshot.zip'
+        git(root, 'archive', '--format=zip', '-0', '-o', str(bundle), head)
+        with zipfile.ZipFile(bundle) as archive:
+            for item in archive.infolist():
+                if item.is_dir() or item.filename in exclude:
+                    continue
+                if item.external_attr >> 28 == 10:
+                    raise ValueError('linked source: ' + item.filename)
+                archive.extract(item, output)
+
+
+def export_source(root, head, tools):
+    export(root, head, tools, {'AGENTS.md', 'DEVELOPMENT-ROADMAP.md', '.gitmodules', '.githooks/pre-commit'})
+    locks = json.loads((tools / 'third_party/bootstrap.json').read_bytes())
+    links = {name: sha for mode, kind, sha, name in (line.split(None, 3) for line in
+             git(root, 'ls-tree', head + ':third_party').splitlines()) if kind == 'commit'}
+    if {k:v for k,v in links.items() if k != 'nrd'} != locks['sources']['pins']:
+        raise ValueError('Git dependency IDs differ from third_party/bootstrap.json')
+    # Restricted SDK stays local to a licensed installation. Never bundle it into the release archive.
+    nrd = root / 'third_party/nrd'
+    if 'nrd' in links and (nrd / '.git').exists():
+        export(nrd, links['nrd'], tools / 'third_party/nrd')
+    restore(tools)
+    return links
 
 
 def destination(name):
     path = Path(os.path.abspath(name))
     target = Path(name).resolve()
     if target != path or target.is_relative_to(REPO) or REPO.is_relative_to(target):
-        raise ValueError("use a new, unlinked directory outside the engine checkout")
+        raise ValueError('use an unlinked directory outside the engine checkout')
     if target.exists():
-        raise ValueError("workspace destination already exists")
+        if not target.is_dir():
+            raise ValueError('workspace destination is a file')
+        conflicts = [n for n in OWNED if os.path.lexists(target / n)]
+        if conflicts:
+            raise ValueError('workspace conflicts: ' + ', '.join(conflicts))
     return target
-
-
-def copy_input(path, tools):
-    if path.resolve() != path or not path.is_file():
-        raise ValueError(f"missing or linked input: {path}")
-    dest = tools / path.relative_to(REPO)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    # Share only identical payloads inside this copy. The checkout can be rebuilt independently.
-    shipping = tools / "build/shipping/bin"
-    if dest.is_relative_to(shipping) and dest.suffix in (".dll", ".dat"):
-        twin = tools / "build/dev/bin" / dest.relative_to(shipping)
-        if twin.is_file() and file_digest(twin) == file_digest(path):
-            try:
-                dest.hardlink_to(twin)
-            except OSError:  # some destination filesystems cannot represent hard links
-                pass
-            else:
-                return 0, twin.stat().st_size
-    shutil.copyfile(path, dest)
-    return dest.stat().st_size, 0
 
 
 def check_runtime(root, version):
@@ -147,31 +100,152 @@ def publish(stage, target):
             time.sleep(delay)
 
 
-def prepare(target, name):
+def publish_into(stage, target):
+    if not target.exists():
+        publish(stage, target)
+        return
+    # Existing requirements and unrelated files never move, even during rollback.
+    destination(target)
+    done = []
+    try:
+        for name in OWNED:
+            if os.path.lexists(target / name):
+                raise ValueError('workspace conflict: ' + name)
+            publish(stage / name, target / name)
+            done.append(name)
+    except BaseException:
+        for name in reversed(done):
+            (target / name).rename(stage / name)
+        raise
+
+
+def baseline(stage):
+    git(stage, 'init', '-q', '--initial-branch=main')
+    git(stage, 'config', 'core.autocrlf', 'false')
+    git(stage, 'config', 'core.longpaths', 'true')
+    git(stage, 'add', '--', *(n for n in OWNED if n != '.git'))
+    # Upstream ignore rules may hide required build inputs on case-insensitive filesystems.
+    pins = json.loads((stage / 'runtime/third_party/bootstrap.json').read_bytes())['sources']['pins']
+    git(stage, 'add', '-f', '--', *('runtime/third_party/' + key for key in pins))
+    git(stage, '-c', 'user.name=Nova', '-c', 'user.email=nova@users.noreply.github.com', '-c', 'commit.gpgsign=false',
+        'commit', '--quiet', '--no-verify', '-m', 'Editable engine and empty project')
+    return git(stage, 'rev-parse', 'HEAD')
+
+
+def migration(source, target, revision):
+    """Only reapply provable edits. The source workspace is the untouched backup."""
+    source = Path(source).resolve()
+    if source == target or source.is_relative_to(target) or target.is_relative_to(source):
+        raise ValueError('migration needs a separate destination')
+    project, runtime = source / 'project', source / 'runtime'
+    if not (project / 'nova.json').is_file() or not (runtime / 'VERSION').is_file():
+        raise ValueError('expected project/nova.json and runtime/VERSION')
+    manifest = source / 'workspace.json'
+    if not revision and manifest.is_file():
+        revision = json.loads(manifest.read_bytes()).get('source_commit')
+    if not revision:
+        raise ValueError('legacy copy lacks a source commit. Supply --from-commit with its known original revision')
+    base = git(REPO, 'rev-parse','--verify','--end-of-options',revision+'^{commit}')
+    if git(REPO, 'show', base+':VERSION') != (runtime / 'VERSION').read_text(encoding='utf8').strip():
+        raise ValueError('original revision and runtime VERSION differ')
+    return source, base
+
+
+def port(source, base, stage):
+    import hashlib
+    def digest(path):
+        if path.resolve() != path:
+            raise ValueError('migration does not follow links: ' + str(path))
+        return hashlib.sha1(b'blob ' + str(path.stat().st_size).encode() + b'\0' + path.read_bytes()).hexdigest()
+    # Legacy workspaces only shipped a selection. Absence cannot prove a local deletion.
+    old = source / 'runtime'
+    changes, conflicts = [], []
+    tree = git(REPO, 'ls-tree', '-rz', base)
+    ids = {name:desc.split()[-1] for row in tree.split('\0') if row for desc,name in [row.split('\t',1)]}
+    for category in ('lib','tools','engine','types','shaders','schemas','tests'):
+        for file in (old / category).rglob('*'):
+            if not file.is_file() or any(x in ('.nova','__pycache__','.git') for x in file.parts):
+                continue
+            rel = file.relative_to(old).as_posix()
+            current = digest(file)
+            dest = stage / 'runtime' / rel
+            if current == ids.get(rel):
+                continue
+            if dest.exists() and digest(dest) not in (current,ids.get(rel)):
+                conflicts.append(rel)
+                continue
+            changes.append(rel)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(file,dest)
+    if conflicts:
+        raise ValueError('local edits overlap engine changes, no files published: ' + ', '.join(conflicts))
+    for file in (source / 'project').rglob('*'):
+        rel = file.relative_to(source / 'project')
+        if any(n in ('.nova','.git') for n in rel.parts) or not file.is_file():
+            continue
+        if file.resolve() != file:
+            raise ValueError('linked project file: ' + str(rel))
+        if rel.as_posix() == 'ENGINE-GUIDE.md' and digest(file) == ids.get('ENGINE-GUIDE.md'):
+            continue
+        dest = stage / 'project' / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(file,dest)
+    return dict(backup=str(source), original=base, runtime_edits=changes,
+                scope='project files except .git/.nova, present lib/tools/engine/types/shaders/schemas/tests files. Review deletions, root and third-party edits separately.')
+
+
+def prepare(target, name, *, previous=None, revision=None, preview=False):
+    from .onboarding import introduction, native_summary, guide_entry
     target = destination(target)
     target.parent.mkdir(parents=True, exist_ok=True)
-    version = source_version()
-    check_runtime(REPO, version)
-    total = shared = 0
-    # Publish only after validating both copies. The generated project points to its final location.
-    with tempfile.TemporaryDirectory(dir=target.parent, prefix=".nova-work-") as tmp:
-        stage = Path(tmp) / "workspace"
-        tools = stage / "runtime"
-        for path in sorted(set(sources())):
-            copied, linked = copy_input(path, tools)
-            total += copied
-            shared += linked
+    previous = migration(previous, target, revision) if previous else None
+    head = git(REPO, 'rev-parse', '--verify', 'HEAD')
+    dirty = bool(git(REPO, 'status', '--porcelain', '--untracked-files=normal'))
+    if shutil.disk_usage(target.parent).free < 3 * 1024**3:
+        raise ValueError('insufficient staging space, need at least 3 GiB')
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix='.nova-work-') as tmp:
+        stage = Path(tmp) / 'workspace'
+        stage.mkdir()
+        tools = stage / 'runtime'
+        log(f'Export {head[:12]} from Git. Local edits excluded.')
+        links = export_source(REPO, head, tools)
+        version = source_version(tools)
+        builds = {}
+        for config in WORKSPACE_CONFIGS:
+            checked = inspect_build(tools, config)
+            if not checked['ok']:
+                raise ValueError(f'{config}: ' + ', '.join(checked['errors']) + '. Refresh the pinned release for this source.')
+            builds[config] = native_summary(checked)
         check_runtime(tools, version)
-        info = dict(version=version, local_use_only=True, filesystem_isolation=False, copied_bytes=total, shared_bytes=shared)
-        (tools / "local-tools.json").write_text(json.dumps(info), encoding="utf-8", newline="\n")
-        instantiate("blank", stage / "project", name, engine=Path("../runtime"))
-        publish(stage, target)
-    return {**info, "project": str(target / "project"), "launcher": str(target / "runtime/nova.cmd"),
-            "guide": str(target / "project/ENGINE-GUIDE.md"), "discover": ["--help", "--json"]}
+        info = dict(version=version, source_commit=head, local_use_only=True, filesystem_isolation=False, builds=builds,
+                    dependencies=links, local_edits_excluded=dirty, restricted=['third_party/nrd'],
+                    native_rebuild_requires=['MSVC x64', 'Windows SDK', 'licensed NRD checkout'],
+                    rebuild_source_complete=not nrd_missing(tools))
+        (tools / 'local-tools.json').write_text('{}\n', encoding='utf8', newline='\n')
+        (stage / 'workspace.json').write_text(json.dumps(info, indent=2)+'\n', encoding='utf8', newline='\n')
+        instantiate('blank', stage / 'project', name, engine=Path('../runtime'))
+        (stage / 'nova.cmd').write_text(LAUNCHER, encoding='utf8', newline='\r\n')
+        (stage / 'AGENTS.md').write_text(guide_entry(stage), encoding='utf8', newline='\n')
+        (stage / '.gitignore').write_text('.nova/\n/runtime/third_party/nrd/\n', encoding='utf8', newline='\n')
+        (stage / '.gitattributes').write_text('* -text\n', encoding='utf8', newline='\n')
+        base = baseline(stage) if not preview else None
+        if previous:
+            info['migration'] = port(*previous, stage)
+        if preview:
+            return {**info, 'preview':True, 'destination':str(target)}
+        publish_into(stage, target)
+    return {**info, 'baseline': base, 'project': str(target / 'project'), 'launcher': str(target / 'nova.cmd'),
+            'guide': str(target / 'project/ENGINE-GUIDE.md'), 'discover': ['api','map'],
+            'start': introduction(target), 'next': {'check':['check'], 'run':['run','headless=1','frames=1']}}
 
 
 def main(args):
     try:
-        return summary("workspace", "ok", 0, **prepare(args.directory, args.name))
-    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        options = {}
+        if args.from_workspace or args.preview or args.from_commit:
+            if args.from_commit and not args.from_workspace:
+                raise ValueError('--from-commit requires --from-workspace')
+            options = dict(previous=args.from_workspace, revision=args.from_commit, preview=args.preview)
+        return summary("workspace", "ok", 0, **prepare(args.directory, args.name, **options))
+    except (ValueError, OSError, KeyError, zipfile.BadZipFile, subprocess.SubprocessError) as exc:
         return summary("workspace", "error", EXIT_ERROR, message=str(exc))

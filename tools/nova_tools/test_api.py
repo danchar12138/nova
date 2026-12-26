@@ -182,6 +182,112 @@ class SourceEvidenceTests(unittest.TestCase):
             self.assertIn('invalid', cmd_check.render_contract_errors({'render': {}})[0]['message'])
 
 
+class TaskDiscoveryTests(unittest.TestCase):
+    def test_map_resolves_exports_and_degrades_without_compiler(self):
+        catalog = cmd_api.capability_map()
+        self.assertEqual(catalog['mode'], 'map')
+        self.assertLess(len(json.dumps(catalog, ensure_ascii=False)), 3000)
+        rows = {r['name']: r for r in catalog['categories']}
+        self.assertTrue({'Scene.add', 'UI', 'bench', 'check', 'run.input', 'ctl.perf.get', 'package'} <= rows.keys())
+        self.assertTrue(all(r['lookup_args'] and r['availability'] != 'unavailable' for r in rows.values()))
+        with patch.object(cmd_api, 'node_exe', return_value=None):
+            degraded = cmd_api.capability_map()
+        self.assertEqual(degraded['status'], 'partial')
+        self.assertIn('Node', degraded['reason'])
+        self.assertTrue(any(r['name'] == 'check' and r['lookup_args'] for r in degraded['categories']))
+
+    def test_actions_and_objects_in_either_language_with_and_without_vectors(self):
+        cases = {
+            '给同一场景换参数看前后差异': 'bench.branch', 'A/B test a setting with identical inputs': 'bench.branch',
+            '自动从多个机位截图': 'shots', 'take snapshots from four angles': 'shots',
+            '第三人称相机穿墙': 'Physics.limitCamera', '第三人称视角靠近墙壁': 'Physics.limitCamera', 'keep the camera from clipping through geometry': 'Physics.limitCamera',
+            '找出哪条绘制命令写了这个像素': 'run.pixel', 'which pass wrote this texel': 'ctl.perf.get',
+            '把操作录下来反复测试': 'run.record-input', 'replay 鼠标 clicks': 'run.input',
+            '角色走路脚底打滑': 'Animator.setIk', 'feet slide during the walk cycle': 'CharacterState.slipping',
+            '陡坡上打滑': 'CharacterState.slipping', '重复方块': 'InstancedMesh', '机械臂 IK': 'Animator.setIk',
+            '带洞实体': 'EditableMesh.boolean', 'read back audio samples': 'AudioSystem.render'}
+        unsupported = ['自动识别语音输入', '通过脑电波控制角色', 'camera face recognition', 'replay my dreams',
+                       'generate voices from text', 'NV-UNKNOWN-9999', 'Physics.unknownMethod']
+        for model in ('off', ''):
+            with patch.dict(os.environ, NOVA_API_MODEL=model):
+                result = lookup(['search ' + q for q in [*cases, *unsupported]], limit=5)['results']
+            for (q, expected), row in zip(cases.items(), result):
+                self.assertIn(expected, [m['name'] for m in row['matches']], q)
+                if '第三人称' in q:
+                    self.assertEqual(row['matches'][0]['name'], expected)
+                for route in row['intents']:
+                    self.assertTrue(route['constraints'] and route['verification'])
+                    self.assertTrue(all(term in q for term in route['matched']))
+            for row in result[len(cases):]:
+                self.assertEqual(row['match_type'], 'no-match', row['query'])
+                self.assertFalse(row['matches'] or row.get('semantic', {}).get('suggestions'))
+
+    def test_retrieval_preserves_direction_binding_evidence_and_unrelated_requests(self):
+        cases = {'从局部坐标切到世界空间': 'Object3D.localToWorld', '切换显卡': 'run.adapter',
+                 'recompute mesh normals': 'BufferGeometry.computeVertexNormals',
+                 'print the scene hierarchy': 'ctl.scene.dump', 'limit parallel simulations': 'sim.jobs',
+                 'how can I measure GPU time spent on each pass': 'ctl.perf.get'}
+        negatives = ['如何把歌声转成文字', '在地铁上听到一段背景音乐该怎么识别歌名', '自动生成背景音乐',
+                     'can I reserve a meeting room for next week', 'how do I measure a window for new curtains',
+                     'I need to update the mailing address on my credit card', 'I want to compare prices on two different cameras']
+        for model in ('off', ''):
+            with patch.dict(os.environ, NOVA_API_MODEL=model):
+                results = lookup(['search ' + q for q in [*cases, *negatives]])['results']
+            for (q, expected), result in zip(cases.items(), results):
+                hit = result['matches'][0]
+                self.assertEqual(hit['name'], expected, q)
+                self.assertTrue(hit['lookup_args'])
+                self.assertTrue(set(hit.get('matched_forms', {})) <= set(hit['matched']))
+            for result in results[len(cases):]:
+                self.assertFalse(result['matches'] or result.get('semantic', {}).get('suggestions'), result['query'])
+
+    def test_task_groups_synonyms_explains_ambiguity_and_keeps_text_inert(self):
+        from .cmd_shots import validate_plan
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / '测试 task.md'
+            marker = Path(folder) / 'should-not-exist'
+            path.write_text(f"""# 需求
+1. 跟拍镜头靠墙。Avoid camera collision.
+2. 多视角截图；查像素写入来源
+3. 记录键鼠操作。脚底滑动
+4. 录制
+5. NV-GPU-0007
+6. nova.json.render.reflectionSamples
+7. Physics.limitCamera
+8. echo text > "{marker}"
+9. 通过脑电波控制角色""", encoding='utf-8-sig')
+            output = io.StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(main(SimpleNamespace(rest=['discover', '--task', str(path), '--json'])), 0)
+            data = json.loads(output.getvalue())
+            self.assertFalse(marker.exists())
+            self.assertEqual(data['mode'], 'discover')
+            self.assertEqual(data['items'][-1]['status'], 'no-match')
+            self.assertTrue(any(i.get('clarify') and not i['implementation'] for i in data['items']))
+            for item in data['items']:
+                for card in item['implementation'] + item['verification']:
+                    self.assertTrue((cmd_api.REPO / card['source']).is_file(), card)
+                    self.assertNotIn(str(marker), ' '.join(card['lookup_args']))
+            routed = {i['goal']: i for i in data['items'] if 'goal' in i}
+            self.assertEqual(len(routed['相机避障']['also']), 1)
+            camera = routed['相机避障']['implementation'][0]
+            self.assertIn('limitCamera(', camera['example'])
+            self.assertIn('metres', camera['summary'])
+            validate_plan(routed['多机位检查']['implementation'][0]['example'])
+            self.assertEqual(routed['像素写入追踪']['verification'][0]['lookup_args'], ['run', 'pixel', '-h', '--json'])
+            self.assertIn('replay.complete', routed['输入录入与回放']['constraints'][0])
+            for goal in ('角色物理滑移', '动画足部接触'):
+                self.assertEqual(routed[goal]['status'], 'ambiguous')
+                self.assertTrue(routed[goal]['verification'])
+            exact = [i['implementation'][0]['name'] for i in data['items'] if i['status'] == 'exact']
+            self.assertEqual(exact, ['NV-GPU-0007', 'nova.json.render.reflectionSamples', 'Physics.limitCamera'])
+            path.write_bytes(b'')
+            self.assertEqual(cmd_api.discover_task(str(path))['status'], 'no-match')
+            path.write_bytes(b'\x00\xff')
+            with self.assertRaises(ValueError):
+                cmd_api.discover_task(path)
+
+
 class ApiLookupTests(unittest.TestCase):
     def exact(self, query):
         result = lookup(query)

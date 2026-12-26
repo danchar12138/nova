@@ -68,6 +68,9 @@ def summary(command, result, exit_code, **extra):
     if command.partition(' ')[0] in {"check", "test", "review", "record", "trial", "package", "accept", "lint", "doctor",
                    "audit", "look", "shots", "cinema", "bench", "sim", "asset", "brief", "inspect", "run", "cook"}:
         payload["assessment"] = technical_assessment()
+    if command in ('check','run','new') and result != 'help':
+        from .onboarding import enrich
+        enrich(payload)
     print(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), flush=True)
     return exit_code
 
@@ -98,6 +101,9 @@ def msvc_env():
     if _msvc_cache is not None:
         return _msvc_cache or None
     env = dict(os.environ)
+    kit = REPO / 'third_party/_downloads/kit/bin'
+    if kit.is_dir():
+        env['PATH'] = str(kit) + os.pathsep + env.get('PATH', '')
     # A stray _CL_ (for example /WX-) would silently defeat the engine's zero-warning rule.
     env.pop("_CL_", None)
     if shutil.which("cl", path=env.get("PATH")):
@@ -125,6 +131,8 @@ def msvc_env():
             if "=" in line and not line.startswith("="):
                 key, _, value = line.partition("=")
                 loaded[key] = value
+        if kit.is_dir():
+            loaded['PATH'] = str(kit) + os.pathsep + loaded.get('PATH', '')
         loaded.pop("_CL_", None)
         if shutil.which("cl", path=loaded.get("PATH")):
             _msvc_cache = loaded

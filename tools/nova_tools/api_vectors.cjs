@@ -94,7 +94,7 @@ function create(root, rows, override = process.env.NOVA_API_MODEL) {
     const entries = [], texts = [], unique = new Set();
     for (const row of rows) {
         const summary = (row.doc || row.summary || '').split(/\r?\n|(?<=[.!?])\s/)[0].slice(0, 180);
-        const key = `${row.source}:${row.line}:${row.name.split('.').at(-1)}`;
+        const key = row.lookup_args ? row.name : `${row.source}:${row.line}:${row.name.split('.').at(-1)}`;
         if (unique.has(key) || row.name.endsWith('.constructor')) continue;
         unique.add(key);
         entries.push(row);

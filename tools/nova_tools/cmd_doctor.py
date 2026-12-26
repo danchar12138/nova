@@ -93,7 +93,7 @@ def os_info():
 
 
 def tools_info():
-    if LOCAL_TOOLS:
+    if (REPO / 'third_party/bootstrap.json').is_file():
         from .cmd_check import node_exe, tsc_js
         from .cmd_package import find_esbuild
         return [{"name": name, "version": "local", "minimum": None, "required": True, "ok": bool(path)}
@@ -131,8 +131,6 @@ def storage_info():
 
 
 def vendor_sdks():
-    if LOCAL_TOOLS:
-        return {"scope": "runtime binaries only"}
     downloads = REPO / "third_party" / "_downloads"
     return {"streamline": {"status": "installed" if (downloads / "streamline").exists() else "not-installed",
                            "needed_from": "P5"},
@@ -231,11 +229,17 @@ def print_human(report):
 
 
 def main(args):
+    from .onboarding import native_status
+    from .provenance import nrd_missing
+    native = {c:native_status(c) for c in ('dev', 'shipping')}
+    blockers = [name for name, available in [('MSVC x64 + Windows SDK', bool(msvc_env())),
+                ('licensed NRD', not nrd_missing(REPO))] if not available]
+    if not all(s['ok'] for s in native.values()):
+        return summary('doctor','stale-build',EXIT_ENV,native=native,rebuild_blockers=blockers)
     report = collect()
-    if args.json:
-        print(json.dumps(report, ensure_ascii=False, indent=2))
-    else:
+    if not args.json:
         print_human(report)
     code = EXIT_OK if report["ok"] else EXIT_ENV
     return summary("doctor", "ok" if report["ok"] else "requirements-not-met", code,
-                   problems=report["problems"], primary_adapter=report["primary_adapter"])
+                   native=native, rebuild_blockers=blockers,
+                   **(report if args.json else dict(problems=report["problems"], primary_adapter=report["primary_adapter"])))

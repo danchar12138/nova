@@ -58,7 +58,7 @@ def runtime_binding(command, key, domain):
 
 
 def build_parser():
-    parser = Parser(prog="nova", description="Nova tools. Start with nova api or ENGINE-GUIDE.md.",
+    parser = Parser(prog="nova", description="Nova tools. Start with nova api map. Pair implementation and verification with nova api discover --task FILE.",
                     epilog="nova COMMAND -h for details. Add --json for a machine-readable contract.", allow_abbrev=False)
     parser.add_argument("--version", action="store_true", help="print the source engine version as JSON")
     sub = parser.add_subparsers(dest="command", metavar="<command>")
@@ -66,12 +66,8 @@ def build_parser():
         return sub.add_parser(name, help=help, description=help, allow_abbrev=False, **options)
 
     if not LOCAL_TOOLS:
-        p = register("fetch", help="initialise submodules and download prebuilt dependencies")
+        p = register("fetch", help="restore pinned repository dependencies offline")
         p.add_argument("--vendor", action="store_true", help="write third_party/vendor/*.zip from third_party/_downloads (maintainers)")
-
-        p = register("build", help="build the engine and tools")
-        p.add_argument("--config", default="dev", help="debug | dev | profile | shipping (default dev)")
-        p.add_argument("--target", help="CMake target (default all; shipping builds runtime and tools, --target all includes native tests)")
 
         p = register("lint", help="engineering contracts, incremental clang-format and clang-tidy")
         p.add_argument("--fix", action="store_true", help="apply formatting to changed C++ lines")
@@ -83,6 +79,10 @@ def build_parser():
 
         p = register("accept", help="engineering checks")
         p.add_argument("phase", nargs="?", choices=("engineering",), default="engineering")
+
+    p = register("build", help="build the engine and tools")
+    p.add_argument("--config", default="dev", help="dev | shipping (default dev); checkout also supports debug, profile, asan")
+    p.add_argument("--target", help="CMake target (default all; shipping builds runtime and tools, --target all includes native tests)")
 
     p = register("doctor", help="environment and hardware self-check")
     p.add_argument("--json", action="store_true", help="print the full report as JSON")
@@ -256,14 +256,31 @@ def dispatch(command, rest):
             raise ValueError('duplicate --async')
     rest = normalize(command, rest)
     index = 2 if command == 'run' and rest[:1] == ['--config'] else 0
+    paired = REPO.parent / 'project' if LOCAL_TOOLS else None
+    if paired and command == 'ctl' and not any(key.startswith(('--project','--pipe')) for key in rest):
+        rest = ['--project', str(paired), *rest]
     if command in PROJECT:
         implicit = (len(rest) <= index or rest[index].startswith('-') or
                     (command in RUNTIME and '=' in rest[index] and not Path(rest[index]).is_dir()) or
                     (command == 'record' and rest == ['recover']))
         if implicit and (Path.cwd() / 'nova.json').is_file():
             rest.insert(index, str(Path.cwd()))
+        elif implicit and paired:
+            rest.insert(index, str(paired))
         elif implicit and (command in RUNTIME or asynchronous):
             raise ValueError('provide PROJECT or run inside a directory containing nova.json')
+    if command in PROJECT:
+        from .onboarding import native_status
+        config = 'shipping' if command == 'package' else 'dev'
+        if '--config' in rest and rest.index('--config') + 1 < len(rest):
+            config = rest[rest.index('--config')+1]
+        if config in ('dev','shipping'):
+            status = native_status(config)
+            if not status['ok']:
+                return summary(command, 'stale-build', 4, native=status, next={'rebuild':status['rebuild_args']})
+            if command in ('run','check'):
+                from .onboarding import context
+                context.set(status)
     if asynchronous:
         command, rest = 'job', [rest[0], uuid.uuid4().hex[:12], command, *rest[1:]]
     module = handler(command)
@@ -274,6 +291,8 @@ def main(argv):
     if hasattr(sys.stdout, 'reconfigure'):
         sys.stdout.reconfigure(encoding='utf-8')
         sys.stderr.reconfigure(encoding='utf-8')
+    from .onboarding import context
+    context.set(None)
     argv = list(argv)
     name = argv[0] if argv else 'nova'
     try:
@@ -299,9 +318,9 @@ def main(argv):
             if name in commands:
                 info = contract(name, argv[1:], commands[name])
             elif name in ('--help', '-h', '--json'):
-                info = dict(commands={key: p.description for key,p in commands.items()},
+                info = dict(map_args=['api','map'], task_args=['api','discover','-h','--json'], commands={key: p.description for key,p in commands.items()},
                             help_args={k: help_args(k) for k in commands},
-                            guide='ENGINE-GUIDE.md', api='nova api', runtime='nova ctl list', background=list(BACKGROUND))
+                            guide='../project/ENGINE-GUIDE.md' if LOCAL_TOOLS else 'ENGINE-GUIDE.md', api='nova api', runtime='nova ctl list', background=list(BACKGROUND))
             else:
                 raise ValueError(f'unknown command {name}')
             if '--json' in argv:

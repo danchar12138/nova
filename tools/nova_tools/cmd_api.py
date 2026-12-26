@@ -9,6 +9,10 @@ from .common import EXIT_ERROR, EXIT_USAGE, REPO, summary
 
 BATCH_LIMIT = 32
 
+# Domain-only bindings do not say what the option selects. Keep these short search
+# glosses separate from the runtime rules, and only apply to registered keys.
+OPTION_TERMS = {'sim.jobs': 'parallel simulations', 'run.adapter': 'select GPU'}
+
 
 def config_lookup(query, script=None):
     from .contracts import RUN, project_fields, project_source
@@ -63,6 +67,10 @@ def config_lookup(query, script=None):
 def discovery_rows():
     from .cli import TOOLS, RUNTIME, handler, runtime_binding, runtime_options
     from .contracts import CONTROL, RUN, help_args, native_fields, project_fields, project_source
+    from .cmd_docs import error_catalog
+    for code, entry in error_catalog(REPO).items():
+        yield dict(name=code, kind='error', summary=entry['message'], hint=entry['hint'],
+                   source=entry['source'], line=entry['line'], lookup_args=['api', code])
     for key, purpose in TOOLS.items():
         yield dict(name=key, kind='command', summary=purpose, source='tools/nova_tools/cli.py', lookup_args=help_args(key))
     for command in sorted(RUNTIME):
@@ -70,7 +78,12 @@ def discovery_rows():
         for key, domain in runtime_options(command).items():
             custom = key in module.EXTRA or key in getattr(module, 'BINDINGS', {})
             rule = runtime_binding(command, key, domain)
-            yield dict(name=f'{command}.{key}', kind='option', summary=rule.get('description', ''),
+            description = rule.get('description', '')
+            if key == 'input':
+                from .contracts import replay_help
+                description = replay_help()['note']
+            name = f'{command}.{key}'
+            yield dict(name=name, kind='option', summary=description or OPTION_TERMS.get(name, ''),
                        signature=f'{key}={domain}', lookup_args=help_args(command, key),
                        qualified_only=not custom and command != 'run',
                        source=f'tools/nova_tools/cmd_{command}.py' if key in module.EXTRA else RUN)
@@ -112,7 +125,9 @@ def typescript_lookup(query, **options):
     queries = query if isinstance(query, list) else [query]
     if not options.get('module') and not options.get('members') and any(
             q.lower().startswith('search ') or not q.isascii() for q in queries):
+        from .api_discovery import search_plan
         options['discovery'] = list(discovery_rows())
+        options['plans'] = [search_plan(q.removeprefix('search ').strip()) for q in queries]
     payload = json.dumps({**options, "query": query, "batchLimit": BATCH_LIMIT,
                           "entry": str((library / "index.ts").resolve()),
                           "tsconfig": str((REPO / "lib" / "tsconfig.base.json").resolve()),
@@ -125,13 +140,31 @@ def typescript_lookup(query, **options):
     return json.loads(result.stdout)
 
 
-MODES = {'batch': f'Resolve up to {BATCH_LIMIT} symbols in one compiler pass.', 'search': 'Search declarations, commands, runtime options and settings. Use command.option for a specific binding. Expand local source and live evidence with --source or --live. Local semantic.suggestions are approximate. NOVA_API_MODEL accepts a replacement NVEC1Q8 file or off.'}
+def capability_map():
+    from .api_discovery import build_map
+    return build_map(typescript_lookup, discovery_rows)
+
+
+def discover_task(path):
+    from .api_discovery import discover
+    return discover(Path(path), typescript_lookup)
+
+
+MODES = {'map': 'Show goals and local entry points. Runtime prerequisites are not execution evidence.',
+         'discover': 'Pair implementation and verification candidates for a local UTF-8 task file. No task commands are executed.',
+         'batch': f'Resolve up to {BATCH_LIMIT} symbols in one compiler pass.',
+         'search': 'Search declarations, commands, errors, runtime options and settings. Use command.option for a specific binding. Expand local source and live evidence with --source or --live. Local semantic.suggestions are approximate. NOVA_API_MODEL accepts a replacement NVEC1Q8 file or off.'}
 
 
 def command_parser(mode=''):
     from .contracts import Parser
     p = Parser(prog=('nova api ' + mode).strip(), description=MODES.get(mode,
-               'No arguments lists live modules. Query nova.json[.section.field], SYMBOL, Class.member, NV-... or use search / batch.'))
+               'No arguments lists live modules. Query nova.json[.section.field], SYMBOL, Class.member, NV-... or use map / discover / search / batch.'))
+    if mode in ('map', 'discover'):
+        p.add_argument('--json', action='store_true', help='JSON is already the default')
+        if mode == 'discover':
+            p.add_argument('--task', type=Path, required=True, metavar='FILE', help='local UTF-8 requirements, one intent per line or sentence')
+        return p
     p.add_argument('words', nargs='+' if mode else '*', metavar='SYMBOL' if mode != 'search' else 'WORD')
     if mode == 'search':
         p.add_argument('--source', action='store_true', help='show TypeScript declaration references plus project, engine, shader and test text')
@@ -163,6 +196,12 @@ def main(args):
     try:
         mode = rest.pop(0) if rest and rest[0] in MODES else ''
         opts = vars(command_parser(mode).parse_intermixed_args(rest))
+        if mode in ('map', 'discover'):
+            try:
+                result = capability_map() if mode == 'map' else discover_task(opts['task'])
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                return summary('api', 'error', EXIT_ERROR, mode=mode, message=str(exc))
+            return summary('api', result.pop('status', 'ok'), 0, **result)
         words = opts.pop('words')
         project = opts.pop('project', None)
         live = opts.pop('live', False)
@@ -206,8 +245,10 @@ def main(args):
         if result['mode'] == 'catalog':
             result.update(usage=USAGE, tools='nova --help --json', runtime='nova ctl list',
                           example='nova api --module scene', guide='ENGINE-GUIDE.md',
-                          expand='nova api --module NAME | --members SYMBOL | SYMBOL | search WORDS [--source|--live] | batch SYMBOL ...')
-        if result.get('total') == 0 and result.get('semantic', {}).get('suggestions'):
+                          expand='nova api --module NAME | --members SYMBOL | SYMBOL | map | discover --task FILE | search WORDS [--source|--live] | batch SYMBOL ...')
+        if result.get('match_type') == 'ambiguous':
+            result['status'] = 'ambiguous'
+        elif result.get('total') == 0 and result.get('semantic', {}).get('suggestions'):
             result['status'] = 'suggestions'
         if source and not result['total'] and (result['evidence']['groups'] or
                 result['evidence'].get('live', {}).get('presentation', {}).get('status') == 'matched'):

@@ -39,7 +39,10 @@ def command_parser():
     p.add_argument('directory')
     p.add_argument('--name')
     if not LOCAL_TOOLS:
-        p.add_argument('--workspace', action='store_true', help='copy a standalone runtime and empty project outside the checkout')
+        p.add_argument('--workspace', action='store_true', help='export HEAD and its pinned builds to an editable source workspace with an empty project')
+        p.add_argument('--from-workspace', metavar='OLD', help='copy project and non-overlapping engine source edits, leave OLD untouched')
+        p.add_argument('--from-commit', metavar='REV', help='original engine commit required for a legacy workspace')
+        p.add_argument('--preview', action='store_true', help='check the staged workspace and report edits without publishing')
     return p
 
 
@@ -55,6 +58,8 @@ def main(args):
     if getattr(opts, 'workspace', False):
         from .cmd_workspace import main as workspace
         return workspace(opts)
+    if any(getattr(opts,k,None) for k in ('from_workspace','from_commit','preview')):
+        return summary('new','usage-error',EXIT_USAGE,message='migration and preview require --workspace')
     template, target, name = 'blank', opts.directory, opts.name
     try:
         created = instantiate(template, target, name)

@@ -102,7 +102,8 @@ class Discovery(unittest.TestCase):
     def test_copy_has_self_contained_public_help(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            for rel in [*cmd_workspace.tool_files(), *contracts.NATIVE_FILES]:
+            tools = (p.relative_to(REPO) for p in (REPO / 'tools/nova_tools').glob('*.py') if not p.name.startswith('test_'))
+            for rel in [*tools, *contracts.NATIVE_FILES]:
                 (root / rel).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(REPO / rel, root / rel)
             (root / 'local-tools.json').write_text('{}')
@@ -127,7 +128,7 @@ assert 'balanced' in json.loads(out.getvalue())['rule']['choices']
 print(json.dumps(list(root['commands'])))
 """
             names = json.loads(subprocess.check_output([sys.executable, '-IS', '-c', script], cwd=root))
-            self.assertEqual(set(names), {'doctor', *cli.TOOLS})
+            self.assertEqual(set(names), {'doctor', 'build', *cli.TOOLS})
             self.assertFalse((root / '.nova').exists())
 
     def test_job_list_recovers_local_requests_without_observing_or_launching(self):

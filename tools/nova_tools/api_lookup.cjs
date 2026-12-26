@@ -158,6 +158,9 @@ function fragments(q, term) {
     }
     return parts;
 }
+// Command bindings can share a source file and leaf name (e.g. ctl.*.get) without
+// sharing a declaration. Only deduplicate inherited TS members by source location.
+const locationOf = row => row.lookup_args ? row.name : `${row.source}:${row.line}:${row.name.split('.').at(-1)}`;
 function partialHits(q, pool, evidence) {
     const aliases = Object.entries(hints).filter(([key]) => /\p{Script=Han}/u.test(key) && q.includes(key));
     const candidates = [], locations = new Set(), supported = new Set();
@@ -171,7 +174,7 @@ function partialHits(q, pool, evidence) {
         const parts = [...new Set(terms.flatMap(t => fragments(q,t)).map(t => t.replace(/^[的个了]|[的了]$/gu, ""))
             .filter(t => [...t].length >= 2))];
         if (!parts.length) continue;
-        const location = `${row.source}:${row.line}:${row.name.split(".").at(-1)}`;
+        const location = locationOf(row);
         if (locations.has(location)) continue;
         locations.add(location);
         const matched = parts.filter(t => !parts.some(other => other !== t && other.includes(t)));
@@ -198,12 +201,18 @@ const nameWords = row => splitName(row.name);
 
 // Long requests rarely use exactly the vocabulary of a declaration. Require at least
 // two distinct content words, and count each source location once in term frequencies.
-const filler = new Set(("a about after all along an and are as at be been being by can could do does each even for from get has have how i if in " +
+const filler = new Set(("already every need see another two want many own should very " +
+    "a about after all along an and are as at be been being by can could do does each even for from get has have how i if in " +
     "into is it its just like make most my of on one only or out over so set than that the their them then there these they this through " +
     "to up use using was what when where which while who whose why will with without would you your").split(" "));
 const operation = row => row.kind === "FunctionDeclaration" || row.kind === "MethodDeclaration";
 const wordsOf = text => (text.toLowerCase().match(/[a-z0-9]+/g) || []).filter(w => w.length > 1 && !filler.has(w));
 let englishIndex;
+function coversBinding(row, matched) {
+    if (!row.lookup_args) return false;
+    const terms = wordsOf(headline(row));
+    return terms.length >= 2 && terms.every(w => matched.includes(w));
+}
 function wordHits(q, evidence) {
     // Repeating a singular and its plural supplies only one concept.
     const unique = new Set(wordsOf(q));
@@ -214,7 +223,7 @@ function wordHits(q, evidence) {
         const locations = new Set();
         for (const row of [...rows, ...(input.discovery || [])]) {
             if (row.qualified_only || (row.module === 'nova-native' && !row.type_users) || row.name.endsWith('.constructor')) continue;
-            const id = `${row.source}:${row.line}:${row.name.split('.').at(-1)}`;
+            const id = locationOf(row);
             if (locations.has(id)) continue;
             locations.add(id);
             const terms = new Map(wordsOf(nameWords(row) + " " + headline(row).slice(0,180)).map(w => [w, null]));
@@ -237,7 +246,7 @@ function wordHits(q, evidence) {
     }
     const hits = new Map();
     for (const word of words) {
-        const alternate = word.length > 3 && word.endsWith('s') ? word.slice(0,-1) : word + 's';
+        const alternate = word === 'vertices' ? 'vertex' : word.length > 3 && word.endsWith('s') ? word.slice(0,-1) : word + 's';
         const found = new Map();
         for (const term of [word, alternate]) {
             for (const {row,type} of englishIndex.get(term) || []) {
@@ -266,14 +275,20 @@ function wordHits(q, evidence) {
     return [...hits.values()].filter(({matched, row, rare, via_types}) => {
         if (via_types && Object.keys(via_types).length === matched.length) return false;
         if (matched.length >= 3) return true;
-        if (matched.length < 2 || !rare) return false;
+        if (matched.length < 2) return false;
+        // Short bindings may be entirely described by two common words. Require
+        // both, even when the rest of the question uses a different vocabulary.
+        if (coversBinding(row,matched)) return true;
+        if (!rare) return false;
         const names = wordsOf(nameWords(row));
         const phrase = matched.join(" ");
         return words.length <= 5 || matched.some(w => names.includes(w)) ||
+            (row.kind === 'control' && matched.every(w => w.length >= 3)) ||
             (operation(row) && !via_types && matched.every(w => w.length >= 4)) ||
             (q.includes(phrase) && headline(row).toLowerCase().includes(phrase));
     }).map(hit => {
-        if (operation(hit.row)) hit.score *= 1.25;
+        if (operation(hit.row) || hit.row.lookup_args) hit.score *= 1.25;
+        if (coversBinding(hit.row,hit.matched)) hit.score *= 2;
         return hit;
     });
 }
@@ -329,7 +344,7 @@ function rankOperations(ranked, matches, evidence, text, similarity) {
         const literal = terms.some(t=>/\p{Script=Han}/u.test(t)) && score >= Math.max(0.4,best-0.1);
         const mixed = anchors.length && /\p{Script=Han}/u.test(text) && one >= 0.6;
         const local = one >= 0.65 && two >= 0.45 && Math.max(score,name) >= 0.35 && (support.length || three);
-        const context = terms.length && anchors.some(w=>!terms.includes(w)) && one >= 0.6;
+        const context = terms.length && anchors.some(w=>!terms.includes(w)) && one >= 0.6 && Math.max(score,name) >= 0.2;
         if (!(literal || mixed || local || context)) continue;
         const weight = score + name * 0.5 + Math.min(2,support.length)*0.2 + pairs.reduce((s,p)=>s+p.gain,0)*0.4;
         candidates.push({row,score,name,weight,terms,anchors,pairs});
@@ -353,7 +368,8 @@ function semantic(text, scored, base, limit, covered, evidence) {
         for (const {row,score} of ranked) if (matches.has(row)) matches.get(row).similarity = Number(score.toFixed(3));
         const long = new Set(wordsOf(text)).size >= 4 || (text.match(/\p{Script=Han}/gu) || []).length >= 10;
         const best = ranked[0]?.score ?? 0;
-        const cutoff = Math.max(long && !scored.length ? 0.53 : 0.45, best - 0.1);
+        const weak = !scored.length && wordsOf(text).length >= 2;
+        const cutoff = Math.max(weak ? 0.58 : long && !scored.length ? 0.53 : 0.45, best - 0.1);
         const suggestions = !covered && (!scored.length || base.partial || /\s/.test(text));
         if (suggestions && long && (!scored.length || base.partial)) {
             // Long requests dilute the operation name. Keep both cosine scores for each candidate
@@ -393,7 +409,187 @@ function semantic(text, scored, base, limit, covered, evidence) {
         base.semantic = {status:'unavailable', reason:error.message.slice(0, 220)};
     }
 }
-function query(text) {
+// Resolve vocabulary against this invocation's index, never against a saved list of APIs.
+const publicRows = new Map([...byName, ...(input.discovery || []).map(row => [row.name, row])]);
+const identifiers = new Map([...publicRows].map(([name, row]) => [name.toLowerCase(), row]));
+for (const row of input.discovery || []) {
+    if (row.kind === 'control') identifiers.set(row.name.slice(4),row);
+}
+function card(row, expanded=false) {
+    if (row.lookup_args) return {...row, qualified_only:undefined};
+    const doc = row.doc || "";
+    const example = expanded && doc.match(/@example\s+([^@]+)/)?.[1]?.trim();
+    return {
+        name:row.name, kind:row.kind, module:row.module, source:row.source, line:row.line,
+        lookup_args:["api",row.name], type_users:row.type_users?.slice(0,3),
+        signature:row.signature.length > 400 ? row.signature.slice(0,397) + "..." : row.signature,
+        signature_truncated:row.signature.length > 400,
+        summary:expanded ? doc.split("@")[0].trim().slice(0,320) : headline(row).slice(0,180),
+        example:example && example.length <= 300 ? example : undefined
+    };
+}
+function applyPlan(phrase, plan, scored, base) {
+    // A qualified identifier inside prose is stronger than an inferred intent. A missing
+    // qualified key or error code must not degenerate into hits on its individual words.
+    const refs = phrase.match(/\b(?:NV-[\w]+-\d+|[a-z_$][\w$-]*(?:\.[a-z_$][\w$-]*)+)\b/gi) || [];
+    const named = refs.map(key => identifiers.get(key.toLowerCase())).filter(Boolean);
+    const complete = identifiers.get(phrase.toLowerCase());
+    if (complete) named.unshift(complete);
+    const routes = [];
+    for (const route of plan?.routes || []) {
+        const implementation = route.implementation.filter(name => publicRows.has(name));
+        const verification = route.verification.filter(name => publicRows.has(name));
+        if (implementation[0] === route.implementation[0] && verification.length)
+            routes.push({...route, implementation, verification});
+    }
+    if (routes.length) base.intents = routes;
+    if (!named.length && !routes.length && refs.length && (refs[0] === phrase || /^NV-/i.test(refs[0])) &&
+        !scored.some(hit => hit.row.name.startsWith(phrase + '.'))) {
+        scored.length = 0;
+        base.unresolved = refs;
+        return;
+    }
+    if (!named.length && plan?.ambiguous) base.clarify = plan.ambiguous;
+    if (routes.length || named.length) {
+        const found = new Map();
+        const add = (row,matched,via) => {
+            if (!found.has(row)) found.set(row,{row,matched,via,score:1000-found.size});
+        };
+        for (const row of named) {
+            const ref = complete === row ? phrase : refs.find(ref => identifiers.get(ref.toLowerCase()) === row);
+            add(row, [ref], 'identifier');
+        }
+        for (const role of ['implementation','verification']) {
+            for (const route of routes) for (const name of route[role]) add(publicRows.get(name),route.matched,role);
+        }
+        if (!complete) {
+            base.partial = true;
+            // Don't mix weak fragments ("自动", "角色", etc.) into an explained route.
+            scored.length = 0;
+        }
+        const other = scored.filter(hit => !found.has(hit.row));
+        scored.splice(0,scored.length,...found.values(),...other);
+    }
+}
+// A domain noun alone does not establish the requested action. In particular,
+// require evidence for conversion/generation instead of returning a volume or layout control.
+const broad = new Set('自动 角色 背景 场景 声音 相机 文字 界面 音乐 动画 画面 物体 模型 输入 游戏 追踪 渲染 操作 资源'.split(' '));
+function unsupported(phrase, scored, base) {
+    if (base.intents || base.clarify || scored.some(hit => hit.via === 'identifier') || (scored.length && !base.partial)) return false;
+    const weak = base.partial && !/移动|旋转|缩放|放大|平移|调整/.test(phrase) && scored.every(hit => hit.matched?.every(term => broad.has(term)));
+    if (weak) scored.length = 0;
+    const action = phrase.match(/生成|识别|翻译|转成|转换为|合成|提取|预测|\b(?:generat\w+|recogni\w+|translat\w+|convert\w+|predict\w+)\b/i)?.[0];
+    // An unrecognised final word is not a veto on evidence elsewhere in the request.
+    // Preserve a coherent group of terms even if the request also contains an unsupported verb.
+    const strong = scored.some(hit => hit.matched?.length >= 3 || (operation(hit.row) &&
+        hit.matched?.length >= 2 && hit.matched.every(term => /^[a-z]+$/i.test(term))));
+    if (action && !(strong && /^(?:生成|generat|convert)/i.test(action)) && !scored.some(hit => hit.matched?.includes(action.toLowerCase()))) return true;
+    if (weak && [...phrase].length >= 6) return true;
+    if (scored.some(hit => hit.matched?.length >= 3 || hit.via === 'concepts')) return false;
+    const target = phrase.match(/\b(?:via|into|using|with|from|to)\s+([a-z]{4,})[?.!]*$/i)?.[1];
+    if (!englishIndex || !/^[a-z][a-z0-9\s'?,.\-]*$/i.test(phrase) || phrase.trim().split(/\s+/).length < 3) return false;
+    const unknown = word => !englishIndex.has(word) && !englishIndex.has(word.replace(/s$/, ''));
+    if (target && unknown(target.toLowerCase())) return true;
+    const words = wordsOf(phrase);
+    const missing = words.filter(unknown);
+    if (words.length < 3 || !missing.length) return false;
+    const coherent = scored.some(({row,matched}) => {
+        if (!matched?.length) return false;
+        const group = matched.join(' ');
+        const terms = wordsOf(headline(row));
+        return (phrase.toLowerCase().includes(group) && headline(row).toLowerCase().includes(group)) ||
+            (operation(row) && matched.every(w => terms.includes(w)));
+    });
+    return !coherent && (missing.length * 2 >= words.length || missing.length >= 2);
+}
+// Normalize independent concepts rather than mapping whole requests to specific results.
+// Match a name and its description together. A second, distinct concept must corroborate
+// the first, and every expansion must occur in a public declaration or tool binding.
+const vocabulary = {
+    save:'存档 读档 存盘', slot:'栏位 档位 槽位', list:'列出 列表 enumerate listing',
+    wave:'水波 波纹 涟漪', radial:'一圈 环形 圆形', obstacle:'障碍 路障', dynamic:'临时 动态',
+    profile:'轮廓 剖面', revolve:'旋转体 旋转成型 绕轴 转一周', world:'世界 全局', local:'本地 局部 自身',
+    rectangle:'矩形 长方形', point:'两点 点集 采样点', distance:'间距 距离 间隔',
+    compute:'calculate recalculate recompute', resume:'continue',
+    scene:'场景', tree:'树形 层级 父子 成树 hierarchy', registered:'登记 注册 exposed', object:'物体 对象',
+    time:'时间 毫秒 milliseconds', paused:'暂停 停住', advance:'前进 往前 单步', frame:'帧',
+    recent:'最近 近期 latest', error:'错误 报错 异常 出错 写错', runtime:'运行 running',
+    configuration:'配置 config', project:'工程 项目', typescript:'脚本类型 类型检查 ts',
+    adapter:'显卡 适配器', select:'选择 指定 切换', height:'高度 高程 地形 heightmap', bake:'烘焙',
+    audio:'音频 混音 soundtrack', checks:'断言 校验 fail', parameter:'参数 knob',
+    package:'打包 发布 release', exclude:'忽略 排除 omit skip', job:'任务 task',
+    background:'后台 异步', blank:'empty 空白', simulation:'模拟 仿真', hash:'哈希 指纹 fingerprint', state:'状态',
+};
+const aliases = new Map();
+for (const [term,forms] of Object.entries(vocabulary)) {
+    for (const form of forms.split(' ')) aliases.set(form,term);
+}
+function concepts(text) {
+    const found = new Map();
+    for (const [form,term] of aliases) if (/\p{Script=Han}/u.test(form) && text.includes(form)) found.set(term,form);
+    const omit = text.match(/\b(?:leave|keep|filter) out\b/i);
+    if (omit) found.set('exclude',omit[0]);
+    for (const word of wordsOf(text)) {
+        const term = aliases.get(word) || aliases.get(word.replace(/s$/, ''));
+        if (term) found.set(term,word);
+    }
+    return found;
+}
+let conceptIndex;
+function conceptHits(text, scored) {
+    const extra = concepts(text);
+    if (!extra.size) return;
+    const inputWords = new Map(wordsOf(text).map(word => [word,word]));
+    for (const [term,word] of extra) {
+        inputWords.delete(word);
+        inputWords.set(term,word);
+    }
+    if (inputWords.size < 2) return;
+    if (!conceptIndex) {
+        conceptIndex = [];
+        const locations = new Set();
+        for (const row of [...rows,...input.discovery]) {
+            if ((!operation(row) && !row.lookup_args) || row.qualified_only || row.kind === 'error') continue;
+            const location = locationOf(row);
+            if (locations.has(location)) continue;
+            locations.add(location);
+            const names = new Set(wordsOf(nameWords(row)));
+            const terms = new Set(wordsOf(headline(row).slice(0,180) + ' ' +
+                (operation(row) ? splitName(row.signature.slice(0,120)) : '')));
+            conceptIndex.push({row,names,terms});
+        }
+    }
+    const hits = [];
+    for (const {row,names,terms} of conceptIndex) {
+        const pairs = [];
+        let strength = 0;
+        for (const [term,word] of inputWords) {
+            const direct = names.has(term) || names.has(term + 's');
+            if (!direct && !terms.has(term) && !terms.has(term + 's')) continue;
+            strength += direct ? 2 : 1;
+            pairs.push([word,term]);
+        }
+        if (pairs.length < 2 || !pairs.some(([word,term]) => word !== term)) continue;
+        if (strength < 3 && !row.lookup_args && !pairs.every(([word,term]) => word !== term)) continue;
+        if (row.lookup_args && (coversBinding(row,pairs.map(([,term])=>term)) || /命令行|\bcli\b/i.test(text))) strength += 2;
+        // Direction matters for inverse transforms and conversion pairs.
+        const ordered = pairs.slice().sort(([a],[b]) => text.indexOf(a) - text.indexOf(b));
+        const name = nameWords(row);
+        if (ordered.length === 2 && name.includes(ordered[0][1] + ' to ' + ordered[1][1])) strength++;
+        hits.push({row,pairs,strength});
+    }
+    hits.sort((a,b)=>b.strength-a.strength);
+    for (const {row,pairs,strength} of hits.slice(0,3)) {
+        const hit = scored.find(hit => hit.row === row);
+        const score = strength * 6;
+        if (hit && hit.score >= score) continue;
+        const matched_forms = Object.fromEntries(pairs.filter(([word,term])=>word!==term));
+        const matched = [...new Set([...(hit?.matched || []), ...pairs.map(([word])=>word)])];
+        if (hit) Object.assign(hit,{score,matched,matched_forms:{...hit.matched_forms,...matched_forms},via:'concepts'});
+        else scored.push({row,matched,matched_forms,score,via:'concepts'});
+    }
+}
+function query(text, index=0) {
     const raw = text.trim();
     if (!input.module && !input.members && (raw === renderPath || raw.startsWith(renderPath + "."))) {
         const field = settingByName.get(raw);
@@ -475,6 +671,17 @@ function query(text) {
         scored.push(...wordHits(q, evidence));
         if (scored.length) base.partial = true;
     }
+    const joint = search && !input.module && !input.members && input.discovery;
+    if (joint && !direct.length) applyPlan(phrase, input.plans?.[index], scored, base);
+    if (joint && !direct.length && !base.unresolved && !base.intents && !base.clarify && (base.partial || !scored.length)) {
+        conceptHits(phrase,scored);
+        if (scored.length) base.partial = true;
+    }
+    if (joint && !direct.length && !base.unresolved && unsupported(phrase,scored,base)) {
+        scored.length = 0;
+        base.insufficient_evidence = true;
+    }
+    if (!scored.length) delete base.partial;
     const offset = input.offset ?? 0, limit = input.limit ?? 20;
     // Preserve exact qualified names. Also recognize a complete spaced spelling ("rigid body").
     // Use a visible phrase as a tie-breaker before similarity, even when vectors are disabled.
@@ -485,19 +692,20 @@ function query(text) {
             multi && nameWords(row) === q ? 1 : 0;
         hit.phrase = Number(multi && headline(row).slice(0, 180).toLowerCase().includes(q));
     }
-    if (search && tokens.length && !direct.length && !input.module && !input.members) {
-        const covered = multi && scored.some(({row}) => coversQuery(row, tokens, terms));
+    if (joint && tokens.length && !direct.length && !base.unresolved) {
+        const covered = base.insufficient_evidence || base.intents || base.clarify || scored.some(hit => hit.via) ||
+            (multi && scored.some(({row}) => coversQuery(row, tokens, terms)));
         semantic(phrase, scored, base, limit, covered, evidence);
     }
     scored.sort((a,b) => b.exact - a.exact || b.score - a.score || b.phrase - a.phrase ||
         (b.similarity || 0) - (a.similarity || 0) || a.row.name.localeCompare(b.row.name));
-    matches = scored.slice(offset, offset + limit).map(({row,matched,similarity,via_types,matched_forms}) => row.lookup_args ?
-        {...row,qualified_only:undefined,matched,matched_forms,similarity} : ({
-        matched, matched_forms, similarity, via_types, type_users:row.type_users?.slice(0,3),
-        lookup_args: ["api", row.name], name: row.name, kind: row.kind, module: row.module, source: row.source, line: row.line,
-        signature: row.signature.length > 400 ? row.signature.slice(0,397) + "..." : row.signature,
-        signature_truncated: row.signature.length > 400,
-        summary: headline(row).slice(0,180)
+    if (joint) {
+        base.match_type = scored[0]?.exact === 2 || direct.length ? 'exact' :
+            base.clarify || base.intents?.some(route => route.ambiguous) ? 'ambiguous' :
+            scored.length || base.semantic?.suggestions?.length ? 'approximate' : 'no-match';
+    }
+    matches = scored.slice(offset, offset + limit).map(({row,matched,similarity,via_types,matched_forms,via}) => ({
+        ...card(row, !!input.targets || !!via), matched, matched_forms, similarity, via_types, via
     }));
     const next_offset = offset + limit < scored.length ? offset + limit : null;
     const next = {catalog:["api"]};
@@ -518,6 +726,16 @@ let result;
 if (Array.isArray(input.query)) {
     result = {mode:"batch", results:input.query.map(query)};
 } else result = input.query || input.module || input.members ? query(input.query || "") : catalog();
+if (input.targets) {
+    const targets = new Set(input.targets);
+    for (const item of result.results || []) {
+        for (const route of item.intents || []) {
+            for (const name of [...route.implementation,...route.verification]) targets.add(name);
+        }
+    }
+    result.targets = Object.fromEntries([...targets].filter(name => publicRows.has(name))
+        .map(name => [name, card(publicRows.get(name),true)]));
+}
 if (input.project && result.mode === "search") {
     try {
         const config = path.join(input.project, "tsconfig.json");

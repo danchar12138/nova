@@ -2,9 +2,14 @@
 
 本指南只帮助你开始全新创作，不规定作品、风格、玩法或技术路线。需求和审美来自用户。其余帮助在代码、类型、命令、诊断与真实运行结果中按需出现。
 
+## 工作区入口
+
+在根目录用 `.\nova.cmd`，下文简写为 `nova`。`project/` 是你的项目，`runtime/` 是可编辑的引擎。先读 `project/ENGINE-GUIDE.md` 和用户原始需求。`nova api map` 看能力地图，`nova api discover --task 需求.md` 关联实现与验证。`nova check` 检查，`nova run` 运行。候选供选择，也可以自己实现。按实际音画与操作自审，标明未验项。
+
 ## 从空白项目开始
 
-- Windows 从项目目录调用 `nova.cmd`。下文用 `nova` 代指实际启动器，独立副本通常是 `..\runtime\nova.cmd`。`nova new 目录` 创建空项目，开发仓库的 `nova new --workspace 新目录` 在仓库外创建独立副本与空项目。副本不提供权限隔离。
+- 开发仓库用 `nova new --workspace 目录` 从 HEAD 创建工作区，或用 `nova new 目录` 只建空项目。项目内也可调用 `..\runtime\nova.cmd`。单项目用对应引擎的启动器。工作区没有权限隔离。
+- `workspace.json` 记录创建来源，`nova doctor --json` 核对当前程序。改动原生输入后按 `rebuild_args` 重新链接，需 MSVC x64、Windows SDK 和获准使用的 NRD 源码。TS 和 Slang 可直接编辑并重新运行。`NOVA_HINTS=off` 可静默任务提示，`api discover` 随时可查。
 - 先核对用户原话、`nova.json`、`tsconfig.json` 和实际入口。当前目录有 `nova.json` 时，`check`、`run`、`record` 等可省略项目路径。先实现一个需求可见的结果，检查真实输出，再决定下一步。
 - `nova --help --json` 列出当前环境可用工具。`nova 命令 -h` 查参数，加 `--json` 获取结构化帮助。可将 `help_args`、`next` 中的各项或 `lookup_args` 参数数组直接交给启动器。`nova run input -h` 给出回放结构与可运行输入。支持后台运行的命令可加 `--async`。`nova job list` 找回近期任务，复用 `status_args` 或 `wait_args` 取进度与结果。
 

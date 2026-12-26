@@ -179,6 +179,7 @@ def restore_release(root, locks):
             for name, digest in record['artifacts'].items():
                 if _sha256(directory / 'bin' / name) != digest:
                     raise ValueError('release hash mismatch: ' + name)
+            shutil.copyfile(stage/'NRD.license.txt',directory/'bin/NRD.license.txt')
             (directory / '.release').write_text(locks['windows-x64']['sha256'], encoding='ascii')
             directory.rename(build / config)
     return needed
