@@ -49,6 +49,7 @@ import { Atmosphere, type ReferenceAtmosphereInputs } from "./atmosphere";
 import { VolumetricFog } from "./fog";
 import { PostResources, PostStack, type PhysicalCameraSettings, type PostContext, type PostEffect } from "./post";
 import { RenderTargetSet } from "./targets";
+import { TemporalHistoryState } from "./temporal-history";
 import { ForwardHaze } from "./haze";
 import { LightGrid, MAX_CULLED_LIGHTS, type LightCullingMode } from "./lights";
 import { installDefaultPostEffects } from "./post/index";
@@ -515,7 +516,10 @@ export class Renderer {
     set raySampleLimit(value: number) {
         const error = settingError(raySampleLimitRule, value);
         if (error) throw new NovaError("NV-RENDER-0001", `render.raySampleLimit ${error}. See nova api nova.json.render.raySampleLimit`);
-        if (this.sampleLimit !== value) this.hybridReset = this.taaReset = true;
+        if (this.sampleLimit !== value) {
+            this.hybridReset = true;
+            this.history.invalidate("ray-sample-limit");
+        }
         this.sampleLimit = value;
     }
     private reflectionCount = 1;
@@ -658,7 +662,6 @@ export class Renderer {
     private get visibility(): GpuTexture { return this.targets.visibility; }
     private set visibility(value: GpuTexture) { this.targets.visibility = value; }
     private get depth(): GpuTexture { return this.targets.depth; }
-    private set depth(value: GpuTexture) { this.targets.depth = value; }
     private get hdr(): GpuTexture { return this.targets.hdr; }
     private set hdr(value: GpuTexture) { this.targets.hdr = value; }
     private get motion(): GpuTexture { return this.targets.motion; }
@@ -671,7 +674,6 @@ export class Renderer {
     private set hudless(value: GpuTexture | null) { this.targets.hudless = value; }
     private get hudlessHdr(): GpuTexture | null { return this.targets.hudlessHdr; }
     private set hudlessHdr(value: GpuTexture | null) { this.targets.hudlessHdr = value; }
-    private get taaTextures(): GpuTexture[] { return this.targets.taaTextures; }
     private uiLayer: GpuTexture | null = null;
     private readonly uiFrameHooks = new Set<() => void>();
     private uiPipeline: UiComposite | null = null;
@@ -681,24 +683,13 @@ export class Renderer {
     uiBlendSpace: "encoded" | "linear" = "encoded";
     private temporalResolve?: TemporalResolve;
     private areaReduction?: AreaDownsample;
-    private largeHistory?: GpuTexture[];
-    private taaHistoryBound: boolean | null = null;
-    private depthHistory: PostContext["depthHistory"];
-    private readonly historyDepthMapping = [0, 0, 0, 0];
-    private taaDepthBound = false;
+    private readonly history = new TemporalHistoryState(this.targets);
     private depthRequested = false;
-    private historyExposure = 0;
-    private historyAuto = false;
-    private historyDebug = "";
     private readonly previousSamples: PostEffect[] = [];
     private readonly previousEffects: PostEffect[] = [];
     private temporalEffectsChanged = false;
-    private taaHistoryScale: number | null = null;
     private temporalWeight?: number;
     private pointShift?: [number, number];
-    private historyInput: "point" | "integrated" | null = null;
-    private taaIndex = 0;
-    private taaReset = true;
     private readonly spatial = new SpatialResolve();
     private readonly coverage = new CoverageSamples();
     private readonly extraVisibility: GpuTexture[] = [];
@@ -812,7 +803,8 @@ export class Renderer {
         }
         if (this.denoiserName === value) return;
         this.denoiserName = value;
-        this.hybridReset = this.taaReset = true;
+        this.hybridReset = true;
+        this.history.invalidate("denoiser");
     }
     private get rayReconstruction(): boolean { return this.hybridLike && this.denoiserName === "rr"; }
     private rtaoActive = false;
@@ -1031,13 +1023,17 @@ export class Renderer {
         this.scaleOverride = value;
     }
 
-    private applyScale(value: number): void {
+    private applyScale(value: number, dynamic = false): void {
         if (value === this.scale) return;
         this.checkSceneSize(this.width,this.height,value);
         this.scale = value;
         this.disposeRenderTargets();
         this.updateRenderSize();
-        this.createRenderTargets();
+        // Resizing away and back restores dimensions, but the new attachments have never been drawn.
+        this.pixelsReady = false;
+        this.targets.createRenderTargets(this.renderWidth, this.renderHeight);
+        // Dynamic resolution retains output-sized color and any pending reset, never render-sized depth.
+        if (!dynamic) this.history.invalidate("render-size");
     }
 
     /**
@@ -1126,7 +1122,7 @@ export class Renderer {
         if (steps === current) steps += error > 0 ? -1 : 1;
         const next = Math.min(1, Math.max(this.minScale, steps / 64));
         if (Math.abs(next - this.scale) < 1e-6) return;
-        this.setDynamicScale(next);
+        this.applyScale(next, true);
         this.dynEma = 0;
         this.dynSkip = 2;
     }
@@ -1230,13 +1226,6 @@ export class Renderer {
         if (grouped && renderConfig.packageRecording) this.spatial.prepareCombine();
         this.shareShading = grouped;
         this.shifts = shifts.map(([x,y]) => [x,y]);
-    }
-
-    /** Changes the render scale without restarting temporal accumulation (the history lives at output resolution). */
-    private setDynamicScale(value: number): void {
-        const reset = this.taaReset;
-        this.applyScale(value);
-        this.taaReset = reset;
     }
 
     /**
@@ -1521,18 +1510,18 @@ export class Renderer {
             /** Vertical projection shift in render pixels, positive down. */
             jitterYPx: this.jitter[1],
             /** Whether {@link TemporalResolve} received a previous frame, null for other paths. Pixels may reject history. */
-            taaHistoryBound: this.taaHistoryBound,
+            taaHistoryBound: this.history.bound,
             /** Previous depth supplied to point TAA for disocclusion detection. */
-            taaDepthBound: this.taaDepthBound,
+            taaDepthBound: this.history.depthBound,
             taaDepthRequested: this.depthRequested,
             /** Extra depth payload in bytes, excluding resource alignment and driver metadata. */
-            taaDepthBytes: this.depthHistory ? this.depthHistory.depth.width * this.depthHistory.depth.height * 4 : 0,
+            taaDepthBytes: this.history.depthBytes,
             /** The ordered pre-resolve effect instances changed. This rejects the old color history for this frame. */
             temporalEffectsChanged: reference || this.lookData ? null : this.temporalEffectsChanged,
             /** Fixed exposure ratio applied to bound TAA history, null when unused. */
-            taaHistoryScale: this.taaHistoryScale,
+            taaHistoryScale: this.history.scale,
             /** GPU metering also adjusts bound history by current / previous automatic multiplier. */
-            taaAutoExposure: this.taaHistoryBound === true && this.historyAuto,
+            taaAutoExposure: this.history.autoExposureBound,
             autoExposureRequested: this.autoExposureRequested,
             /** Histogram metering used for this frame. See {@link Renderer.readExposure} for actual factors. */
             autoExposure: !!this.frameFloats[106],
@@ -1642,7 +1631,7 @@ export class Renderer {
         this.hybridReset = true;
         this.ssr.reset();
         this.applyScale(scale);
-        this.taaReset = true;
+        this.history.invalidate("mode");
     }
 
     /**
@@ -1760,17 +1749,9 @@ export class Renderer {
         this.internalHeight = Math.max(Math.min(16,this.height), Math.round(this.height*this.scale));
     }
 
-    private disposeLargeHistory(): void {
-        if (!this.largeHistory) return;
-        for (const t of this.largeHistory) t.dispose();
-        this.largeHistory = undefined;
-        this.historyInput = null;
-    }
-
     private disposeRenderTargets(): void {
         this.releaseCoverage();
-        this.disposeLargeHistory();
-        this.depthHistory?.depth.dispose(); this.depthHistory = undefined;
+        this.history.releaseRenderSize();
         this.targets.disposeRenderTargets();
     }
 
@@ -1887,13 +1868,11 @@ export class Renderer {
         this.shadows.dispose();
         this.fullSunMaps?.dispose();
         this.shadowReset?.dispose();
-        this.depthHistory?.depth.dispose();
-        this.depthHistory = undefined;
+        this.history.releaseRenderSize();
         this.targets.dispose();
         this.dfg.dispose();
         this.temporalResolve?.dispose();
         this.areaReduction?.dispose();
-        this.disposeLargeHistory();
         this.linearClamp.dispose();
         this.decalSystem.dispose();
         this.refraction.dispose();
@@ -1937,13 +1916,9 @@ export class Renderer {
         this.dfg = createTexture({ width: 64, height: 64, format: "rgba16float", usage: TextureUsage.Sampled | TextureUsage.Storage, name: "nova dfg" });
     }
 
-    private historyPair(width: number, height: number): GpuTexture[] {
-        return this.targets.historyPair(width, height);
-    }
-
     private createTargets(): void {
         this.targets.createTargets(this.width, this.height, this.renderWidth, this.renderHeight, this.hdrOutput);
-        this.taaReset = true;
+        this.history.invalidate("output-size");
     }
 
     private createVisibility(format = "rg32uint"): GpuTexture {
@@ -1960,13 +1935,6 @@ export class Renderer {
 
     private createMotion(): GpuTexture {
         return this.targets.createMotion(this.renderWidth, this.renderHeight);
-    }
-
-    private createRenderTargets(): void {
-        // Resizing away and back restores dimensions, but the new attachments have never been drawn.
-        this.pixelsReady = false;
-        this.targets.createRenderTargets(this.renderWidth, this.renderHeight);
-        this.taaReset = true;
     }
 
     // ---- per frame ------------------------------------------------------------------------------------------------
@@ -2511,7 +2479,7 @@ export class Renderer {
         // feature keeps the TLAS active. Retain light flags for independent fog and path visibility.
         const localRays = this.rayTracedShadows && shadowCasters && !reference;
         const sunRays = shadowsOn && this.rayTracedShadows && SceneAccel.supported && !reference;
-        if (localRays !== this.localShadowCasters || sunRays !== this.rtSun) this.taaReset = true;
+        if (localRays !== this.localShadowCasters || sunRays !== this.rtSun) this.history.invalidate("shadows");
         this.localShadowCasters = localRays;
         const lightGeometry = hasShadowSource && proxyRays ? drawables.filter(mesh => virtualRoles!.get(mesh) !== "shadow") : drawables;
         this.causticWanted = this.prepareCaustics(lightGeometry, lightFloats, lightCount, sun);
@@ -2628,7 +2596,7 @@ export class Renderer {
         if (this.shifts && this.traceModels) throw new NovaError("NV-RENDER-0001", "spatial samples cannot repeat accumulated hair or skin tracing. Disable the active hairTracing.enabled or hairTracing.skin path, or use single-point TAA");
         if (this.traceModels) {
             const h = this.hairTracing.ensure(this.renderWidth, this.renderHeight);
-            this.hairTraceReset = h.fresh || this.taaReset || this.accumulatedModels !== this.traceModels;
+            this.hairTraceReset = h.fresh || this.history.reset || this.accumulatedModels !== this.traceModels;
             this.accumulatedModels = 0; // a failed dispatch cannot become a history source
             this.hairTracing.update(this.hairTraceReset);
             this.hairTraceHalf = this.hairTracing.flip();
@@ -2791,20 +2759,10 @@ export class Renderer {
     }
 
     private drawVisibilitySamples(): void {
-        // Rotate the existing depth attachment before drawing. No copy, no private state in TemporalResolve.
-        this.taaDepthBound = false;
-        const e = this.depthProjection.elements, mapping = this.historyDepthMapping;
-        if (this.depthRequested && this.temporal && !this.shifts && this.upscalerName !== "dlss" && this.upscalerName !== "fsr" &&
-            this.temporalWeight !== 1 && this.historyInput === "point" && !this.taaReset && this.pixelsReady &&
-            !this.temporalEffectsChanged && mapping[0] === e[10] && mapping[1] === e[11] && mapping[2] === e[14] && mapping[3] === e[15]) {
-            const next = this.depthHistory?.depth ?? this.createDepth();
-            this.depthHistory = Object.freeze({ depth: this.depth, jitter: Object.freeze([...this.prevJitter] as const) });
-            this.depth = next;
-        } else if (this.depthHistory) {
-            this.depthHistory.depth.dispose(); this.depthHistory = undefined;
-        }
+        const pointDepth = this.depthRequested && this.temporal && !this.shifts && this.upscalerName !== "dlss" && this.upscalerName !== "fsr";
+        this.history.rotateDepth(pointDepth && this.pixelsReady && !this.temporalEffectsChanged, this.temporalWeight,
+            this.depthProjection.elements, this.prevJitter);
         this.pixelsReady = false;
-        mapping[0] = e[10]!; mapping[1] = e[11]!; mapping[2] = e[14]!; mapping[3] = e[15]!;
         if (this.shareShading) {
             const shifts = this.shifts!, extra = this.extraVisibility;
             this.prepareLayers(shifts.length - 1, this.forwardList.length > 0 || this.sampleEffectsActive || this.hazeMotion);
@@ -2943,7 +2901,8 @@ export class Renderer {
         if (current && this.modeName !== "raster")
             throw new NovaError("NV-RENDER-0001", "ssr.source=current requires raster when screen reflections are active");
         if (ssr !== this.ssrActive || current !== this.currentSsr) {
-            this.hybridReset = this.taaReset = true;
+            this.hybridReset = true;
+            this.history.invalidate("ssr");
             this.ssr.reset();
         }
         this.currentSsr = current;
@@ -3004,7 +2963,7 @@ export class Renderer {
     /** Hybrid mode: ReSTIR DI over the light cloud and the emissive meshes (before the resolve pass reads the result). */
     private runRestir(): void {
         if (!this.hybridLike || !this.hasGeometry || !this.traceActive || !this.restirDI.active) { this.restirDI.ran = false; return; }
-        if (this.taaReset) this.restirDI.reset();
+        if (this.history.reset) this.restirDI.reset();
         this.restirDI.run({
             frame: this.frameBuffer!, instances: this.instanceBuffer!, materials: this.materialBuffer!, lights: this.lightBuffer!, env: this.envBuffer!,
             visibility: this.visibility, dfg: this.dfg, linearClamp: this.linearClamp, tlas: this.accel.tlas,
@@ -3233,11 +3192,11 @@ export class Renderer {
     /** Hybrid and path tracing modes: temporal and spatial reuse of the indirect bounce, correcting the lighting the resolve pass wrote. */
     private runRestirGi(): void {
         if (!this.restirGiActive || !this.hybridTargets) return;
-        if (this.taaReset) this.restirGi.reset();
+        if (this.history.reset) this.restirGi.reset();
         this.restirGi.run({
             frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer, env: this.envBuffer,
             linearClamp: this.linearClamp, tlas: this.accel.tlas,
-        }, { ...this.hybridTargets.giTargets, exposureState: this.exposureState, motion: this.motion, output: this.hdr }, [this.renderWidth, this.renderHeight], this.taaReset || this.hybridReset);
+        }, { ...this.hybridTargets.giTargets, exposureState: this.exposureState, motion: this.motion, output: this.hdr }, [this.renderWidth, this.renderHeight], this.history.reset || this.hybridReset);
     }
 
     /** Path tracing mode: the view stood still long enough that the average of the accumulated frames is what is shown. */
@@ -3269,7 +3228,7 @@ export class Renderer {
         const w = this.renderWidth, h = this.renderHeight;
         this.hybridTargets.denoise(this.motion, {
             worldToView: this.hybridView, worldToViewPrev: this.hybridViewPrev, viewToClip: this.hybridProj, viewToClipPrev: this.hybridProjPrev,
-            jitter: this.jitter, jitterPrev: this.prevJitter, frameIndex: this.frameIndex, reset: this.taaReset || this.hybridReset, frameMs: Math.max(1, time.delta * 1000),
+            jitter: this.jitter, jitterPrev: this.prevJitter, frameIndex: this.frameIndex, reset: this.history.reset || this.hybridReset, frameMs: Math.max(1, time.delta * 1000),
         }, w, h);
         this.hybridTargets.combine(this.hdr, w, h, { frame: this.frameBuffer!, state: this.exposureState });
         this.hybridReset = false;
@@ -3428,15 +3387,14 @@ export class Renderer {
     }
 
     private runUpscale(): void {
-        const out = this.taaTextures[this.taaIndex];
+        const out = this.history.output;
         const [hudless, ui, uiFlag] = this.uiTags();
         const rr = this.rayReconstruction && this.hasGeometry && !!this.hybridTargets;
-        this.upscalerValues[0] = 1 | (this.taaReset || !this.hasPrev ? 2 : 0) | uiFlag | (rr ? 8 : 0);
+        this.upscalerValues[0] = 1 | (this.history.reset || !this.hasPrev ? 2 : 0) | uiFlag | (rr ? 8 : 0);
         const guides = rr ? this.hybridTargets!.guides : [];
         if (rr) { this.upscalerValues.splice(88, 16, ...this.hybridView); this.upscalerValues.splice(104, 16, ...this.hybridViewInv); }
         nativePass(this.upscalerName === "fsr" ? "fsr.frame" : "streamline.frame", [this.hdr, this.depth, this.motion, out, hudless, ui, ...guides], this.upscalerValues);
-        this.taaReset = false;
-        this.taaIndex = 1 - this.taaIndex;
+        this.history.advance();
     }
 
     // Identity and order matter even when two effects have the same name. Never include output-only post.
@@ -3454,10 +3412,9 @@ export class Renderer {
     }
 
     private runTaa(): void {
-        this.taaHistoryBound = null;
-        this.taaHistoryScale = null;
+        this.history.beginResolve();
         if (this.lookData || this.modeName === "reference") return;
-        if (this.temporalEffectsChanged) this.taaReset = true;
+        if (this.temporalEffectsChanged) this.history.invalidate("effects");
         if (this.upscalerName === "dlss" || this.upscalerName === "fsr") {
             this.runUpscale();
             return;
@@ -3469,39 +3426,26 @@ export class Renderer {
             nativePass("streamline.frame", [this.hdr, this.depth, this.motion, null, hudless, ui], this.upscalerValues);
         }
         if (!this.needsResolve) {
-            this.historyInput = null;
-            this.taaReset = true;
+            this.history.invalidate("no-resolve");
             return;
         }
-        const out = this.taaTextures[this.taaIndex];
+        const out = this.history.output;
         let resolved = this.hdr;
-        const source = this.shifts ? "integrated" : "point";
-        if (this.temporal || this.upscaling) {
-            const pair = this.reducing ? (this.largeHistory ??= this.historyPair(this.renderWidth,this.renderHeight)) : this.taaTextures;
+        const source = this.temporal ? (this.shifts ? "integrated" : "point") : null;
+        if (source || this.upscaling) {
             const fixed = this.frameFloats[107]!, auto = !!this.frameFloats[106];
-            const ratio = Math.fround(fixed / this.historyExposure);
-            const compatible = this.historyAuto === auto && this.historyDebug === this.debugView &&
-                fixed > 0 && ratio > 0 && Number.isFinite(ratio) && ((this.debugView !== "gi-coverage" && this.debugView !== "ao") || (!auto && ratio === 1));
-            const history = this.temporal && this.temporalWeight !== 1 && !this.taaReset && this.historyInput === source && compatible
-                ? pair[1 - this.taaIndex] : undefined;
-            resolved = pair[this.taaIndex];
-            this.taaDepthBound = !!history && !!this.depthHistory;
+            const { output, history, scale } = this.history.select(source, this.temporalWeight, fixed, auto, this.debugView, this.reducing);
+            resolved = output;
             (this.temporalResolve ??= new TemporalResolve()).dispatch({
                 current: this.hdr, history, depth: this.depth, motion: this.motion, output: resolved,
-                depthHistory: history ? this.depthHistory : undefined,
-                historyScale: history ? ratio : 1, exposureState: history && auto ? this.exposureState : undefined,
-                jitter: source === "integrated" ? source : this.jitter, blend: this.temporalWeight,
+                depthHistory: history ? this.history.depthHistory : undefined,
+                historyScale: scale ?? 1, exposureState: history && auto ? this.exposureState : undefined,
+                jitter: this.shifts ? "integrated" : this.jitter, blend: this.temporalWeight,
             });
-            this.taaHistoryBound = !!history;
-            this.taaHistoryScale = history ? ratio : null;
-            this.historyExposure = fixed;
-            this.historyAuto = auto;
-            this.historyDebug = this.debugView;
-        } else this.disposeLargeHistory();
+            this.history.recordResolve(scale, fixed, auto, this.debugView);
+        } else this.history.releaseLarge();
         if (this.reducing) (this.areaReduction ??= new AreaDownsample()).dispatch(resolved,out);
-        this.historyInput = this.temporal ? source : null;
-        this.taaReset = false;
-        this.taaIndex = 1 - this.taaIndex;
+        this.history.advance(source);
     }
 
     private get temporal(): boolean { return !this.lookData && this.temporalWeight !== undefined && this.modeName !== "reference"; }
@@ -3511,12 +3455,12 @@ export class Renderer {
      * Changes to the active sampleEffects or effects sequence already invalidate temporal color automatically.
      * Exposure, project-owned histories and the simulation clock are unaffected.
      */
-    resetTemporal(): void { this.taaReset = true; this.ssr.reset(); this.fogState?.reset(); }
+    resetTemporal(): void { this.history.invalidate("cut"); this.ssr.reset(); this.fogState?.reset(); }
 
     /** Scene color after exposure, resolve, forward and anti-aliasing, before tone mapping. Linear Rec.709, rgba16float
      * (1.0 = diffuse white under exposure 1). See {@link GpuTexture.readFloats} and {@link encodeExrFloat}. */
     get sceneColor(): GpuTexture {
-        return this.needsResolve ? this.taaTextures[1 - this.taaIndex] : this.hdr;
+        return this.needsResolve ? this.history.lastOutput : this.hdr;
     }
 
     private get metering(): boolean { return this.autoExposureRequested && !this.lookData && this.modeName !== "reference"; }
@@ -3567,7 +3511,7 @@ export class Renderer {
         return {
             width, height, renderWidth: this.renderWidth, renderHeight: this.renderHeight, frame, time: time.elapsed, deltaTime: time.delta,
             frameBuffer: this.frameBuffer!, env: this.envBuffer!, depth, motion, exposure: this.exposureState,
-            depthHistory: this.depthHistory,
+            depthHistory: this.history.depthHistory,
             sample: index === undefined ? undefined : { index, count: this.shifts?.length ?? 1, shiftPx: [this.jitter[0], this.jitter[1]] },
             focal: this.projFocal, perspective: this.perspective, camera: this.physicalCamera,
             acquire: (w = width, h = height) => res.acquire(w, h),

@@ -235,6 +235,74 @@ it("exact graphics > temporal input switches reject old layers and preserve stab
     } finally { r.dispose(); }
 });
 
+it("exact graphics > temporal history rotates depth separately from output and retires both on resize", () => {
+    class Probe extends PostEffect {
+        readonly name = "depth-probe";
+        current!: GpuTexture;
+        previous?: GpuTexture;
+        apply(ctx: PostContext, input: GpuTexture): GpuTexture {
+            this.current = ctx.depth;
+            this.previous = ctx.depthHistory?.depth;
+            return input;
+        }
+    }
+    const r = new Renderer({ width: 32, height: 32, present: false, upscaler: "taa" });
+    const scene = new Scene(), camera = new PerspectiveCamera(60, 1, .01, 10), probe = new Probe();
+    function draw(bound: boolean): GpuTexture {
+        r.render(scene, camera);
+        const snapshot = r.graphicsSnapshot()!;
+        expect(snapshot.taaHistoryBound).toBe(bound);
+        expect(snapshot.taaDepthBound).toBe(bound);
+        expect(snapshot.taaDepthBytes).toBe(bound ? 4 * snapshot.renderWidth * snapshot.renderHeight : 0);
+        return r.sceneColor;
+    }
+    try {
+        r.mode = "raster"; r.antialiasing = "taa"; r.taaDepthRejection = true;
+        r.effects.add(probe);
+        r.renderScale = 2;
+        const first = draw(false), depth = probe.current;
+        const second = draw(true), other = probe.current;
+        expect(first === second).toBe(false);
+        expect(probe.previous === depth).toBe(true);
+        expect(other === depth).toBe(false);
+        expect(draw(true) === first).toBe(true);
+        expect(probe.previous === other).toBe(true);
+        r.renderScale = 1;
+        expect(depth.disposed && other.disposed).toBe(true);
+        expect(draw(false) === second).toBe(true);
+        draw(true);
+        r.resize(40, 40);
+        expect(first.disposed && second.disposed).toBe(true);
+        expect(probe.current.disposed && probe.previous!.disposed).toBe(true);
+        draw(false); draw(true);
+        r.dispose();
+        expect(probe.current.disposed && probe.previous!.disposed).toBe(true);
+    } finally { r.dispose(); }
+});
+
+it("exact graphics > temporal history distinguishes a skipped resolve from a current-only seed", () => {
+    const r = new Renderer({ width: 32, height: 32, present: false, upscaler: "taa" });
+    const scene = new Scene(), camera = new PerspectiveCamera(60, 1, .01, 10);
+    function draw(bound: boolean | null, scale: number | null = null): void {
+        r.render(scene, camera);
+        const snapshot = r.graphicsSnapshot()!;
+        expect(snapshot.taaHistoryBound).toBe(bound);
+        expect(snapshot.taaHistoryScale).toBe(scale);
+        expect(snapshot.taaAutoExposure).toBe(false);
+    }
+    try {
+        r.mode = "raster"; r.autoExposure = false; r.toneMappingExposure = 1;
+        r.antialiasing = "taa"; draw(false); draw(true, 1);
+        r.antialiasing = "none"; draw(null);
+        r.antialiasing = "taa"; draw(false); draw(true, 1);
+        r.antialiasing = { jitter: "halton", temporalBlend: 1 }; draw(false);
+        r.antialiasing = "taa"; r.toneMappingExposure = 2; draw(true, 2);
+        r.debugView = "ao"; draw(false); draw(true, 1);
+        r.toneMappingExposure = 1; draw(false); draw(true, 1);
+        r.resetTemporal(); draw(false); draw(true, 1);
+    } finally { r.dispose(); }
+});
+
 it("exact graphics > temporal reconstruction matches independent dispatch across motion, cuts and spatial upsampling", async () => {
     const r = new Renderer({ width: 64, height: 40, present: false, upscaler: "taa" });
     const pass = new TemporalResolve();
