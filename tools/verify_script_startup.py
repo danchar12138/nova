@@ -39,6 +39,26 @@ def check_failure(code, result, stderr, error, diagnostic, require_audit):
     check_audit(result, require_audit)
 
 
+def check_loaded_script(result):
+    """Check the stable execution contract and the concrete loaded bundle evidence."""
+    script = result.get("script")
+    if not isinstance(script, dict) or script.get("entry") != "main.ts" or script.get("entry_source") != "nova.json":
+        return False
+    if script.get("loads") != 1 or script.get("faulted") is not False:
+        return False
+    loaded = script.get("loaded")
+    if not isinstance(loaded, dict) or loaded.get("prelude") != "engine/prelude.js":
+        return False
+    bundle = str(loaded.get("bundle", "")).replace("\\", "/")
+    if not bundle.endswith("/.nova/cache/main.js"):
+        return False
+    for key in ("bundle_fnv1a64", "prelude_fnv1a64"):
+        value = loaded.get(key)
+        if not isinstance(value, str) or len(value) != 16 or any(char not in "0123456789abcdefABCDEF" for char in value):
+            return False
+    return True
+
+
 def source_hashes():
     return {name: file_digest(REPO / name) for name in SOURCES}
 
@@ -87,13 +107,13 @@ def verify(output, config="dev"):
             main.write_text('import "nova/app"; globalThis.__startupProbe = 41;\n', encoding="utf8")
             code, summary, stderr = run_engine(project, ["headless=1", "hot=0", "frames=2", validation], config=config)
             result["checks"].append(dict(name="repaired-entry", exit=code, engine=summary))
-            if code or summary.get("gpu_command_errors") != 0 or summary.get("script") != {"entry": "main.ts", "entry_source": "nova.json", "loads": 1, "faulted": False}:
+            if code or summary.get("gpu_command_errors") != 0 or not check_loaded_script(summary):
                 raise ValueError("repaired project did not load")
             check_audit(summary, require_audit)
             main.write_text("globalThis.__startupProbe = 41;\n", encoding="utf8")
             code, summary, stderr = run_engine(project, ["headless=1", "hot=0", "frames=2", validation], config=config)
             result["checks"].append(dict(name="no-optional-controls", exit=code, engine=summary))
-            if code or "__nova is not defined" in stderr or summary.get("script") != {"entry": "main.ts", "entry_source": "nova.json", "loads": 1, "faulted": False}:
+            if code or "__nova is not defined" in stderr or not check_loaded_script(summary):
                 raise ValueError("an entry without optional controls could not shut down cleanly")
             check_audit(summary, require_audit)
             main.write_text('import { onFrame, nativePass } from "nova"; onFrame(() => nativePass("probe.absent", [], []));\n', encoding="utf8")

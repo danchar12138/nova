@@ -578,6 +578,48 @@ def save_plan(plan, data):
     update.replace(plan)
 
 
+def capture_intent(project, args):
+    if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args) or len(args) < 2:
+        return None
+    options = {}
+    for arg in args[2:]:
+        key, separator, value = arg.partition('=')
+        if not separator or key in options:
+            return None
+        if key in ('input', 'audio-checks'):
+            path = (project / value).resolve()
+            if path == project or not path.is_file():
+                return None
+            options[key] = ('file', file_digest(path))
+        else:
+            options[key] = ('value', value)
+    return args[0], args[1], tuple(sorted(options.items()))
+
+
+def supersede_captures(base, intent, replacement):
+    """Keep interrupted evidence, but stop reporting it after an equivalent rerun succeeds."""
+    for folder in sorted(base.glob('capture-*')):
+        if folder == replacement or not folder.is_dir():
+            continue
+        try:
+            with attempt_lock(folder) as acquired:
+                if not acquired:
+                    continue
+                manifest = folder / 'attempt.json'
+                if manifest.resolve() != manifest or not manifest.is_file():
+                    continue
+                data = json.loads(manifest.read_bytes())
+                if (not isinstance(data, dict) or intent is None or data.get('scope') != 'rerun-from-start' or
+                        data.get('result') == 'superseded' or
+                        capture_intent(base.parent, data.get('rerun_args')) != intent):
+                    continue
+                data['result'] = 'superseded'
+                data['superseded_by'] = str(replacement / 'capture.json')
+                save_plan(manifest, data)
+        except (OSError, TypeError, ValueError, json.JSONDecodeError) as exc:
+            log(f'cannot close superseded capture {folder}: {exc}')
+
+
 def confirm_retry(manifest, config, target):
     intent = config.pop('retry_pending')
     if (not isinstance(intent, dict) or target.resolve() != target or not target.is_file()
@@ -677,6 +719,8 @@ def recovery_options(project):
                         encoding_settings(data, pending)
                         confirm_retry(manifest, data, target)
                         confirmed.append(dict(manifest=str(manifest), video=str(target), result=data['retry']['result']))
+                    continue
+                if pending and data.get('result') == 'superseded':
                     continue
                 if pending and data.get('scope') == 'rerun-from-start':
                     captures.append(stopped_capture(project, manifest, inputs, data))
@@ -1121,7 +1165,9 @@ def capture(rest, destination):
             manifest['mux_input'] = live.mux_input
         (stage / 'capture.json').write_text(json.dumps(manifest, ensure_ascii=False, allow_nan=False) + '\n',
                                             encoding='utf-8', newline='\n')
+        intent = capture_intent(project, rerun_args)
         with capture_writer(base):
             publish_capture(stage, out)
+            supersede_captures(base, intent, out)
         plan.unlink()
     return summary('record', status, code, **evidence)

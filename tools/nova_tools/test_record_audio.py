@@ -924,6 +924,10 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
         self.assertEqual(completed['audio']['checks'], 1)
         self.assertEqual((Path(completed['dir']) / 'frame-0003.png').read_bytes(), b'last')
         self.assertEqual(list(old.parent.parent.glob('capture-*/attempt.json')), [plan])
+        recovered = invoke(recover, 0)
+        self.assertEqual(recovered['pending_captures'], [])
+        self.assertEqual(recovered['blocked'], [])
+        self.assertEqual(json.loads(plan.read_bytes())['result'], 'superseded')
         self.assertEqual(old.read_bytes(), b'previous')
 
     def test_probe_rejects_short_run_or_missing_frame_even_if_count_matches(self):
