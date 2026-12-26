@@ -125,14 +125,15 @@ bool parseCooked(const std::vector<uint8_t>& bytes, CookedImage& c) {
     return true;
 }
 
-CookedImage toCookedImage(asset::CookedTexture&& t) {
+CookedImage toCookedImage(asset::CookedTexture&& t, bool includeRgba = false) {
     CookedImage out;
     out.width = t.width;
     out.height = t.height;
     out.levels = t.levels;
     out.format = t.format;
     out.srgb = t.srgb;
-    if (t.format != "rgba8") out.data = std::move(t.data);   // an RGBA8 result is the old path (decode + mips on upload): no data
+    if (includeRgba || t.format != "rgba8")
+        out.data = std::move(t.data);
     return out;
 }
 
@@ -352,23 +353,41 @@ Result<std::vector<uint8_t>> imageMipChain(std::span<const uint8_t> rgba, uint32
     return asset::buildMipChainRgba8(rgba.data(), width, height, filter == "srgb", nullptr);
 }
 
-Result<CookedImage> imageCompress(std::span<const uint8_t> rgba, uint32_t width, uint32_t height, const std::string& use, bool srgb, const std::string& format) {
-    asset::TextureCookRequest request;
-    if (!parseUse(use, request.use)) return makeError(err::ASSET_1, "imageCompress: use must be \"color\", \"data\", \"normal\" or \"mask\"");
-    if (!validFormat(format)) return makeError(err::ASSET_1, "imageCompress: format must be \"auto\", \"rgba8\", \"bc7\", \"bc5\" or \"bc4\"");
-    const size_t needed = static_cast<size_t>(width) * height * 4;
-    if (width == 0 || height == 0 || rgba.size() < needed) {
-        return makeError(err::ASSET_1, std::format("imageCompress: {}x{} RGBA8 needs {} bytes, got {}", width, height, needed, rgba.size()));
-    }
-    request.srgb = srgb;
-    request.format = format;
+static Result<CookedImage> cookPixels(std::span<const uint8_t> rgba, uint32_t width, uint32_t height,
+                                      const asset::TextureCookRequest& request) {
+    if (width == 0 || height == 0 || size_t(width) * height > rgba.size() / 4)
+        return makeError(err::ASSET_1, "expected one nonempty RGBA8 level");
+    const size_t needed = size_t(width) * height * 4;
     asset::DecodedImage image;
     image.width = width;
     image.height = height;
     image.data.assign(rgba.begin(), rgba.begin() + static_cast<std::ptrdiff_t>(needed));
     auto cooked = asset::cookTexture(image, request);
     if (!cooked) return cooked.error();
-    return toCookedImage(cooked.takeValue());
+    return toCookedImage(cooked.takeValue(), request.cutout.has_value());
+}
+
+Result<CookedImage> imageCompress(std::span<const uint8_t> rgba, uint32_t width, uint32_t height,
+                                  const std::string& use, bool srgb, const std::string& format) {
+    asset::TextureCookRequest request;
+    if (!parseUse(use, request.use))
+        return makeError(err::ASSET_1, "imageCompress: expected color, data, normal or mask");
+    if (!validFormat(format))
+        return makeError(err::ASSET_1, "imageCompress: expected auto, rgba8, bc7, bc5 or bc4");
+    request.srgb = srgb;
+    request.format = format;
+    return cookPixels(rgba, width, height, request);
+}
+
+Result<CookedImage> imageCutout(std::span<const uint8_t> rgba, uint32_t width, uint32_t height, bool srgb,
+                                const std::string& format, float alphaTest, bool linear, bool repeatU, bool repeatV) {
+    if (format != "auto" && format != "rgba8" && format != "bc7")
+        return makeError(err::ASSET_1, "imageCutout: expected auto, rgba8 or bc7");
+    asset::TextureCookRequest request;
+    request.srgb = srgb;
+    request.format = format;
+    request.cutout = asset::CutoutFilter{alphaTest, linear, repeatU, repeatV};
+    return cookPixels(rgba, width, height, request);
 }
 
 }  // namespace nova::script::api

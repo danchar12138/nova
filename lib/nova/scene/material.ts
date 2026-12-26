@@ -39,7 +39,8 @@ export class Material {
     transparent = false;
     /** Alpha multiplier (needs `transparent = true` to blend). */
     opacity = 1;
-    /** Pixels with alpha below this are discarded (0 = off). */
+    /** Pixels with alpha below this are discarded (0 = off). For distant cutouts at opacity 1,
+     * set `texture.mipContent = {alphaTest: material.alphaTest}` before RGBA8 upload or BC7 compression. */
     alphaTest = 0;
     /**
      * Multiply the color by the geometry's `color` attribute (Three.js `vertexColors`): the base color of lit materials, the color of unlit ones.

@@ -26,9 +26,9 @@ struct CookedImage {
     uint32_t width = 0;     // texels
     uint32_t height = 0;    // texels
     uint32_t levels = 1;    // mip levels in `data`
-    std::string format;     // "bc7", "bc5", "bc4", or "rgba8" (then `data` is empty: nothing was cooked, decode the image normally)
+    std::string format;     // "bc7", "bc5", "bc4", or "rgba8" (only imageCutout returns the RGBA8 pixels)
     bool srgb = false;
-    std::vector<uint8_t> data;   // the whole mip chain, level 0 first (BC blocks)
+    std::vector<uint8_t> data;  // the whole mip chain, level 0 first (BC blocks or RGBA8)
 };
 
 // @fn
@@ -66,6 +66,11 @@ Result<CookedImage> imageCook(const std::string& path, const std::string& use, b
 // @fn
 /// Full uncompressed RGBA8 mip chain including the original level. Filter is linear, srgb or normal.
 Result<std::vector<uint8_t>> imageMipChain(std::span<const uint8_t> rgba, uint32_t width, uint32_t height, const std::string& filter);
+
+// @fn
+/// Generate RGBA8 or BC7 levels targeting mip 0 alpha coverage for point or bilinear filtering. Threshold in (0,1].
+Result<CookedImage> imageCutout(std::span<const uint8_t> rgba, uint32_t width, uint32_t height, bool srgb,
+                                const std::string& format, float alphaTest, bool linear, bool repeatU, bool repeatV);
 
 // @fn
 /// Cooks RGBA8 pixels from memory (no mips, tightly packed) like imageCook does for a file; not cached.

@@ -42,7 +42,13 @@ Result<CookedTexture> cookTexture(const DecodedImage& image, const TextureCookRe
     uint32_t levels = 1;
     // The image semantics determine filtering, not the compression threshold or alignment.
     std::vector<uint8_t> chain;
-    if (request.use == TextureUse::Normal) {
+    if (request.cutout) {
+        const auto filter = *request.cutout;
+        if (!(filter.alphaTest > 0 && filter.alphaTest <= 1) || request.use == TextureUse::Normal ||
+            request.use == TextureUse::Mask || (out.format != "rgba8" && out.format != "bc7"))
+            return makeError(err::ASSET_1, "cutout mips need alphaTest in (0,1] and RGBA8 or BC7 color/data");
+        chain = buildCutoutMipChainRgba8(image.data.data(), image.width, image.height, request.srgb, filter, &levels);
+    } else if (request.use == TextureUse::Normal) {
         chain = buildMipChainNormalRgba8(image.data.data(), image.width, image.height, &levels);
     } else {
         chain = buildMipChainRgba8(image.data.data(), image.width, image.height, request.srgb, &levels);

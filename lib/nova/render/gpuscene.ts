@@ -5,7 +5,7 @@ import {
 } from "../gpu";
 import { renderConfig } from "../app";
 import type { BakedGeometry } from "../assets/gltf";
-import { buildMipChainRgba8 } from "../assets/mips";
+import { buildMipChainRgba8, cutoutOptions } from "../assets/mips";
 import { NovaError } from "../errors";
 import { packFiniteHalf } from "../math/half";
 import { Matrix4, type Sphere } from "../math";
@@ -754,7 +754,7 @@ export class GpuSceneResources extends GpuGeometryCache {
             throw new NovaError("NV-ASSET-0001", `texture ${t.name || t.source || t.id}: normal mip generation requires linear colorSpace`);
         }
         const filter = t.mipContent === "normal" ? "normal" : t.colorSpace;
-        const bytes = generate ? buildMipChainRgba8(source, t.width, t.height, filter) : source;
+        const bytes = generate ? buildMipChainRgba8(source, t.width, t.height, filter, cutoutOptions(t)) : source;
         // Validate all levels before replacing a live texture, including partial 4x4 BC blocks.
         const offsets = [0];
         let w = t.width, h = t.height, total = 0;

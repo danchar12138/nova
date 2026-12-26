@@ -20,6 +20,8 @@ export type ColorSpace = "srgb" | "linear";
  */
 export type TextureFormat = "rgba8" | "rgba16f" | "rgba32f" | "r8" | "bc7" | "bc5" | "bc4";
 
+type MipContent = "channels" | "normal" | Readonly<{ alphaTest: number }>;
+
 /** A 2D texture (纹理) with sampling settings. Create one from raw data, or load one with `TextureLoader` / `GLTFLoader`. */
 export class Texture {
     private borrowed: GpuTexture | null = null;
@@ -83,20 +85,36 @@ export class Texture {
     mipFilter: FilterMode = "linear";
     /** Build missing RGBA8 levels on upload. Explicit chains (mipLevels > 1) are never regenerated. */
     generateMipmaps = true;
-    private generatedContent: "channels" | "normal" = "channels";
+    private generatedContent: MipContent = "channels";
     /** Filter for automatically generated RGBA8 mips. "channels" averages each channel independently
      * (sRGB RGB in linear light, alpha always linear). "normal" renormalizes XYZ, requires linear
      * colorSpace and writes opaque alpha in generated levels. Changing this invalidates the upload,
      * not the source data. Disabled generation and supplied chains bypass the filter.
+     * For distant foliage and thin cutouts (远景草叶、细线透明裁剪覆盖率), set `{alphaTest}` on
+     * a single RGBA8 level before upload or compressTexture. For files set loader.compress=false first.
+     * Use the material cutoff in (0,1] for opaque unit opacity. Only generated alpha is adjusted.
+     * Targets mip 0 UV area at each integer level using minFilter and wrapS/T. Mark needsUpdate after
+     * sampler changes. Tiny levels, trilinear/anisotropic sampling, BC7 and varying opacity can drift.
+     * @example
+     * texture.mipContent = {alphaTest: material.alphaTest};
      * @example
      * const texture = new DataTexture(pixels, width, height);
      * texture.mipContent = "normal";
      */
-    get mipContent(): "channels" | "normal" { return this.generatedContent; }
-    set mipContent(value: "channels" | "normal") {
-        if (value !== "channels" && value !== "normal") throw new NovaError("NV-ASSET-0001", `invalid texture mipContent: ${value}`);
-        if (this.generatedContent === value) return;
-        this.generatedContent = value;
+    get mipContent(): MipContent { return this.generatedContent; }
+    set mipContent(value: MipContent) {
+        if (value === "channels" || value === "normal") {
+            if (this.generatedContent === value) return;
+            this.generatedContent = value;
+        } else {
+            const cutoff = value?.alphaTest;
+            if (!Number.isFinite(cutoff) || Math.fround(cutoff) <= 0 || cutoff > 1)
+                throw new NovaError("NV-ASSET-0001", "mipContent expects channels, normal or {alphaTest} in (0, 1]");
+            if (typeof this.generatedContent === "object" && this.generatedContent.alphaTest === cutoff) return;
+            if (this.borrowed || this.format !== "rgba8" || this.mipLevels !== 1 || !this.generateMipmaps)
+                throw new NovaError("NV-ASSET-0001", "cutout mips need one RGBA8 source level and generateMipmaps=true. Set loader.compress=false before load, then use compressTexture if needed");
+            this.generatedContent = Object.freeze({ alphaTest: cutoff });
+        }
         this.needsUpdate = true;
     }
     /** Unitless anisotropy cap, 1..16. Only all-linear min/mag/mip filtering uses multiple taps. */

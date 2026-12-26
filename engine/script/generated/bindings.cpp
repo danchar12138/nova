@@ -2702,6 +2702,38 @@ void fn_imageMipChain(const v8::FunctionCallbackInfo<v8::Value>& args) {
     args.GetReturnValue().Set(toJs(c, r.value()));
 }
 
+void fn_imageCutout(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 9) {
+        typeError(c, "imageCutout(rgba, width, height, srgb, format, alphaTest, linear, repeatU, repeatV) needs 9 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    std::span<const uint8_t> a0{};
+    if (!fromJs(c, args[0], a0, "imageCutout(rgba)")) return;
+    uint32_t a1{};
+    if (!fromJs(c, args[1], a1, "imageCutout(width)")) return;
+    uint32_t a2{};
+    if (!fromJs(c, args[2], a2, "imageCutout(height)")) return;
+    bool a3{};
+    if (!fromJs(c, args[3], a3, "imageCutout(srgb)")) return;
+    std::string a4{};
+    if (!fromJs(c, args[4], a4, "imageCutout(format)")) return;
+    float a5{};
+    if (!fromJs(c, args[5], a5, "imageCutout(alphaTest)")) return;
+    bool a6{};
+    if (!fromJs(c, args[6], a6, "imageCutout(linear)")) return;
+    bool a7{};
+    if (!fromJs(c, args[7], a7, "imageCutout(repeatU)")) return;
+    bool a8{};
+    if (!fromJs(c, args[8], a8, "imageCutout(repeatV)")) return;
+    auto r = api::imageCutout(a0, a1, a2, a3, a4, a5, a6, a7, a8);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
 void fn_imageCompress(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
     if (args.Length() < 6) {
@@ -5631,6 +5663,7 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "imageDecode"), v8::Function::New(context, fn_imageDecode).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "imageCook"), v8::Function::New(context, fn_imageCook).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "imageMipChain"), v8::Function::New(context, fn_imageMipChain).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "imageCutout"), v8::Function::New(context, fn_imageCutout).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "imageCompress"), v8::Function::New(context, fn_imageCompress).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "assetCook"), v8::Function::New(context, fn_assetCook).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgSetBackend"), v8::Function::New(context, fn_vgSetBackend).ToLocalChecked()).Check();

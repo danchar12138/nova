@@ -212,10 +212,10 @@ export interface CookedImage {
   height?: number;
   /** mip levels in `data` */
   levels?: number;
-  /** "bc7", "bc5", "bc4", or "rgba8" (then `data` is empty: nothing was cooked, decode the image normally) */
+  /** "bc7", "bc5", "bc4", or "rgba8" (only imageCutout returns the RGBA8 pixels) */
   format?: string;
   srgb?: boolean;
-  /** the whole mip chain, level 0 first (BC blocks) */
+  /** the whole mip chain, level 0 first (BC blocks or RGBA8) */
   data?: ArrayBuffer;
 }
 
@@ -957,6 +957,11 @@ export interface Native {
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   imageMipChain(rgba: ArrayBufferView | ArrayBuffer, width: number, height: number, filter: string): ArrayBuffer;
+  /**
+   * Generate RGBA8 or BC7 levels targeting mip 0 alpha coverage for point or bilinear filtering. Threshold in (0,1].
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  imageCutout(rgba: ArrayBufferView | ArrayBuffer, width: number, height: number, srgb: boolean, format: string, alphaTest: number, linear: boolean, repeatU: boolean, repeatV: boolean): CookedImage;
   /**
    * Cooks RGBA8 pixels from memory (no mips, tightly packed) like imageCook does for a file; not cached.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.

@@ -4,6 +4,7 @@
 // cooker and by standalone images (`TextureLoader`, `compressTexture`), so both follow one rule.
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -25,6 +26,7 @@ struct TextureCookRequest {
     /// "auto" applies the policy (BC for images of at least 256 x 256 texels whose sides are multiples of 4, RGBA8 otherwise),
     /// "rgba8" never compresses, "bc7" / "bc5" / "bc4" force that format (falling back to RGBA8 when a side is not a multiple of 4).
     std::string format = "auto";
+    std::optional<CutoutFilter> cutout = std::nullopt;
 };
 
 struct CookedTexture {

@@ -1,6 +1,7 @@
 // Image loaders: TextureLoader (PNG, JPG, TGA, BMP) and HDRLoader (Radiance .hdr environment maps).
 import { native } from "nova-native";
 import { Texture } from "../scene/texture";
+import { cutoutLevels, cutoutOptions } from "./mips";
 import { NovaError } from "../errors";
 import { touchMaterialsUsing, trackAsset } from "./hot";
 
@@ -85,6 +86,8 @@ export interface CompressTextureOptions {
  * Block-compresses an rgba8 texture you made yourself (`DataTexture`, `bakeTexture`, a canvas readback) in place: the texture gets its
  * whole mip chain as BC7 (colour: sRGB when `colorSpace` is "srgb"), BC5 or BC4, a quarter of the memory of rgba8 with mips.
  * Encoding runs on the CPU, multithreaded (a 1024 x 1024 image takes about 50 ms; not cached), so do it once at load time.
+ * Set `texture.mipContent = {alphaTest: material.alphaTest}` before compression for cutout coverage.
+ * Requires BC7 or auto. Compression can perturb the fitted alpha, especially near the cutoff.
  * Linear `mipContent = "normal"` selects BC5 under auto (XY only, positive Z reconstructed); force BC7 to store XYZ.
  * BC5 marks the texture as normal even when alignment requires RGBA8. Normal mips cannot use sRGB or BC4.
  * Compression rebuilds the mip chain from level zero; ineligible sizes keep their source bytes.
@@ -111,7 +114,10 @@ export function compressTexture(texture: Texture, options: CompressTextureOption
         throw new NovaError("NV-ASSET-0001", `compressTexture: ${width}x${height} needs positive integer dimensions and ${required} RGBA8 bytes, got ${data.byteLength}`);
     }
     const bytes = new Uint8Array(data.buffer, data.byteOffset, required);
-    const cooked = native.imageCompress(bytes, texture.width, texture.height, use, srgb, format);
+    const cutout = cutoutOptions(texture);
+    const cooked = cutout
+        ? cutoutLevels(bytes, width, height, srgb, format, cutout)
+        : native.imageCompress(bytes, width, height, use, srgb, format);
     if (normal) texture.mipContent = "normal";
     if (cooked.format === "rgba8" || !cooked.data) return texture;
     texture.data = new Uint8Array(cooked.data);

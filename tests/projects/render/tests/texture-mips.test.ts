@@ -1,4 +1,6 @@
-import { BufferUsage, DataTexture, buildMipChainRgba8, createBuffer, createComputePipeline } from "nova";
+import { BufferUsage, Color, DataTexture, Mesh, MeshBasicMaterial, PerspectiveCamera, PlaneGeometry, Renderer, Scene,
+    buildMipChainRgba8, compressTexture, createBuffer, createComputePipeline } from "nova";
+import { linearSceneRgb } from "./linear-scene-rgb";
 import { GpuSceneResources } from "nova/render/gpuscene";
 import { writeFile } from "nova/fs";
 import { expect, it } from "nova/test";
@@ -94,4 +96,85 @@ it("texture mip energy > rejects a truncated refresh, then accepts a corrected u
             expect(resources.getTexture(tex) === replacement).toBe(true);
         }
     } finally { resources.dispose(); }
+});
+
+it("texture mip energy > cutout levels follow sampled area across seams, odd dimensions and point filters", () => {
+    // Independent quadrature in normalized UV, including the two half-texel border regions.
+    for (const [w, h] of [[33, 17], [25, 1], [1, 21]] as const) {
+        const pixels = new Uint8Array(w*h*4+5).subarray(5);
+        for (let y=0; y<h; y++) for (let x=0; x<w; x++)
+            pixels.set([x, y, 217, (x*17+y*29+x*y*3)%13 < 4 ? 255 : 0], 4*(y*w+x));
+        const plain = buildMipChainRgba8(pixels, w, h, "srgb");
+        for (const wrapS of ["clamp", "repeat"] as const) for (const wrapT of ["mirror", "repeat"] as const) {
+            const options = { alphaTest: .57, wrapS, wrapT };
+            const chain = buildMipChainRgba8(pixels, w, h, "srgb", options);
+            expect(Array.from(chain.slice(0,pixels.length))).toEqual(Array.from(pixels));
+            expect(chain.every((v,i) => i%4===3 || v===plain[i])).toBe(true);
+            const measure = (data: Uint8Array, offset: number, width: number, height: number) => {
+                const index = (i: number, n: number, repeat: boolean) => repeat ? (i+n)%n : Math.max(0,Math.min(n-1,i));
+                const texel = (x: number, y: number) => data[offset+4*(index(y,height,wrapT==="repeat")*width+index(x,width,wrapS==="repeat"))+3]!;
+                let hits=0;
+                const nx=width===1?1:509, ny=height===1?1:503;
+                for (let j=0;j<ny;j++) for (let i=0;i<nx;i++) {
+                    const u=(i+.5)*width/nx-.5, v=(j+.5)*height/ny-.5, x=Math.floor(u), y=Math.floor(v);
+                    const a=u-x, b=v-y;
+                    const alpha=(1-b)*((1-a)*texel(x,y)+a*texel(x+1,y))+b*((1-a)*texel(x,y+1)+a*texel(x+1,y+1));
+                    if (alpha>=255*options.alphaTest) hits++;
+                }
+                return hits/(nx*ny);
+            };
+            const ref=measure(pixels,0,w,h);
+            let width: number=w, height: number=h, offset=0;
+            while (width>1 || height>1) {
+                offset+=4*width*height; width=Math.max(1,width>>1); height=Math.max(1,height>>1);
+                const error=Math.abs(measure(chain,offset,width,height)-ref);
+                expect(error).toBeLessThan(Math.abs(measure(plain,offset,width,height)-ref)+.005);
+                if (width*height>80) expect(error).toBeLessThan(.015);
+            }
+        }
+    }
+    const tiny = new Uint8Array([0,0,0,255, 0,0,0,0, 0,0,0,255, 0,0,0,64]);
+    const fitted = buildMipChainRgba8(tiny,4,1,"linear",{alphaTest:.7,minFilter:"nearest"});
+    expect([fitted[19]!>=179,fitted[23]!>=179]).toEqual([false,true]);
+    for (const alphaTest of [0,-1,1.1,NaN,1e-80]) {
+        expect(()=>buildMipChainRgba8(tiny,4,1,"linear",{alphaTest})).toThrow("NV-ASSET-0001");
+    }
+    expect(()=>buildMipChainRgba8(tiny,4,1,"normal",{alphaTest:.5})).toThrow("NV-ASSET-0001");
+});
+
+it("texture mip energy > distant moving cutout strips retain analytic area on GPU before and after BC7", async () => {
+    const r=new Renderer({width:32,height:32,present:false,upscaler:"off"});
+    r.mode="raster"; r.gi.enabled=r.ao.enabled=r.caustics.enabled=false;
+    const scene=new Scene(), camera=new PerspectiveCamera(90,1,.01,100);
+    scene.background=new Color(0);
+    const material=new MeshBasicMaterial({alphaTest:.5}), panel=new Mesh(new PlaneGeometry(64,64),material);
+    panel.position.z=-16; scene.add(panel);
+    const results: number[]=[];
+    try {
+        for (const mode of ["plain","fitted","bc7"]) {
+            const pixels=new Uint8Array(256*256*4).fill(255);
+            for (let i=0;i<256*256;i++) pixels[4*i+3]=i%8===1?255:0;
+            const texture=new DataTexture(pixels,256,256); texture.anisotropy=1;
+            if (mode!=="plain") {
+                const options={alphaTest:material.alphaTest}; texture.mipContent=options; options.alphaTest=1;
+                const version=texture.version;
+                texture.mipContent={alphaTest:.5}; expect(texture.version).toBe(version);
+                expect(texture.clone().mipContent).toEqual({alphaTest:.5});
+                expect(()=>compressTexture(texture,{format:"bc4"})).toThrow("NV-ASSET-0001");
+                if (mode==="bc7") {compressTexture(texture); expect(texture.format).toBe("bc7");}
+            }
+            material.map=texture; material.needsUpdate=true;
+            let sum=0;
+            for (let i=0;i<32;i++) {
+                panel.position.x=(i+.5)/32;
+                r.render(scene,camera);
+                const rgb=await linearSceneRgb(r);
+                for (let x=4;x<28;x++) sum+=rgb[3*(32*16+x)]!;
+            }
+            results.push(sum/(32*24));
+        }
+        writeFile(".nova/cutout-coverage.json",JSON.stringify(results));
+        expect(results[0]).toBe(0);
+        for (const area of results.slice(1)) expect(Math.abs(area-1/8)).toBeLessThan(.02);
+    } finally {r.dispose();}
 });
