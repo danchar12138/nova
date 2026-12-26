@@ -24,7 +24,8 @@ def render_contract_errors(spec):
     script = Path(__file__).with_name("check_render_settings.cjs")
     module = REPO / "lib" / "nova" / "render" / "setting-rules.ts"
     if not node or not script.is_file() or not module.is_file():
-        return []
+        missing = 'Node' if not node else str(script if not script.is_file() else module)
+        return [{"group": "", "key": "", "message": "render rules unavailable, missing " + missing, "lookup": "nova.json.render"}]
     rc, output = run([str(node), str(script), str(module)], input_text=json.dumps(spec, ensure_ascii=False, separators=(",", ":")), timeout=30)
     if rc:
         return [{"group": "", "key": "", "message": "cannot execute render setting rules: " + output.strip()[-500:], "lookup": "nova.json.render"}]
@@ -32,7 +33,9 @@ def render_contract_errors(spec):
         result = json.loads(output)
     except json.JSONDecodeError:
         return [{"group": "", "key": "", "message": "render setting rules returned invalid JSON", "lookup": "nova.json.render"}]
-    return result if isinstance(result, list) else []
+    if not isinstance(result, list) or not all(isinstance(row, dict) and isinstance(row.get('message'), str) for row in result):
+        return [{"group": "", "key": "", "message": "invalid render rule response", "lookup": "nova.json.render"}]
+    return result
 
 
 def run_tsc(tsconfig, cwd, *, inspect=False, entry=None):
@@ -151,6 +154,10 @@ def main(args):
             log(str(exc))
             return summary("check", "environment", EXIT_ENV, message=str(exc), context=context, diagnostics=diagnostics)
     for d in diagnostics:
+        api = d.get('api') or {}
+        args = api.get('lookup_args', [])
+        if len(args) == 2 and args[0] == 'api':
+            api['source_args'] = ['api', 'search', args[1], '--project', str(project.resolve())]
         location = 'compiler' if d.get('scope') == 'compiler' else f"{d['file']}:{d['line']}:{d['column']}"
         log(f"{location}: {d['severity']} {d['code']}: {d['message']}")
         api = d.get('api')

@@ -12,7 +12,7 @@ from .contracts import (BACKGROUND, RUN, Parser, children, help_args, native_opt
 
 # Public names and short purposes only. Load a single handler for the next level.
 TOOLS = {
-    'api': 'Discover modules, symbols, parameters and error codes',
+    'api': 'Discover APIs, settings, errors, sources and live graphics',
     'new': 'Create a blank project',
     'check': 'Check project configuration and TypeScript',
     'run': 'Run or capture a frame',

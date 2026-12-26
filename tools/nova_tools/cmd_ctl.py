@@ -10,6 +10,9 @@ The project directory is where the game was started (the pipe name is in <projec
 current directory. The answer is the last stdout line: {"nova":"ctl","result":"ok","method":...,"value":...}.
 """
 
+import json
+from pathlib import Path
+
 from .common import EXIT_ENV, EXIT_ERROR, EXIT_USAGE, log, summary
 from .ctl_client import CtlClient, CtlError, parse_params
 from .contracts import CONTROL, Parser, native_fields, validate
@@ -33,7 +36,6 @@ def methods():
 
 
 def help_topic(words, parser):
-    import json
     from .contracts import help_args
     data, branches, lines = {'contract_source': CONTROL}, {}, []
     catalog = methods()
@@ -47,6 +49,10 @@ def help_topic(words, parser):
         spec = catalog[method]
         data.update(method=method, **spec)
         lines += [method + '  ' + spec['description'], json.dumps(spec['fields'])]
+        if method == 'state.restore':
+            data['file_input'] = 'snapshot=@FILE accepts JSON or the redirected output of nova ctl state.capture'
+            lines.append(data['file_input'])
+            branches['capture'] = help_args('ctl', 'state.capture')
         if method.startswith('input.'):
             branches['replay'] = help_args('run', 'input')
     else:
@@ -86,9 +92,17 @@ def main(args):
         params = parse_params(opts.params)
         if method != 'set':
             validate_method(method, params)
-        elif not params:
+        if method == 'state.restore' and isinstance(params['snapshot'], str) and params['snapshot'].startswith('@'):
+            # json.loads(bytes) accepts UTF-8 and redirected UTF-16 output from Windows PowerShell.
+            point = json.loads(Path(params['snapshot'][1:]).read_bytes())
+            if isinstance(point, dict) and point.get('nova') == 'ctl' and point.get('method') == 'state.capture':
+                point = point.get('value')
+            if not isinstance(point, dict):
+                raise ValueError('expected a JSON object from state.capture')
+            params['snapshot'] = point
+        if method == 'set' and not params:
             raise ValueError('expected parameter assignments')
-    except ValueError as e:
+    except (OSError, ValueError) as e:
         return summary('ctl', 'usage-error', EXIT_USAGE, message=str(e), method=method if method in methods() else None)
     try:
         if pipe:

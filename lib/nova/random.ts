@@ -80,6 +80,16 @@ export class Random {
         return min + Math.floor(this.next() * (max - min + 1));
     }
 
+    /** Resume from four unsigned 32-bit words. Invalid or all-zero input leaves the generator untouched.
+     * @example const point = random.state; random.next(); random.restore(point);
+     */
+    restore(words: readonly number[]): void {
+        if (!Array.isArray(words) || words.length !== 4 || ![0, 1, 2, 3].every(i =>
+            Object.hasOwn(words, i) && Number.isInteger(words[i]) && words[i] >= 0 && words[i] <= 0xffffffff)
+            || !words.some(Boolean)) throw new RangeError("invalid Random state");
+        [this.s0, this.s1, this.s2, this.s3] = words;
+    }
+
     /** The generator state, for state hashes and save games. */
     get state(): readonly number[] {
         return [this.s0, this.s1, this.s2, this.s3];
@@ -89,9 +99,18 @@ export class Random {
 /** The shared generator. Seeded from `seed=` in deterministic mode, from the clock otherwise. */
 export const random = new Random(config.deterministic ? config.seed : (Date.now() ^ 0x5bd1e995) >>> 0);
 
+const mathRandom = new Random(config.seed ^ 0x2545f491);
+const nextMath = (): number => mathRandom.next();
+
+/** Internal access only while Nova owns the deterministic Math.random binding.
+ * @example const saved = controlledMathRandom()?.state;
+ */
+export function controlledMathRandom(): Random | null {
+    return Math.random === nextMath ? mathRandom : null;
+}
+
 if (config.deterministic) {
-    const mathRandom = new Random(config.seed ^ 0x2545f491);
-    Math.random = (): number => mathRandom.next();
+    Math.random = nextMath;
     const epoch = 1_700_000_000_000;
     Date.now = (): number => epoch + Math.floor((time.frame * 1000) / 60);
 }

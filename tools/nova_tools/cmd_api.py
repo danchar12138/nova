@@ -113,7 +113,7 @@ def typescript_lookup(query, **options):
     return json.loads(result.stdout)
 
 
-MODES = {'batch': f'Resolve up to {BATCH_LIMIT} symbols in one compiler pass.', 'search': 'Search public declarations, commands and settings. Local semantic.suggestions are approximate. NOVA_API_MODEL accepts a replacement NVEC1Q8 file or off.'}
+MODES = {'batch': f'Resolve up to {BATCH_LIMIT} symbols in one compiler pass.', 'search': 'Search declarations, commands and settings. Expand local source and live evidence with --source or --live. Local semantic.suggestions are approximate. NOVA_API_MODEL accepts a replacement NVEC1Q8 file or off.'}
 
 
 def command_parser(mode=''):
@@ -121,6 +121,10 @@ def command_parser(mode=''):
     p = Parser(prog=('nova api ' + mode).strip(), description=MODES.get(mode,
                'No arguments lists live modules. Query nova.json[.section.field], SYMBOL, Class.member, NV-... or use search / batch.'))
     p.add_argument('words', nargs='+' if mode else '*', metavar='SYMBOL' if mode != 'search' else 'WORD')
+    if mode == 'search':
+        p.add_argument('--source', action='store_true', help='show matching project, engine, shader and test lines')
+        p.add_argument('--project', metavar='DIR', help='include sources of this project (defaults to current or paired workspace project)')
+        p.add_argument('--live', action='store_true', help='also read related graphics.get fields from the running project')
     if not mode:
         p.add_argument('--members', metavar='SYMBOL', help='page through direct members, including inherited API')
     p.add_argument('--module', metavar='NAME')
@@ -148,6 +152,13 @@ def main(args):
         mode = rest.pop(0) if rest and rest[0] in MODES else ''
         opts = vars(command_parser(mode).parse_intermixed_args(rest))
         words = opts.pop('words')
+        project = opts.pop('project', None)
+        live = opts.pop('live', False)
+        source = opts.pop('source', False) or live or project is not None
+        if source and (opts.get('module') or not ' '.join(words).strip()):
+            raise ValueError('source evidence requires a nonempty query without --module')
+        if source and opts.get('limit') is None:
+            opts['limit'] = 5
         options = {k: v for k, v in opts.items() if v is not None}
         if not 1 <= options.get('limit', 20) <= 100 or not 0 <= options.get('offset', 0) <= 2**31 - 1:
             raise ValueError(USAGE)
@@ -166,12 +177,24 @@ def main(args):
         return summary('api', 'usage-error', EXIT_USAGE, message=str(exc), usage=USAGE)
     try:
         result = lookup(query, **options)
+        if source:
+            from .api_sources import evidence
+            result['evidence'] = evidence(query[7:], result, project, live)
+            if page := result['next'].get('page'):
+                page.append('--live' if live else '--source')
+                if project:
+                    page.extend(['--project', project])
+            result['next'].pop('source', None)
+            if not live and 'project' in result['evidence']['indexes']:
+                result['next']['live'] = ['api', 'search', query[7:], '--live', '--project', result['evidence']['indexes']['project']['root']]
         if result['mode'] == 'catalog':
             result.update(usage=USAGE, tools='nova --help --json', runtime='nova ctl list',
                           example='nova api --module scene', guide='ENGINE-GUIDE.md',
-                          expand='nova api --module NAME | --members SYMBOL | SYMBOL | search WORDS | batch SYMBOL ...')
+                          expand='nova api --module NAME | --members SYMBOL | SYMBOL | search WORDS [--source|--live] | batch SYMBOL ...')
         if result.get('total') == 0 and result.get('semantic', {}).get('suggestions'):
             result['status'] = 'suggestions'
+        if source and not result['total'] and result['evidence']['groups']:
+            result['status'] = 'source-matches'
         status = result.pop('status', 'no-match' if result.get('total') == 0 else 'partial' if result.get('partial') else 'ok')
         return summary('api', status, 0, **result)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:

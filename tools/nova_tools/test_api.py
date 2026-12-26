@@ -12,6 +12,92 @@ from . import cmd_api
 from .cmd_api import lookup, main
 
 
+class SourceEvidenceTests(unittest.TestCase):
+    def test_same_time_edits_rename_delete_isolation_and_corruption(self):
+        from .api_sources import sources
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for d in ('build', '.nova', 'node_modules', 'nested'):
+                (root / d).mkdir()
+                (root / d / 'duplicate.ts').write_text('first')
+            (root / 'nested/nova.json').write_text('{}')
+            path = root / 'value.ts'
+            path.write_text('first')
+            stamp = path.stat().st_mtime_ns
+            def read():
+                return sources(root, True, ['first', 'other'])
+            stats, rows = read()
+            self.assertEqual(rows, [('value.ts', 'first')])
+            self.assertEqual(stats['updated'], 1)
+            self.assertEqual(read()[0]['updated'], 0)
+            path.write_text('other')
+            os.utime(path, ns=(stamp, stamp))
+            self.assertEqual(read()[1], [('value.ts', 'other')])
+            renamed = path.rename(root / 'new.ts')
+            self.assertEqual(read()[1], [('new.ts', 'other')])
+            renamed.unlink()
+            self.assertEqual(read()[1], [])
+            next((root / '.nova/cache').glob('*.db')).write_bytes(b'corrupt')
+            path.write_text('other')
+            stats, rows = read()
+            self.assertEqual(stats['fallback'], 'scan')
+            self.assertEqual(rows, [('value.ts', 'other')])
+
+    def test_shader_symbol_and_project_live_are_traceable(self):
+        from .api_sources import CtlClient, CtlError
+        def invoke(*args):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = main(SimpleNamespace(rest=['search', *args]))
+            self.assertEqual(code, 0, out.getvalue())
+            return json.loads(out.getvalue())
+        with patch.object(CtlClient, 'connect_project') as connect, tempfile.TemporaryDirectory() as folder:
+            result = invoke('fogRect' + 'Angle', '--source')
+            self.assertEqual(result['result'], 'source-matches')
+            shader = result['evidence']['groups']['shader']['snippets']
+            self.assertEqual(len(shader), 2)
+            self.assertIn('float fogRect', shader[0]['text'])
+            connect.assert_not_called()
+            root = Path(folder)
+            (root / 'nova.json').write_text('{}')
+            (root / 'a.ts').write_text('const a = 1;\nrender.fog.enabled = true;')
+            client = connect.return_value.__enter__.return_value
+            client.pipe = 'test'
+            client.call.return_value = {'frame': 9, 'volumetricFog': False, 'unrelated': 1}
+            result = invoke('体积雾', '--project', folder, '--live', '--limit', '2')
+            self.assertIn('--live', result['next']['page'])
+            self.assertIn(folder, result['next']['page'])
+            evidence = result['evidence']
+            self.assertEqual(evidence['groups']['project']['snippets'][0]['line'], 2)
+            self.assertEqual(evidence['live']['fields'], {'volumetricFog': False})
+            self.assertEqual(evidence['live']['frame'], 9)
+            client.call.assert_called_once_with('graphics.get')
+            connect.side_effect = CtlError(-1, 'offline')
+            live = invoke('体积雾', '--project', folder, '--live')['evidence']['live']
+            self.assertEqual(live['status'], 'unavailable')
+
+    def test_saved_control_snapshot_accepts_powershell_redirect(self):
+        from . import cmd_ctl
+        with tempfile.TemporaryDirectory() as directory, patch.object(cmd_ctl.CtlClient, 'connect_project') as connect:
+            path = Path(directory) / 'branch 1.json'
+            data = dict(nova='ctl', method='state.capture', value={'version': 1, 'states': {'x': 12}})
+            path.write_text(json.dumps(data), encoding='utf-16')
+            client = connect.return_value
+            client.call.return_value = {}
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(cmd_ctl.main(SimpleNamespace(rest=['state.restore', 'snapshot=@' + str(path)])), 0)
+            client.call.assert_called_once_with('state.restore', {'snapshot': data['value']})
+
+    def test_missing_render_rules_are_not_a_clean_check(self):
+        from . import cmd_check
+        with patch.object(cmd_check, 'node_exe', return_value=None):
+            self.assertEqual(cmd_check.render_contract_errors({}), [])
+            issue, = cmd_check.render_contract_errors({'render': {}})
+            self.assertIn('missing Node', issue['message'])
+        with patch.object(cmd_check, 'run', return_value=(0, '{}')):
+            self.assertIn('invalid', cmd_check.render_contract_errors({'render': {}})[0]['message'])
+
+
 class ApiLookupTests(unittest.TestCase):
     def exact(self, query):
         result = lookup(query)

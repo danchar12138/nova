@@ -99,7 +99,7 @@ function detail(row) {
         if (name !== row.name && byName.has(name) && !related.includes(name)) related.push(name);
     }
     const owner = ownerOf(row.name), fields = children.get(row.name) || [];
-    const next = {module:["api", "--module", group(row)]};
+    const next = {module:["api", "--module", group(row)], source:["api", "search", row.name, "--source"]};
     if (row.name === "InputEvent" || group(row) === "input") next.replay = ["run", "input", "-h", "--json"];
     const result = {...row, related, next};
     if (row.settings) next.config = ["api", row.settings[0]];
@@ -274,6 +274,7 @@ function query(text) {
     }));
     const next_offset = offset + limit < scored.length ? offset + limit : null;
     const next = {catalog:["api"]};
+    if (phrase && !input.module && !input.members) next.source = ["api", "search", phrase, "--source"];
     if (next_offset !== null) next.page = ["api", ...(input.module ? ["--module", input.module] : []),
         ...(input.members ? ["--members", input.members] : []), ...(raw ? raw.split(/\s+/) : []),
         "--offset", String(next_offset), "--limit", String(limit)];

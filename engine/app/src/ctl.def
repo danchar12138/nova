@@ -20,6 +20,8 @@ R"nova({
     "graph.get": {"description": "render graphs and their passes", "readOnly": true, "script": true, "fields": {}},
     "log.tail": {"description": "recent log records", "readOnly": true, "script": false, "fields": {"n": {"type": "uint", "default": 20, "max": 2147483647}, "level": {"type": "string", "default": "info", "choices": ["trace", "debug", "info", "warn", "error", "fatal"]}}},
     "reload": {"description": "what=ts|shaders|assets|all; queued changes need simulation ticks. Check perf.get script.reload, log.tail for assets", "readOnly": false, "script": false, "fields": {"what": {"type": "string", "default": "all", "choices": ["ts", "shaders", "assets", "all"]}}},
+    "state.capture": {"description": "Capture registered JSON state and Nova RNGs. Lists unrestorable registrations. No engine clock, GPU or device state.", "readOnly": true, "script": true, "fields": {}},
+    "state.restore": {"description": "Restore a state.capture snapshot through project setters with readback. The engine frame, external effects and GPU histories do not rewind.", "readOnly": false, "script": true, "fields": {"snapshot": {"type": "json"}}},
     "state.hash": {"description": "hash of the registered simulation state", "readOnly": true, "script": true, "fields": {}},
     "quit": {"description": "exit the engine normally", "readOnly": false, "script": false, "fields": {}}
 })nova"

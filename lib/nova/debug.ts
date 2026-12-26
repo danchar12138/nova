@@ -9,7 +9,7 @@
 
 import { time } from "./clock";
 import { NovaError } from "./errors";
-import { random } from "./random";
+import { controlledMathRandom, Random, random } from "./random";
 
 // ---- parameters ---------------------------------------------------------------------------------------------------
 
@@ -252,7 +252,7 @@ export function toPlain(value: unknown, depth = 6, seen: Set<unknown> = new Set(
 }
 
 // Inspection can summarize values; an assertion must not confuse an inspection label with the actual value.
-function replayValue(value: unknown, path = "$", ancestors = new Set<object>()): unknown {
+function replayValue(value: unknown, path = "$", ancestors = new Set<object>(), jsonOnly = false): unknown {
     const reject = (reason: string): never => {
         throw new NovaError("NV-CTL-0002", `replay value at ${path}: ${reason}; return explicit JSON data`);
     };
@@ -263,6 +263,7 @@ function replayValue(value: unknown, path = "$", ancestors = new Set<object>()):
     if (ancestors.size >= 128) return reject("nesting exceeds 128 containers");
     ancestors.add(value);
     let result: unknown;
+    if (jsonOnly && ArrayBuffer.isView(value)) return reject("serialize typed arrays as JSON arrays");
     if (Array.isArray(value) || (ArrayBuffer.isView(value) && !(value instanceof DataView))) {
         const items = value as ArrayLike<unknown>;
         const names = Object.getOwnPropertyNames(value);
@@ -270,7 +271,7 @@ function replayValue(value: unknown, path = "$", ancestors = new Set<object>()):
         const copy: unknown[] = [];
         for (let i = 0; i < items.length; i++) {
             if (!Object.prototype.hasOwnProperty.call(items, i)) return reject(`missing element ${i}`);
-            copy.push(replayValue(items[i], `${path}[${i}]`, ancestors));
+            copy.push(replayValue(items[i], `${path}[${i}]`, ancestors, jsonOnly));
         }
         result = copy;
     } else {
@@ -279,7 +280,7 @@ function replayValue(value: unknown, path = "$", ancestors = new Set<object>()):
         const record = value as Record<string, unknown>;
         const keys = Object.keys(record);
         if (Object.getOwnPropertyNames(record).length !== keys.length) return reject("non-enumerable property");
-        result = Object.fromEntries(keys.map(key => [key, replayValue(record[key], `${path}[${JSON.stringify(key)}]`, ancestors)]));
+        result = Object.fromEntries(keys.map(key => [key, replayValue(record[key], `${path}[${JSON.stringify(key)}]`, ancestors, jsonOnly)]));
     }
     if (Object.getOwnPropertySymbols(value).length) return reject("symbol property");
     ancestors.delete(value);
@@ -315,16 +316,29 @@ function findByPath(path: string): DebugObject | undefined {
 
 // ---- deterministic state hash -------------------------------------------------------------------------------------
 
-const states = new Map<string, () => unknown>();
+type Registration = { get: () => unknown; set?: (value: unknown) => void };
+const states = new Map<string, Registration>();
+let busy = false;
+
+function stateError(message: string): never {
+    throw new NovaError("NV-CTL-0002", `state: ${message}`);
+}
 
 /**
- * Registers the simulation state that `ctl state.hash` covers. Register everything that must repeat exactly in a replay
- * (positions, health, scores); not timings or rendering data.
- * @returns a function that unregisters it.
+ * Include a pure getter in state.hash and state.capture. To restore, provide a synchronous setter
+ * for detached JSON data. Validate external values before assignment. Never perform I/O in setters.
+ * Serialize typed arrays explicitly. Unregister with the returned function.
+ * @example const off = registerState("position", () => ({ x }), value => { x = value.x; });
  */
-export function registerState(name: string, getter: () => unknown): () => void {
-    states.set(name, getter);
-    return () => void states.delete(name);
+export function registerState<T>(name: string, getter: () => T, setter?: (value: T) => void): () => void {
+    if (busy) stateError("cannot register during capture or restore");
+    if (setter?.constructor.name === "AsyncFunction") stateError("setter must be synchronous");
+    const entry: Registration = { get: getter, set: setter as Registration["set"] };
+    states.set(name, entry);
+    return () => {
+        if (busy) stateError("cannot unregister during capture or restore");
+        if (states.get(name) === entry) states.delete(name);
+    };
 }
 
 function canonical(value: unknown): string {
@@ -346,10 +360,107 @@ function fnv1a64(text: string): string {
 
 /** Hash of the registered states, the frame number and the state of `nova.random` (same build, machine, seed and input: same hash). */
 export function stateHash(): { hash: string; frame: number; states: string[] } {
-    const snapshot: Record<string, unknown> = {};
-    for (const [name, getter] of [...states].sort(([a], [b]) => (a < b ? -1 : 1))) snapshot[name] = toPlain(getter());
+    const snapshot: Record<string, unknown> = Object.create(null);
+    for (const [name, { get: getter }] of [...states].sort(([a], [b]) => (a < b ? -1 : 1))) snapshot[name] = toPlain(getter());
     const text = canonical({ frame: time.frame, random: random.state, states: snapshot });
     return { hash: fnv1a64(text), frame: time.frame, states: [...states.keys()] };
+}
+
+/** JSON snapshot of registered data and Nova-owned random streams. Frame is provenance only.
+ * @example const point: StateSnapshot = captureState();
+ */
+export interface StateSnapshot {
+    version: 1;
+    frame: number;
+    random: readonly number[];
+    /** Null for host or project-owned Math.random. */
+    mathRandom: readonly number[] | null;
+    states: Record<string, unknown>;
+    /** These values must still match at restore time. */
+    readOnly: string[];
+}
+
+function readState(): StateSnapshot {
+    const data: Record<string, unknown> = Object.create(null);
+    const readOnly: string[] = [];
+    for (const [name, entry] of states) {
+        data[name] = replayValue(entry.get(), name, new Set(), true);
+        if (!entry.set) readOnly.push(name);
+    }
+    return {version: 1, frame: time.frame, random: random.state, mathRandom: controlledMathRandom()?.state ?? null,
+            states: data, readOnly: readOnly.sort()};
+}
+
+function exclusive<T>(operation: () => T): T {
+    if (busy) stateError("nested capture or restore");
+    busy = true;
+    try { return operation(); } finally { busy = false; }
+}
+
+/** Capture registered JSON values and Nova random streams. Excludes time, input, devices and GPU histories.
+ * @example const point = captureState(); simulate(); restoreState(point);
+ */
+export function captureState(): StateSnapshot {
+    return exclusive(readState);
+}
+
+function differences(a: StateSnapshot, b: StateSnapshot): string[] {
+    const keys = [...states.keys()].filter(k => canonical(a.states[k]) !== canonical(b.states[k]));
+    const result = keys.map(k => `states[${JSON.stringify(k)}]`);
+    if (canonical(a.random) !== canonical(b.random)) result.push("random");
+    if (canonical(a.mathRandom) !== canonical(b.mathRandom)) result.push("Math.random");
+    return result;
+}
+
+function applyState(target: StateSnapshot, rollback: boolean): string[] {
+    const errors: string[] = [];
+    for (const [name, entry] of states) {
+        if (!entry.set) continue;
+        try {
+            const result: unknown = entry.set(replayValue(target.states[name], name));
+            if (result instanceof Promise) stateError("setter must be synchronous");
+        } catch (err) {
+            if (!rollback) stateError(`${name}: ${String(err)}`);
+            errors.push(`${name}: ${String(err)}`);
+        }
+    }
+    random.restore(target.random);
+    if (target.mathRandom) controlledMathRandom()?.restore(target.mathRandom);
+    const diff = differences(target, readState());
+    if (diff.length) errors.push(`readback differs at ${diff.join(", ")}`);
+    return errors;
+}
+
+/** Restore registered JSON data through project setters and verify readback. Changed read-only data blocks writes.
+ * Failed setters trigger best-effort rollback. External effects, engine frame and GPU history never rewind.
+ * @example const point = captureState(); simulate(); const report = restoreState(point);
+ */
+export function restoreState(snapshot: StateSnapshot): {fromFrame: number; frame: number; restored: string[]; mathRandom: boolean} {
+    return exclusive(() => {
+        const target = replayValue(snapshot, "$", new Set(), true) as StateSnapshot;
+        const before = readState();
+        const keys = (v: object) => canonical(Object.keys(v).sort());
+        if (!target || target.version !== 1 || keys(target) !== keys(before) || !Number.isSafeInteger(target.frame)
+            || target.frame < 0 || !target.states || typeof target.states !== "object" || Array.isArray(target.states)
+            || keys(target.states) !== keys(before.states) || canonical(target.readOnly) !== canonical(before.readOnly)
+            || (target.mathRandom === null) !== (before.mathRandom === null)) stateError("snapshot or registrations incompatible");
+        const check = new Random(1);
+        check.restore(target.random);
+        if (target.mathRandom !== null) check.restore(target.mathRandom);
+        for (const name of before.readOnly) {
+            if (canonical(before.states[name]) !== canonical(target.states[name])) stateError(`read-only state changed: ${name}`);
+        }
+        try {
+            const errors = applyState(target, false);
+            if (errors.length) stateError(errors.join(", "));
+        } catch (err) {
+            let failures: string[];
+            try { failures = applyState(before, true); } catch (failure) { failures = [String(failure)]; }
+            stateError(`${String(err)}. Rollback ${failures.length ? "incomplete: " + failures.join(", ") : "verified for registered data and Nova RNGs"}`);
+        }
+        return {fromFrame: target.frame, frame: time.frame, restored: [...states.keys()].filter(k => states.get(k)?.set),
+                mathRandom: target.mathRandom !== null};
+    });
 }
 
 // ---- graphs -------------------------------------------------------------------------------------------------------
@@ -436,6 +547,10 @@ function ctl(method: string, rawParams: unknown): unknown {
         }
         case "graph.get":
             return graphs.map((g) => g.deref()?.describe()).filter((d) => d !== undefined);
+        case "state.capture":
+            return captureState();
+        case "state.restore":
+            return restoreState(need<StateSnapshot>(params, "snapshot", "object"));
         case "state.hash":
             return stateHash();
         default:
