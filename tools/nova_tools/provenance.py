@@ -93,28 +93,30 @@ def _text_digest(path):
         return hashlib.sha256(stream.read().replace(b'\r\n', b'\n')).hexdigest()
 
 
-def _inputs(root, copies):
+def _inputs(root, copies, *, source_only=False):
     files = set(ROOT_FILES)
     for prefix in ('engine', 'tools/flip', 'tools/mp4', 'tools/probe', 'third_party'):
         for path in _walk(root, prefix):
             if path.lower().endswith(NATIVE) or path.endswith(('/CMakeLists.txt', '/configure.raw', '/REVISION.txt')):
                 files.add(path)
-    for folder in HEADERS:
-        files.update(name for name in _walk(root, SDK + folder) if name.lower().endswith(NATIVE))
-    # FidelityFX is fetched file by file. Local SDK extras are absent in a clean export.
-    downloads = json.loads((root / 'third_party/downloads.json').read_text(encoding='utf-8'))
-    sdk = [entry for entry in downloads['downloads'] if entry['name'] == 'fidelityfx']
-    if len(sdk) != 1:
-        raise ValueError('expected one fidelityfx entry in third_party/downloads.json')
-    for item in sdk[0]['files']:
-        name = item['path']
-        if name.endswith('.h'):
-            if not name.startswith('Kits/FidelityFX/') or '..' in Path(name).parts or '\\' in name:
-                raise ValueError('invalid FidelityFX header path: ' + name)
-            files.add(SDK + 'fidelityfx/' + name)
-    binary = set(copies.values()) | {SDK + path for path in LIBS}
-    if (root / SDK / 'kit').exists():
-        binary.add(SDK + 'kit/bin/cmcldeps.exe')
+    binary = set()
+    if not source_only:
+        for folder in HEADERS:
+            files.update(name for name in _walk(root, SDK + folder) if name.lower().endswith(NATIVE))
+        # FidelityFX is fetched file by file. Local SDK extras are absent in a clean export.
+        downloads = json.loads((root / 'third_party/downloads.json').read_text(encoding='utf-8'))
+        sdk = [entry for entry in downloads['downloads'] if entry['name'] == 'fidelityfx']
+        if len(sdk) != 1:
+            raise ValueError('expected one fidelityfx entry in third_party/downloads.json')
+        for item in sdk[0]['files']:
+            name = item['path']
+            if name.endswith('.h'):
+                if not name.startswith('Kits/FidelityFX/') or '..' in Path(name).parts or '\\' in name:
+                    raise ValueError('invalid FidelityFX header path: ' + name)
+                files.add(SDK + 'fidelityfx/' + name)
+        binary = set(copies.values()) | {SDK + path for path in LIBS}
+        if (root / SDK / 'kit').exists():
+            binary.add(SDK + 'kit/bin/cmcldeps.exe')
     with ThreadPoolExecutor(max_workers=4) as pool:
         jobs = {name: pool.submit(file_digest, root / name) for name in binary}
         prefix = str(root) + os.sep
@@ -207,7 +209,7 @@ def inspect_build(root, config):
         result['executable'] = (directory / 'bin/nova.exe').relative_to(root).as_posix()
         result['runtime'] = 'sdk' if distributed else 'local'
         if distributed:
-            result['recovery'] = 'Restore base/ and third_party/vendor/ from the matching SDK, or explicitly rebuild with NativeTools.'
+            result['recovery'] = 'Restore the matching game SDK or rebuild using the engine Git checkout.'
         record = _read(directory, config)
         if distributed:
             sdk = json.loads((root / 'SDK.json').read_bytes())
@@ -218,15 +220,23 @@ def inspect_build(root, config):
                       input_sha256=record['input_sha256'], exe_sha256=record['artifacts']['nova.exe'],
                       git_status=record['git_status'], links=record['links'],
                       origin_sha256=record['origin_sha256'], toolchain=record['toolchain'])
-        _check_kit(root, record['toolchain'])
-        copies = _copies(root, config)
+        expected = record['inputs']
+        if distributed:
+            # Validate every editable source and every shipped binary. No compiler installation is required.
+            expected = {k:v for k,v in expected.items() if not k.startswith(SDK)}
+            copies = {k:None for k in record['artifacts'] if not k.endswith(('.exe', '.pdb'))}
+            if any(Path(k).is_absolute() or '..' in Path(k).parts for k in copies):
+                raise ValueError('invalid artifact path')
+        else:
+            _check_kit(root, record['toolchain'])
+            copies = _copies(root, config)
         with ThreadPoolExecutor(max_workers=1) as pool:
             outputs = pool.submit(_outputs, directory, config, copies)
-            inputs = _inputs(root, copies)
-        result['missing_inputs'] = sorted(record['inputs'].keys() - inputs.keys())
+            inputs = _inputs(root, copies, source_only=distributed)
+        result['missing_inputs'] = sorted(expected.keys() - inputs.keys())
         if result['missing_inputs']:
             result['rebuild_blockers'].append('missing native inputs: ' + ', '.join(result['missing_inputs'][:8]))
-        changes = _changed(record['inputs'], inputs)
+        changes = _changed(expected, inputs)
         modules, targets = _affected(changes)
         result.update(changed_inputs=changes, modules=modules)
         if changes:

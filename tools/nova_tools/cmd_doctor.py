@@ -86,13 +86,10 @@ def storage_info():
 
 
 def vendor_sdks():
-    downloads = REPO / "third_party" / "_downloads"
-    return {"streamline": {"status": "installed" if (downloads / "streamline").exists() else "not-installed",
-                           "needed_from": "P5"},
-            "fidelityfx": {"status": "installed" if (downloads / "fidelityfx" / "bin" / "amd_fidelityfx_loader_dx12.dll").exists() else "not-installed",
-                           "needed_from": "P5"},
-            "agility_sdk": {"status": "installed" if (downloads / "agility").exists() else "not-installed",
-                            "needed_from": "P1"}}
+    directory = exe_path(REPO).parent
+    return {key: {'status': 'installed' if (directory / name).is_file() else 'not-installed'}
+            for key, name in [('streamline', 'sl.common.dll'), ('fidelityfx', 'amd_fidelityfx_loader_dx12.dll'),
+                              ('agility_sdk', 'D3D12/D3D12Core.dll')]}
 
 
 def upscaling_info(primary):
@@ -186,7 +183,7 @@ def print_human(report):
 def main(args):
     from .onboarding import native_status
     native = {c:native_status(c) for c in ('dev', 'shipping')}
-    blockers = [] if msvc_env() else ['Native rebuild only: extract the matching NativeTools attachment and run nova build']
+    blockers = [] if msvc_env() or (REPO/'third_party/vendor/kit.zip').is_file() else ['C++ rebuild requires the engine Git checkout or its third_party/vendor']
     if not all(s['ok'] for s in native.values()):
         return summary('doctor','stale-build',EXIT_ENV,native=native,rebuild_blockers=blockers)
     report = collect()

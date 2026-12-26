@@ -211,13 +211,13 @@ def prepare(target, name, *, previous=None, preview=False):
             raise ValueError('SDK contract digest mismatch')
         info = dict(version=version, source_commit=manifest['commit'], snapshot=manifest['snapshot'],
                     local_use_only=True, filesystem_isolation=False, builds=builds,
-                    native_rebuild_requires=['NativeTools'], offline_export=['new', '--export', 'WORKSPACE.zip'])
+                    native_rebuild_requires=['engine Git checkout or matching third_party/vendor'], offline_export=['new', '--export', 'WORKSPACE.zip'])
         (tools / 'local-tools.json').write_text('{}\n', encoding='utf8', newline='\n')
         (stage / 'workspace.json').write_text(json.dumps(info, indent=2)+'\n', encoding='utf8', newline='\n')
         instantiate('blank', stage / 'project', name, engine=Path('../runtime'))
         (stage / 'nova.cmd').write_text(LAUNCHER, encoding='utf8', newline='\r\n')
         (stage / 'AGENTS.md').write_text(guide_entry(stage), encoding='utf8', newline='\n')
-        (stage / '.gitignore').write_text('.nova/\n/runtime/third_party/nrd/Shaders/NRDConfig.hlsli\n', encoding='utf8', newline='\n')
+        (stage / '.gitignore').write_text('.nova/\n/runtime/third_party/vendor/\n/runtime/third_party/nrd/Shaders/NRDConfig.hlsli\n', encoding='utf8', newline='\n')
         (stage / '.gitattributes').write_text('* -text\n', encoding='utf8', newline='\n')
         verified = time.monotonic()
         log('Prepare independent working tree.')

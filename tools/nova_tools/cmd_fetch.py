@@ -21,10 +21,11 @@ def _joined_sha256(parts):
     return digest.hexdigest()
 
 
+# Only the tools a game project can invoke belong to the developer SDK.
+GAME_TOOLS = frozenset(('python', 'git', 'crt', 'analysis', 'node', 'typescript', 'esbuild'))
+
+
 def main(args):
-    if args.sdk:
-        from .release import package_sdk
-        return summary('fetch', 'ok', EXIT_OK, **package_sdk(REPO))
     from .release import inputs
     for native in (False, True):
         list(inputs(REPO, native))
@@ -75,8 +76,8 @@ def verified_parts(third, name, digest):
     vendor = third / 'vendor'
     parts = sorted(vendor.glob(name + '.zip.part*')) or [vendor / (name + '.zip')]
     if not parts[0].is_file():
-        pack = 'NativeTools' if name in ('msvc', 'clang') else 'SDK'
-        raise ValueError(f'missing {name} archive. Extract matching Windows-x64-{pack}.zip into {third.parent}')
+        origin = 'the matching game SDK' if name in GAME_TOOLS else 'the engine Git checkout'
+        raise ValueError(f'missing {name} archive. Restore third_party/vendor from {origin}')
     if any(p.resolve() != p for p in parts) or _joined_sha256(parts) != digest:
         raise ValueError('offline SHA256 mismatch: ' + name)
     return parts
@@ -143,19 +144,24 @@ def activate(root, command):
     os.environ['PATH'] = os.pathsep.join([*map(str, paths), os.environ.get('PATH', '')])
 
 
-def restore(root):
+def restore(root, only=None, *, native=False):
     third = root / 'third_party'
     deps = third / '_downloads'
     installs = []
+    sdk = (root / 'SDK.json').is_file()
+    if only is None and sdk and not native:
+        only = GAME_TOOLS
     for entry in json.loads((third / 'downloads.json').read_bytes())['downloads']:
         name = entry['name']
+        if only is not None and name not in only:
+            continue
         dest = deps / entry['dest']
         if dest.is_dir():
             continue
         _unpack(third, name, entry['vendor_sha256'], dest)
         installs.append(name)
-    installs.extend(restore_tools(root, ('kit', 'analysis', 'crt', 'git')))
-    if (root / 'SDK.json').is_file():
+    installs.extend(restore_tools(root, [n for n in ('kit', 'analysis', 'crt', 'git') if only is None or n in only]))
+    if sdk and only == GAME_TOOLS:
         from .release import hydrate
         hydrate(root)
     return installs

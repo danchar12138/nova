@@ -58,7 +58,7 @@ def runtime_binding(command, key, domain):
 
 
 def build_parser():
-    parser = Parser(prog="nova", description="Nova tools. Start with nova api map. Pair implementation and verification with nova api discover --task FILE.",
+    parser = Parser(prog="nova", description="Nova tools. Use nova search WORDS for capabilities and source, nova api map for an overview. Pair implementation and verification with nova api discover --task FILE.",
                     epilog="nova COMMAND -h for details. Add --json for a machine-readable contract.", allow_abbrev=False)
     parser.add_argument("--version", action="store_true", help="print the source engine version as JSON")
     sub = parser.add_subparsers(dest="command", metavar="<command>")
@@ -66,8 +66,7 @@ def build_parser():
         return sub.add_parser(name, help=help, description=help, allow_abbrev=False, **options)
 
     if not LOCAL_TOOLS and not (REPO / "SDK.json").is_file():
-        p = register("fetch", help="verify and install local SDK and NativeTools inputs offline")
-        p.add_argument('--sdk', action='store_true', help='package a clean checkout and verified builds as private SDK and NativeTools attachments')
+        register("fetch", help="verify and expand all pinned dependencies from the checkout")
 
         p = register("lint", help="engineering contracts, incremental clang-format and clang-tidy")
         p.add_argument("--fix", action="store_true", help="apply formatting to changed C++ lines")
@@ -81,6 +80,8 @@ def build_parser():
         p.add_argument("phase", nargs="?", choices=("engineering",), default="engineering")
 
     p = register("build", help="build the engine and tools")
+    if not LOCAL_TOOLS and not (REPO / "SDK.json").is_file():
+        p.add_argument("--sdk", action="store_true", help="build Dev and Shipping, verify and package the game SDK")
     p.add_argument("--config", default="dev", help="dev | shipping (default dev); checkout also supports debug, profile, asan")
     p.add_argument("--target", help="CMake target (default all; shipping builds runtime and tools, --target all includes native tests)")
 
@@ -271,7 +272,7 @@ def dispatch(command, rest):
             rest.insert(index, str(paired))
         elif implicit and (command in RUNTIME or asynchronous):
             raise ValueError('provide PROJECT or run inside a directory containing nova.json')
-    if command in PROJECT:
+    if command in PROJECT and command != 'check':
         from .onboarding import native_status
         config = 'shipping' if command == 'package' else 'dev'
         if '--config' in rest and rest.index('--config') + 1 < len(rest):
@@ -280,7 +281,7 @@ def dispatch(command, rest):
             status = native_status(config)
             if not status['ok']:
                 return summary(command, 'stale-build', 4, native=status, next={'rebuild':status['rebuild_args']})
-            if command in ('run','check'):
+            if command == 'run':
                 from .onboarding import context
                 context.set(status)
     if asynchronous:
@@ -299,7 +300,7 @@ def main(argv):
     name = argv[0] if argv else 'nova'
     try:
         # A spelling has one implementation. Resolve before help, validation and dispatch.
-        aliases = {'docs':['api'], 'capabilities':['api'], 'cook':['asset','cook'], 'audit':['package','audit'],
+        aliases = {'search':['api','search'], 'docs':['api'], 'capabilities':['api'], 'cook':['asset','cook'], 'audit':['package','audit'],
                    'crash':['package','crash'], 'brief':['trial','brief'], 'workspace':['new','--workspace']}
         if name in aliases:
             argv = aliases[name] + argv[1:]

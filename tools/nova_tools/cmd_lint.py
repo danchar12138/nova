@@ -128,7 +128,7 @@ def check_hygiene(root, findings):
                                                        ".ttf", ".otf", ".ico", ".dll", ".exe", ".mp4", ".bmp", ".bin"}:
             continue
         rel = path.relative_to(root).as_posix()
-        if rel.startswith(UPSTREAM) or rel == "third_party/potion/zh-en.nvec":
+        if rel.startswith(UPSTREAM + ("third_party/vendor/",)) or rel == "third_party/potion/zh-en.nvec":
             continue  # pinned binary payloads
         data = path.read_bytes()
         if data.startswith(b"\xef\xbb\xbf"):

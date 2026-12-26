@@ -22,6 +22,11 @@ def build(config="dev", target=None, root=None, quiet=False):
 def _build(root, config, target, quiet):
     from .cmd_fetch import restore_tools
     if root == REPO:
+        if (root / 'SDK.json').is_file():
+            from .cmd_fetch import restore
+            if not (root / 'third_party/vendor/kit.zip').is_file():
+                return EXIT_ENV, {'error': 'Game SDK has no C++ toolchain. Clone the engine, or supply the matching checkout third_party/vendor here.'}
+            restore(root, native=True)
         restore_tools(root, ('msvc',))
     env = msvc_env()
     if env is None:
@@ -84,6 +89,17 @@ def main(args):
     if args.config not in CONFIGS:
         log(f"unknown config '{args.config}', expected one of {', '.join(CONFIGS)}")
         return summary("build", "usage-error", 5)
+    if getattr(args, 'sdk', False):
+        from .release import clean_commit, package_sdk
+        from .common import WORKSPACE_CONFIGS
+        if args.target or args.config != 'dev':
+            raise ValueError('--sdk builds both configurations and all runtime targets')
+        clean_commit(REPO)
+        for config in WORKSPACE_CONFIGS:
+            code, details = build(config)
+            if code or details.get('warnings'):
+                return summary('build', 'failed', code or 2, **details)
+        return summary('build', 'ok', EXIT_OK, **package_sdk(REPO))
     code, details = build(args.config, args.target)
     if code == EXIT_OK and details["warnings"] > 0:
         log(f"build produced {details['warnings']} warnings; engine code must be warning-free")

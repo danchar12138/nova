@@ -16,9 +16,13 @@ if __name__ == "__main__":
     if (REPO / 'third_party/bootstrap.json').is_file() and command != '--version' and not {'--help', '-h'}.intersection(sys.argv[1:]):
         from nova_tools.cmd_fetch import activate, restore
         try:
-            activate(REPO, command)
-            if command not in ('new', 'fetch', 'workspace'):
-                restore(REPO)
+            if command in ('api', 'docs', 'capabilities', 'check', 'search'):
+                restore(REPO, {'node', 'typescript', 'crt'})
+            elif command not in ('ctl', 'inspect', 'job'):
+                activate(REPO, command)
+                if command not in ('new', 'fetch', 'workspace') or (command in ('new', 'workspace') and
+                        not (REPO / 'SDK.json').is_file() and (command == 'workspace' or '--workspace' in sys.argv)):
+                    restore(REPO)
         except (OSError, ValueError, KeyError, zipfile.BadZipFile) as exc:
             sys.exit(summary('bootstrap', 'error', EXIT_ENV, message=str(exc)))
     if sys.version_info[:2] == (3, 13):

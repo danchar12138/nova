@@ -8,13 +8,12 @@ import tempfile
 import zipfile
 
 from .common import WORKSPACE_CONFIGS
-from .cmd_fetch import verified_parts
+from .cmd_fetch import GAME_TOOLS, verified_parts
 from .project_inputs import file_digest
-from .provenance import ORIGIN, _copies, _digest, _git, _read, inspect_build, runtime_dir
+from .provenance import ORIGIN, _digest, _git, _read, inspect_build, runtime_dir
 from .version import source_version
 
 OMIT = {'AGENTS.md', 'DEVELOPMENT-ROADMAP.md', '.gitattributes', '.githooks/pre-commit'}
-NATIVE = {'msvc', 'clang'}
 PAYLOAD = ('base/', 'third_party/vendor/')
 
 
@@ -43,7 +42,7 @@ def inputs(root, native):
     entries = {k: v['sha256'] for k, v in locks.items() if k != 'sources'}
     entries.update({v['name']: v['vendor_sha256'] for v in json.loads((third / 'downloads.json').read_bytes())['downloads']})
     for name, digest in sorted(entries.items()):
-        if (name in NATIVE) == native:
+        if (name not in GAME_TOOLS) == native:
             yield from verified_parts(third, name, digest)
 
 
@@ -58,7 +57,7 @@ def snapshot(root):
     from .cmd_workspace import check_runtime, git
     head = clean_commit(root)
     version = source_version(root)
-    builds, files = {}, {}
+    builds, files, shared = {}, {}, {}
     for config in WORKSPACE_CONFIGS:
         result = inspect_build(root, config)
         if not result['complete'] or any(not tag['git_head'] or tag['git_dirty'] is not False for tag in result['links'].values()):
@@ -66,9 +65,13 @@ def snapshot(root):
         builds[config] = {k: result[k] for k in ('origin_sha256', 'links', 'input_sha256', 'exe_sha256', 'version')}
         directory = runtime_dir(root, config)
         files[f'base/{config}/{ORIGIN}'] = directory / ORIGIN
-        for name in result['artifacts']:
-            if name.endswith(('.exe', '.pdb')):
-                files[f'base/{config}/bin/{name}'] = directory / 'bin' / name
+        # Store identical runtime DLLs once. Compiler archives, import libraries and headers stay in Git.
+        for name, digest in result['artifacts'].items():
+            if config == 'shipping' and shared.get(name) == digest:
+                continue
+            files[f'base/{config}/bin/{name}'] = directory / 'bin' / name
+            if config == 'dev':
+                shared[name] = digest
     contracts = check_runtime(root, version)
     for path in inputs(root, False):
         files[path.relative_to(root).as_posix()] = path
@@ -90,7 +93,7 @@ def snapshot(root):
 
 
 def hydrate(root):
-    # Each shared DLL travels once, inside its verified SDK input. Never touch the native build tree.
+    # Reconstitute the second binary directory from the verified first copy.
     sdk = read_sdk(root)
     for config in WORKSPACE_CONFIGS:
         directory = root / 'base' / config
@@ -101,7 +104,14 @@ def hydrate(root):
             raise ValueError(f'{config}: wrong SDK origin, restore base/{config} from the matching SDK')
         if (directory / '.ready').is_file():
             continue
-        pairs = _copies(root, config)
+        pairs = {}
+        for name, digest in record['artifacts'].items():
+            if f'base/{config}/bin/{name}' in sdk['files']:
+                continue
+            source = f'base/dev/bin/{name}'
+            if config != 'shipping' or sdk['files'].get(source) != digest:
+                raise ValueError('missing runtime input: ' + name)
+            pairs[name] = source
         pairs['NRD.license.txt'] = 'third_party/nrd/LICENSE.txt'
         for name, source in pairs.items():
             dest = directory / 'bin' / name
@@ -193,20 +203,18 @@ def write_zip(target, files, manifest=None):
 
 def package_sdk(root):
     manifest, files = snapshot(root)
-    tools = {p.relative_to(root).as_posix():p for p in inputs(root, True)}
     dist = root / 'dist'
     dist.mkdir(exist_ok=True)
     prefix = 'Nova-' + manifest['version'] + '-Windows-x64-'
     with tempfile.TemporaryDirectory(dir=dist) as scratch:
-        sdk, native = (Path(scratch) / (prefix + k + '.zip') for k in ('SDK', 'NativeTools'))
+        sdk = Path(scratch) / (prefix + 'SDK.zip')
         write_zip(sdk, files, manifest)
-        write_zip(native, tools)
-        sums = {path.name:file_digest(path) for path in (sdk, native)}
+        sums = {sdk.name:file_digest(sdk)}
         receipt = Path(scratch) / 'SHA256SUMS'
         receipt.write_text(''.join(f'{h}  {name}\n' for name,h in sums.items()), encoding='ascii', newline='\n')
         if clean_commit(root) != manifest['commit']:
             raise ValueError('checkout changed while packaging')
-        for path in (sdk, native, receipt):
+        for path in (sdk, receipt):
             path.replace(dist / path.name)
     return dict(commit=manifest['commit'], snapshot=manifest['snapshot'], sha256=sums, directory=str(dist))
 
