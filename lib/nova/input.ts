@@ -153,7 +153,7 @@ export const input = {
     isDown(key: string): boolean {
         return keyState(down, key);
     },
-    /** True on the key-down edge (按键按下). For Shift/Ctrl/Control/Alt, true only when the group first becomes held. */
+    /** True on the key-down edge (键盘按键刚按下时，持续按住不会再次触发). For Shift/Ctrl/Control/Alt, true only when the group first becomes held. */
     wasPressed(key: string): boolean {
         return keyState(pressed, key);
     },

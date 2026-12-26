@@ -183,6 +183,13 @@ class SourceEvidenceTests(unittest.TestCase):
 
 
 class TaskDiscoveryTests(unittest.TestCase):
+    def test_repeated_key_events_do_not_imply_replay(self):
+        cases = [('按住键盘会反复触发，只在刚按下一帧怎么处理', 'input.wasPressed'),
+                 ('动画播放到指定秒数时需要触发回调', 'Animator.onMarker')]
+        for (q, expected), row in zip(cases, lookup(['search '+q for q,_ in cases])['results']):
+            self.assertFalse(row.get('intents'), q)
+            self.assertIn(expected, [r['name'] for r in row['matches'][:5]], q)
+
     def test_commands_come_from_the_help_registry(self):
         from .cli import build_parser
         from .contracts import children

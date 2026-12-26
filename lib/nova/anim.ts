@@ -301,7 +301,7 @@ export class Animator {
 
     private readonly markers = new Set<{ clip: AnimationClip; time: number; notify: (crossings: number) => void }>();
 
-    /** Register a clip marker (动画事件、动作定时通知、脚步同步) at (0, duration] seconds. Active target layers notify after posing, once per update
+    /** Register a clip marker (动画事件、动作定时通知、触发回调、脚步同步) at (0, duration] seconds. Active target layers notify after posing, once per update
      * with signed crossing count (negative for reverse playback). Returns an unsubscribe function.
      * @example const stop = animator.onMarker("lift", 0.25, count => console.log(count));
      */

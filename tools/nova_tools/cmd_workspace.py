@@ -27,7 +27,8 @@ def git_env():
 def git(root, *args):
     proc = subprocess.run(['git', '--no-optional-locks', *args], cwd=root, env=git_env(), capture_output=True, timeout=180)
     if proc.returncode:
-        raise ValueError(proc.stderr.decode('utf8', 'replace')[-600:] or 'git failed')
+        detail = (proc.stderr or proc.stdout).decode('utf8', 'replace')[-600:]
+        raise ValueError(f'git {args[0]} failed: {detail}')
     return proc.stdout.decode('utf8').strip()
 
 
@@ -46,7 +47,7 @@ def export(root, head, output, exclude=()):
 
 
 def export_source(root, head, tools):
-    export(root, head, tools, {'AGENTS.md', 'DEVELOPMENT-ROADMAP.md', '.gitmodules', '.githooks/pre-commit'})
+    export(root, head, tools, {'AGENTS.md', 'DEVELOPMENT-ROADMAP.md', '.gitmodules', '.gitattributes', '.githooks/pre-commit'})
     locks = json.loads((tools / 'third_party/bootstrap.json').read_bytes())
     links = {name: sha for mode, kind, sha, name in (line.split(None, 3) for line in
              git(root, 'ls-tree', head + ':third_party').splitlines()) if kind == 'commit'}
@@ -130,7 +131,7 @@ def baseline(stage):
     # Stream the staged files directly into a self-contained pack. No alternate object
     # store, thousands of loose objects, inherited ignore rules or clean filters.
     with tempfile.TemporaryFile() as errors, subprocess.Popen(
-            ['git', '-c', 'core.compression=1', 'fast-import', '--quiet', '--done'], cwd=stage,
+            ['git', '-c', 'core.compression=1', 'fast-import', '--quiet', '--done', '--depth=0'], cwd=stage,
             env=git_env(), stdin=subprocess.PIPE, stderr=errors) as proc:
         with proc.stdin as stream:
             stream.write(b'commit refs/heads/main\ncommitter Nova <nova@users.noreply.github.com> ' +

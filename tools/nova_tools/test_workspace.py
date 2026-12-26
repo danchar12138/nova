@@ -117,10 +117,49 @@ class WorkspaceTests(unittest.TestCase):
                          'runtime/third_party/nrd/a', 'runtime/third_party/_downloads/x', 'project/main.ts'):
                 file = root / name
                 file.parent.mkdir(parents=True, exist_ok=True)
-                file.write_bytes(b'raw\0bytes\r\n')
+                file.write_bytes(b'text\r\n' if name.endswith('.cpp') else b'raw\0bytes\r\n')
             (root/'.gitignore').write_bytes(b'*.cpp\n')
+            (root/'.gitattributes').write_bytes(b'* -text\n')
             self.assertEqual(len(cmd_workspace.baseline(root)),40)
             names = cmd_workspace.git(root,'ls-files','-z').strip('\0').split('\0')
-            self.assertEqual(names, ['.gitignore','project/main.ts','runtime/third_party/jolt/Build/中文 file.cpp'])
+            self.assertEqual(names, ['.gitattributes','.gitignore','project/main.ts','runtime/third_party/jolt/Build/中文 file.cpp'])
             self.assertEqual(cmd_workspace.git(root,'diff','--name-only','HEAD'), '')
             self.assertFalse((root/'.git/objects/info/alternates').exists())
+            self.assertIn('i/crlf', cmd_workspace.git(root,'ls-files','--eol','*.cpp'))
+
+    def test_export_does_not_inherit_engine_text_filters(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            git = cmd_workspace.git
+            git(root,'init','-q')
+            (root/'.gitattributes').write_bytes(b'* text=auto eol=lf\n')
+            (root/'third_party').mkdir()
+            (root/'third_party/bootstrap.json').write_bytes(b'{"sources":{"pins":{}}}\n')
+            git(root,'add','.')
+            git(root,'-c','user.name=probe','-c','user.email=test@example.invalid','-c','commit.gpgsign=false','commit','-qm','snapshot')
+            dest = root / 'export'
+            with patch.object(cmd_workspace, 'restore'):
+                cmd_workspace.export_source(root, 'HEAD', dest)
+            self.assertFalse((dest/'.gitattributes').exists())
+            self.assertTrue((dest/'third_party/bootstrap.json').exists())
+
+    def test_migration_preserves_source_edits_and_rejects_two_sided_changes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            old, new = root/'old', root/'new'
+            for directory in (old, new):
+                (directory/'runtime/lib').mkdir(parents=True)
+                (directory/'project').mkdir()
+            author = old/'runtime/lib/x.ts'
+            author.write_bytes(b'author')
+            (old/'project/scene.txt').write_bytes(b'work')
+            dest = new/'runtime/lib/x.ts'
+            with patch.object(cmd_workspace, 'git', return_value=''):
+                self.assertEqual(cmd_workspace.port(old,'HEAD',new)['runtime_edits'],['lib/x.ts'])
+                self.assertEqual(dest.read_bytes(),b'author')
+                self.assertEqual((new/'project/scene.txt').read_bytes(),b'work')
+                dest.write_bytes(b'engine')
+                with self.assertRaisesRegex(ValueError,'lib/x.ts'):
+                    cmd_workspace.port(old,'HEAD',new)
+                self.assertEqual(author.read_bytes(), b'author')
+                self.assertEqual(dest.read_bytes(), b'engine')

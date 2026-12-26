@@ -18,7 +18,7 @@ CLUES = {
     'pixel': r'像素|纹素|画面上?的?点|屏幕上?的?点|\b(?:pixels?|texels?)\b',
     'writer': r'写|谁|哪[一条个次]|历史|绘制|追[踪溯查]|画的|画上|画出|着色|来源|覆盖|溯源|\b(?:writ\w*|wrote|draw\w*|drew|render\w*|chang\w*|track\w*|shad\w*|passes|pass|history|who|trac\w*|origin|source|cover\w*|provenance|touched)\b',
     'input': r'键[鼠盘]|鼠标|按键|操作|输入|手柄|点击|按下|操控|键位|按了|\b(?:input\w*|keystrokes?|key(?:s|board|presses?)?|mouse|gamepads?|controls?|clicks?|button\w*|actions?)\b',
-    'replay': r'重[播放现演跑复]|复[现用播测]|回放|反复|回归|回看|复跑|重试|再[跑放]|\b(?:re[ -]?(?:play|run|produce|peat)\w*|play\s*back|regression|again)\b',
+    'replay': r'重[播放现演跑]|复[现用播测]|回放|(?:反复|重复)(?:测试|执行|跑)|回归|回看|复跑|再[跑放]|\b(?:re[ -]?(?:play|run|produce)\w*|play\s*back|regression)\b',
     'save': r'录[入制下好一取]?|记下|记录|保存|\b(?:record\w*|log(?:ging)?|sav\w*|captur\w*)\b',
     'foot': r'脚|足[部底尖跟]|步态|走路|走动|步行|跑步|\b(?:foot\w*|feet|ankles?|gait|walk\w*|locomotion)\b',
     'slip': r'打滑|滑动|滑行|滑|溜冰|漂|飘移|\b(?:slid\w*|slip\w*|skat\w*|drift\w*)\b',
