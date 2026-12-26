@@ -204,6 +204,8 @@ def main(args):
     if not all(s['ok'] for s in native.values()):
         return summary('doctor','stale-build',EXIT_ENV,native=native,rebuild_blockers=blockers)
     report = collect()
+    report['problems'].extend(blockers)
+    report['ok'] = not report['problems']
     if not args.json:
         print_human(report)
     code = EXIT_OK if report["ok"] else EXIT_ENV

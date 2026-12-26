@@ -23,7 +23,6 @@ __pycache__/
 *.tmp
 *.dmp
 
-# Editable local expansions of the locked source archive
 /third_party/directx-headers/
 /third_party/doctest/
 /third_party/efsw/

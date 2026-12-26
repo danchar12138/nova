@@ -119,11 +119,16 @@ def _archive(third, locks, name):
     return archive
 
 
-def _unpack(third, name, digest, dest):
+def verified_parts(third, name, digest):
     vendor = third / 'vendor'
     parts = sorted(vendor.glob(name + '.zip.part*')) or [vendor / (name + '.zip')]
     if any(p.resolve() != p for p in parts) or _joined_sha256(parts) != digest:
         raise ValueError('offline SHA256 mismatch: ' + name)
+    return parts
+
+
+def _unpack(third, name, digest, dest):
+    parts = verified_parts(third, name, digest)
     deps = third / '_downloads'
     if deps.resolve() != deps or dest.parent != deps:
         raise ValueError('invalid download destination: ' + str(dest))
@@ -155,7 +160,7 @@ def activate(root, command):
     # Prepend before CreateProcess resolves bare executable names, including in child test runners.
     deps = root / 'third_party/_downloads'
     names = ['git', 'crt']
-    if command in ('build', 'accept', 'doctor', 'lint', 'test'):
+    if command in ('accept', 'doctor', 'lint'):
         names.append('msvc')
     if command in ('accept', 'lint'):
         names.append('clang')
@@ -163,6 +168,9 @@ def activate(root, command):
     paths = [deps/'git/cmd', deps/'crt', deps/'kit/bin']
     if not (paths[0] / 'git.exe').is_file():
         raise ValueError('missing bundled Git executable')
+    # MinGit's factory config includes the host Git installation. Keep internal calls local.
+    os.environ.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='NUL', GIT_ALLOW_PROTOCOL='file')
+    os.environ.pop('GIT_EXEC_PATH', None)
     os.environ['PATH'] = os.pathsep.join([*map(str, paths), os.environ.get('PATH', '')])
 
 
@@ -221,6 +229,23 @@ def restore_release(root, locks):
     return needed
 
 
+def verify_sources(third, locks):
+    # Expanded source is editable and ignored in the engine checkout. Git status alone cannot attest to it.
+    expected = set()
+    with zipfile.ZipFile(_archive(third, locks, 'sources')) as bundle:
+        for item in bundle.infolist():
+            if item.is_dir():
+                continue
+            path = third / item.filename
+            if path.resolve() != path or not path.is_file() or path.read_bytes() != bundle.read(item):
+                raise ValueError('local dependency differs from sources.zip: ' + item.filename)
+            expected.add(path)
+    for name in locks['sources']['pins']:
+        for path in (third / name).rglob('*'):
+            if path.is_file() and path not in expected and path != third / 'nrd/Shaders/NRDConfig.hlsli':
+                raise ValueError('unarchived source input: ' + str(path))
+
+
 def seal(root):
     """Only package verified executable outputs. DLLs are restored from separate SDK locks."""
     from .common import WORKSPACE_CONFIGS
@@ -233,6 +258,7 @@ def seal(root):
     state = _git(root)
     if not state['git_head'] or state['git_dirty'] is not False:
         raise ValueError('sealing requires a clean committed checkout')
+    verify_sources(third, locks)
     with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
         staged = Path(tmp) / target.name
         with zipfile.ZipFile(staged, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as out:

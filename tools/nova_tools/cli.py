@@ -66,7 +66,7 @@ def build_parser():
         return sub.add_parser(name, help=help, description=help, allow_abbrev=False, **options)
 
     if not LOCAL_TOOLS:
-        p = register("fetch", help="restore pinned repository dependencies offline")
+        p = register("fetch", help="restore offline archives including Git (third_party/_downloads/git/cmd/git.exe), MSVC x64 and Windows SDK")
         mode = p.add_mutually_exclusive_group()
         mode.add_argument('--seal', action='store_true', help='pin both clean, verified Dev and Shipping builds as one offline input')
         mode.add_argument("--vendor", action="store_true", help="write third_party/vendor/*.zip from third_party/_downloads (maintainers)")

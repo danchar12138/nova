@@ -20,6 +20,9 @@ def build(config="dev", target=None, root=None, quiet=False):
 
 
 def _build(root, config, target, quiet):
+    from .cmd_fetch import restore_tools
+    if root == REPO:
+        restore_tools(root, ('msvc',))
     env = msvc_env()
     if env is None:
         return EXIT_ENV, {"error": "incomplete bundled MSVC, Windows SDK or CMake kit under third_party/_downloads"}

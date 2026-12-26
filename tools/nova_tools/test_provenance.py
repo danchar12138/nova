@@ -1,5 +1,7 @@
 """Independent source-export and stale-build counterexamples. No checkout build required."""
+import hashlib
 import json
+import zipfile
 import os
 from pathlib import Path
 import shutil
@@ -215,12 +217,40 @@ class BuildProvenance(unittest.TestCase):
         self.assertEqual(user.read_bytes(), b'x')
         self.inspect()
 
+    def test_offline_sources_and_split_archive_are_verified_before_use(self):
+        from .cmd_fetch import _unpack, verify_sources
+        third = self.root / 'third_party'
+        archive = self.put('third_party/vendor/sources.zip')
+        with zipfile.ZipFile(archive, 'w') as bundle:
+            bundle.writestr('nrd/CMakeLists.txt', b'x')
+            bundle.writestr('nrd/Shaders/Shaders.cfg', b'x')
+        raw = archive.read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        locks = {'sources': {'sha256': digest, 'pins': {'nrd': 'id'}}}
+        verify_sources(third, locks)
+        extra = self.put('third_party/nrd/local.h')
+        with self.assertRaisesRegex(ValueError, 'unarchived'):
+            verify_sources(third, locks)
+        self.assertTrue(extra.exists())
+        self.put('third_party/nrd/CMakeLists.txt', b'local')
+        with self.assertRaisesRegex(ValueError, 'differs'):
+            verify_sources(third, locks)
+        self.put('third_party/vendor/sdk.zip.part000', raw[:32])
+        last = self.put('third_party/vendor/sdk.zip.part001', raw[32:] + b'x')
+        dest = third / '_downloads/sdk'
+        with self.assertRaisesRegex(ValueError, 'SHA256'):
+            _unpack(third, 'sdk', digest, dest)
+        self.assertFalse(dest.exists())
+        last.write_bytes(raw[32:])
+        _unpack(third, 'sdk', digest, dest)
+        self.assertEqual((dest / 'nrd/Shaders/Shaders.cfg').read_bytes(), b'x')
+
     def test_seal_rejects_mixed_origins_and_excludes_local_files(self):
         from .cmd_fetch import seal, restore_release
         self.put('third_party/vendor/.keep')
         self.put('third_party/nrd/LICENSE.txt', b'notice')
         self.put('build/dev/bin/private.exe')
-        with patch.object(p, '_git', side_effect=lambda root: self.git):
+        with patch.object(p, '_git', side_effect=lambda root: self.git), patch('nova_tools.cmd_fetch.verify_sources'):
             with self.assertRaisesRegex(ValueError, 'clean committed'):
                 seal(self.root)
             self.git = dict(git_head='b' * 40, git_dirty=False, git_status={})

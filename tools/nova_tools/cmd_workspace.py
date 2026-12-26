@@ -12,7 +12,7 @@ from .contracts import CONTROL, PROJECT_FIELDS, REPLAY, native_fields, native_op
 from .cmd_new import instantiate
 from .common import EXIT_ERROR, REPO, WORKSPACE_CONFIGS, log, summary
 from .version import source_version
-from .cmd_fetch import restore
+from .cmd_fetch import restore, verified_parts
 from .provenance import inspect_build
 
 
@@ -51,7 +51,16 @@ def export_source(root, head, tools):
     locks = json.loads((tools / 'third_party/bootstrap.json').read_bytes())
     log('Restore pinned dependencies and binaries offline.')
     restore(tools)
-    return locks['sources']['pins']
+    # Compiler and lint tools stay compressed until requested. Verify their transport now.
+    for key in ('msvc', 'clang', 'python'):
+        verified_parts(tools / 'third_party', key, locks[key]['sha256'])
+    pins = locks['sources']['pins']
+    # In an independent project, new dependency files must be visible to Git alongside edits.
+    ignore = tools / '.gitignore'
+    expansions = {f'/third_party/{name}/' for name in pins}
+    lines = [line for line in ignore.read_text(encoding='utf8').splitlines() if line not in expansions]
+    ignore.write_text('\n'.join(lines).rstrip() + '\n', encoding='utf8', newline='\n')
+    return pins
 
 
 def destination(name):
@@ -225,8 +234,8 @@ def prepare(target, name, *, previous=None, revision=None, preview=False):
     previous = migration(previous, target, revision) if previous else None
     head = git(REPO, 'rev-parse', '--verify', 'HEAD')
     dirty = bool(git(REPO, 'status', '--porcelain', '--untracked-files=normal'))
-    if shutil.disk_usage(target.parent).free < 6 * 1024**3:
-        raise ValueError('insufficient staging space, need at least 6 GiB')
+    if shutil.disk_usage(target.parent).free < 5 * 1024**3:
+        raise ValueError('insufficient staging space, need at least 5 GiB')
     with tempfile.TemporaryDirectory(dir=target.parent, prefix='.nova-work-') as tmp:
         stage = Path(tmp) / 'workspace'
         stage.mkdir()

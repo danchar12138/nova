@@ -134,12 +134,16 @@ class WorkspaceTests(unittest.TestCase):
             git(root,'init','-q')
             (root/'.gitattributes').write_bytes(b'* text=auto eol=lf\n')
             (root/'third_party').mkdir()
-            (root/'third_party/bootstrap.json').write_bytes(b'{"sources":{"pins":{}}}\n')
+            (root/'.gitignore').write_bytes(b'/third_party/nrd/\n/build/\n')
+            (root/'third_party/bootstrap.json').write_bytes(
+                b'{"sources":{"pins":{"nrd":"id"}},"msvc":{"sha256":"a"},"clang":{"sha256":"b"},"python":{"sha256":"c"}}\n')
             git(root,'add','.')
             git(root,'-c','user.name=probe','-c','user.email=test@example.invalid','-c','commit.gpgsign=false','commit','-qm','snapshot')
             dest = root / 'export'
-            with patch.object(cmd_workspace, 'restore'):
+            with patch.object(cmd_workspace, 'restore'), patch.object(cmd_workspace, 'verified_parts') as verify:
                 cmd_workspace.export_source(root, 'HEAD', dest)
+            self.assertEqual(verify.call_count, 3)
+            self.assertEqual((dest/'.gitignore').read_bytes(), b'/build/\n')
             self.assertFalse((dest/'.gitattributes').exists())
             self.assertTrue((dest/'third_party/bootstrap.json').exists())
 

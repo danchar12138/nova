@@ -123,7 +123,7 @@
     "version": "v5.7.0 (cf16769bb0ede9c45d57d06068ff0689e9702f5c)",
     "license": "MIT",
     "pin": "cf16769bb0ede9c45d57d06068ff0689e9702f5c",
-    "source": "静态库，开启 CROSS_PLATFORM_DETERMINISTIC。`third_party/CMakeLists.txt` 在构建目录为接触约束加入形变表面法向速度，保留原始子模块。"
+    "source": "静态库，开启 CROSS_PLATFORM_DETERMINISTIC。`third_party/CMakeLists.txt` 在构建目录为接触约束加入形变表面法向速度，上游源码保持原样。"
   },
   {
     "name": "Recast & Detour",
