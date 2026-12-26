@@ -444,7 +444,8 @@ function bindRaySurface({ module, entry, params = [0, 0, 0, 0] }: RaySurfaceOpti
 
 /** Parameters of the shader entry points of a SlangMaterial. */
 export interface SlangMaterialOptions {
-    /** Path of the Slang file (relative to the project's shaders/ directory). It must define `vsMain` and `psMain` (see `Renderer` forward pass). */
+    /** Relative to shaders/. Supply vsMain and psMain. The latter also runs for motion. Import nova.forward
+     * and return forwardColor(p.engine, v, rgba) for raw colors, or forwardPixel for IMaterial. */
     file: string;
     /** Omit for forward only (no ray hits). Required for reference rendering or explicitly traced meshes. */
     raySurface?: RaySurfaceOptions;
@@ -462,6 +463,10 @@ export interface SlangMaterialOptions {
 
 /**
  * A material written in Slang, drawn in the forward pass with your pixel shader.
+ * psMain runs for both color and UV motion (运动矢量). A bare RGBA return writes red/green as motion.
+ * Use forwardColor(p.engine, v, rgba) or forwardPixel from nova.forward. To handle motion separately,
+ * test (p.engine.instanceIndex & kMotionFlag) after discard and return forwardMotion(p.engine, v, share)
+ * or your own float4(previousUv - currentUv, 0, weight). For vertex displacement also update v.prevClip.
  * Supply raySurface to derive opaque BSDF inputs at ray hits (including reference primary rays).
  * Without it, Mesh.traced defaults to false. Reference, rayOnly and explicit traced=true require raySurface.
  */

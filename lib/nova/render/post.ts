@@ -1,8 +1,5 @@
-// Post processing stack: every effect is an independent pass object in lib/nova/render/post/. The renderer owns two ordered
-// stacks: `renderer.effects` runs on the HDR scene at render resolution before anti-aliasing and upscaling (fog, aerial perspective,
-// refraction), `renderer.post` runs on the anti-aliased HDR image at output resolution before tone mapping (bloom, depth of field,
-// motion blur, lens effects, grading). Effects can be added, removed, replaced and reordered through the stack; user code can write its own
-// by extending PostEffect with the public API only.
+// Ordered PostEffect stacks run per projection (sampleEffects), on the resolved scene (effects),
+// and at output resolution (post). See Renderer for scheduling and per-projection cost.
 import {
     GpuBuffer, GpuTexture, TextureUsage, copyTexture, createComputePipeline, createTexture, type ComputePipeline, type GpuAccelStruct, type GpuSampler,
 } from "../gpu";
@@ -16,6 +13,11 @@ export interface PostContext {
     readonly renderWidth: number;
     readonly renderHeight: number;
     readonly frame: number;
+    /** Only in {@link Renderer.sampleEffects}. Zero-based projection index, count and render-pixel shift
+     * (+right,+down). Depth, motion and FrameData belong to this projection. Outside this stack spatial
+     * color is integrated while depth and motion represent the last projection. Do not retain borrowed
+     * textures or buffers past apply. Use index and frame separately for per-projection histories. */
+    readonly sample?: { readonly index: number; readonly count: number; readonly shiftPx: readonly [number, number] };
     /** Seconds since the start, and the duration of the last frame. */
     readonly time: number;
     readonly deltaTime: number;
@@ -23,9 +25,11 @@ export interface PostContext {
     readonly frameBuffer: GpuBuffer;
     /** Environment description of this frame (`EnvData`: lib/shaders/nova/envlight.slang): sky lighting and scene resources. */
     readonly env: GpuBuffer;
-    /** Reversed z depth of the opaque scene (render size). */
+    /** Reversed z of depth-writing surfaces at render size. Spatial averages retain the last projection.
+     * For depth aligned with each color input use {@link Renderer.sampleEffects}. */
     readonly depth: GpuTexture;
-    /** Motion vectors in uv units (render size): where a pixel was in the previous frame is uv + motion. */
+    /** Motion in UV units at render size. Previous UV = current UV + motion. Spatial averages retain
+     * the last projection's motion. Use {@link Renderer.sampleEffects} to access each projection. */
     readonly motion: GpuTexture;
     /** Borrowed auto exposure float4 when FrameData.environment.z is set. In effects, x is current and w previous.
      * After metering (post), w is current and x is next. Multiply by FrameData.environment.w for total exposure. */
@@ -38,7 +42,9 @@ export interface PostContext {
     /** A scratch HDR texture of the stack's size (rgba16float, Storage and Sampled); return it with {@link release} when no longer needed. */
     acquire(width?: number, height?: number): GpuTexture;
     release(texture: GpuTexture): void;
-    /** Distance along the view axis in meters per pixel (r32float, render size; 0 where nothing was drawn). Computed once per frame on demand. */
+    /** Axial distance in metres (线性深度), r32float at render size, zero where depth is clear.
+     * Computed on demand. For depth-dependent edges under spatial sampling use {@link Renderer.sampleEffects}.
+     * In a regular post pass only the last projection remains. */
     linearDepth(): GpuTexture;
     /**
      * Ray query resources for this scene, or null if this renderer cannot trace geometry. Requests a TLAS only for effects that use it.
@@ -178,6 +184,11 @@ export class PostResources {
         if (this.all.includes(texture) && !this.free.includes(texture)) this.free.push(texture);
     }
 
+    /** @internal Record this fixed pipeline for runtime toggles without allocating frame images. */
+    prepareLinearDepth(): void {
+        this.depthPipeline ??= createComputePipeline({ file: "nova/gtao_depth.slang", entry: "main", name: "nova linear depth" });
+    }
+
     linearDepth(frame: number, depth: GpuTexture, frameBuffer: GpuBuffer, width: number, height: number): GpuTexture {
         if (!this.linear || this.linear.width !== width || this.linear.height !== height) {
             this.linear?.dispose();
@@ -185,8 +196,8 @@ export class PostResources {
             this.linearFrame = -1;
         }
         if (this.linearFrame !== frame) {
-            this.depthPipeline ??= createComputePipeline({ file: "nova/gtao_depth.slang", entry: "main", name: "nova linear depth" });
-            this.depthPipeline.dispatchThreads({ frame: frameBuffer, depth, output: this.linear.uav, size: [width, height] }, [width, height]);
+            this.prepareLinearDepth();
+            this.depthPipeline!.dispatchThreads({ frame: frameBuffer, depth, output: this.linear.uav, size: [width, height] }, [width, height]);
             this.linearFrame = frame;
         }
         return this.linear;

@@ -41,8 +41,10 @@ struct Params
 #else
     DescriptorHandle<Texture2D<uint2>> visibility;
 #endif
-#ifdef NOVA_COVERAGE_LAYERS
-    DescriptorHandle<StructuredBuffer<uint>> output; // individual storage views, also usable directly as render targets
+#ifdef NOVA_COVERAGE
+    // Tagged descriptor. Direct HDR UAV or a table of color UAVs followed by earlier motion UAVs.
+    // Both use the same 128-byte parameter block and compiled shader.
+    uint2 output;
 #else
     DescriptorHandle<RWTexture2D<float4>> output;
 #endif
@@ -795,6 +797,7 @@ void main(uint3 id : SV_DispatchThreadID)
 #ifdef NOVA_COVERAGE
     StructuredBuffer<CoverageSample> samples = p.coverage;
     uint remaining = coverageMask(samples);
+    uint layerChannels = (p.flags >> 28u) & 3u; // 0 direct average, 1 colors, 2 colors and motion
     float4 sum = 0;
     bool first = true;
     [loop]
@@ -818,22 +821,33 @@ void main(uint3 id : SV_DispatchThreadID)
             if (first) p.motion[id.xy] = motion;
             first = false;
             if (!all(isfinite(color))) color = 0;
-#ifdef NOVA_COVERAGE_LAYERS
-            // Sky and forward coverage are unknown until those draws test their own projected depth.
-            for (uint bits = g.mask; bits != 0; bits &= bits - 1u)
+            if (layerChannels == 0)
+                sum += color * float(countbits(g.mask));
+            else
             {
-                uint slot = p.output[firstbitlow(bits)];
-                RWTexture2D<float4> layer = DescriptorHandle<RWTexture2D<float4>>(uint2(NonUniformResourceIndex(slot), 0));
-                layer[id.xy] = color;
+                // Each projection still needs its own sky, forward depth test or sample effect.
+                StructuredBuffer<uint> layers = DescriptorHandle<StructuredBuffer<uint>>(p.output);
+                for (uint bits = g.mask; bits != 0; bits &= bits - 1u)
+                {
+                    uint i = firstbitlow(bits);
+                    uint slot = layers[i];
+                    RWTexture2D<float4> layer = DescriptorHandle<RWTexture2D<float4>>(uint2(NonUniformResourceIndex(slot), 0));
+                    layer[id.xy] = color;
+                    if (layerChannels == 2 && i + 1u < samples[0].count)
+                    {
+                        uint velocitySlot = layers[samples[0].count + i];
+                        RWTexture2D<float2> velocity = DescriptorHandle<RWTexture2D<float2>>(uint2(NonUniformResourceIndex(velocitySlot), 0));
+                        velocity[id.xy] = motion;
+                    }
+                }
             }
-#else
-            sum += color * float(countbits(g.mask));
-#endif
         } while (split && group.mask != 0);
     }
-#ifndef NOVA_COVERAGE_LAYERS
-    p.output[id.xy] = sum / float(samples[0].count);
-#endif
+    if (layerChannels == 0)
+    {
+        RWTexture2D<float4> hdr = DescriptorHandle<RWTexture2D<float4>>(p.output);
+        hdr[id.xy] = sum / float(samples[0].count);
+    }
 #else
     resolveSample(id, f, p.visibility.Load(int3(id.xy, 0)), center, color, motion);
     p.output[id.xy] = color;

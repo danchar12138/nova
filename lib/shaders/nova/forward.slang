@@ -1,4 +1,5 @@
 // Forward pass module: draws one instance with vertex pulling and shades it with the same lighting as the opaque resolve.
+// Raw pixel colors: return forwardColor(p.engine, i, rgba) to also handle the motion draw.
 // Used for transparent objects (sorted back to front) and for SlangMaterial. A material is a type implementing IMaterial:
 //
 //   import nova.forward;
@@ -100,6 +101,25 @@ struct VsOut
     float4 tangent1 : TEXCOORD7;  // UV1 triangle frame, interpolated with the normal
     float4 prevClip : TEXCOORD6;   // the point's clip position in the previous frame (unjittered): the motion vector
 };
+
+/// Motion pass for a custom surface after the same discard tests as its color pass.
+/// Update prevClip along with position when deforming vertices. For alpha blending the
+/// motion takes over as the visible surface contribution rises from 40% to 60%.
+float4 forwardMotion(ForwardParams fp, VsOut v, float share = 1.0)
+{
+    FrameData f = fp.frame[0];
+    float2 pixelNdc = v.position.xy * f.screen.zw * float2(2, -2) + float2(-1, 1);
+    float2 motion = v.prevClip.w > 1e-4 ? motionVector(f, pixelNdc, v.prevClip) : float2(0, 0);
+    return float4(motion, 0.0, smoothstep(0.4, 0.6, share));
+}
+
+/// For a project psMain returning final linear RGBA instead of calling forwardPixel.
+/// A bare RGBA return would also write red and green into the UV motion target.
+float4 forwardColor(ForwardParams fp, VsOut v, float4 rgba)
+{
+    if ((fp.instanceIndex & kMotionFlag) != 0) return forwardMotion(fp, v, rgba.a);
+    return rgba;
+}
 
 /// What a material sees at the shaded pixel.
 struct MaterialInput
@@ -374,15 +394,10 @@ float4 forwardPixel<M : IMaterial>(ForwardParams fp, M material, VsOut v, bool f
         discard;
     if ((fp.instanceIndex & kMotionFlag) != 0)
     {
-        // Motion vector pass (renderer.ts drawForward): the same visibility rules as the shading draw, but the output is the surface's motion in uv
-        // units and how much of the pixel's light the surface is: partly transparent surfaces only take the motion over where they dominate (> 50 %),
-        // so a moving glass pane drags its own pixels and leaves the opaque scene behind it alone (TAA and DLSS reproject each pixel by this).
-        float2 pixelNdc = v.position.xy * f.screen.zw * float2(2, -2) + float2(-1, 1);
-        float2 motion = v.prevClip.w > 1e-4 ? motionVector(f, pixelNdc, v.prevClip) : float2(0, 0);
         float share = s.opacity;
         if (s.transmission > 0.0 && fp.env[0].sceneColor != kInvalid)
             share *= 1.0 - s.transmission;   // the transmitted share is the scene behind the glass
-        return float4(motion, 0.0, smoothstep(0.4, 0.6, share));
+        return forwardMotion(fp, v, share);
     }
     float exposure = sceneExposure(f, fp.exposureState);
     bool haze = (fp.instanceIndex & kHazeFlag) != 0;

@@ -167,6 +167,7 @@ export type RenderMode = "raster" | "hybrid" | "pt" | "reference";
 interface CoverageLayers {
     color: GpuTexture[];
     depth: GpuTexture[];
+    motion: GpuTexture[];
     table: GpuBuffer;
 }
 
@@ -299,13 +300,15 @@ export class Renderer {
      * motion vector can blur moving edges. {@link TemporalResolve} checks the reprojected neighbourhood to
      * limit trails. Compare with spatial alone for slow motion and fine detail. Use resetTemporal() on cuts.
      * Coverage adds 4 bytes/pixel per extra projection if instance and triangle IDs fit together in 32 bits,
-     * otherwise 8. Forward draws add 12 more for color and depth. The last projection retains both full IDs.
+     * otherwise 8. Forward draws add 12 more for color and depth. Enabled sampleEffects require those 12
+     * plus 4 for motion, even without forward draws. The last projection retains both full IDs.
      * See graphicsSnapshot() for spatialVisibilityInstanceBits,
      * spatialScratchBytes and spatialIdleBytes (layers retained for one frame after leaving the view).
-     * Without forward draws, the atmospheric sky uses per-projection visibility and inverse matrices directly.
+     * Without forward draws or sampleEffects, sky uses per-projection visibility and inverse matrices directly.
      * Spatial averages enlarge bilinearly with or without temporal accumulation.
      * Both paths share shadows, GI and animation. Last projection supplies depth, picking and motion (opaque
-     * centroid if shared). Incompatible with vendor upscaling, frame generation, look data, virtual geometry,
+     * centroid if shared). For depth or motion dependent effects before averaging see {@link sampleEffects}.
+     * Incompatible with vendor upscaling, frame generation, look data, virtual geometry,
      * accumulated hair/skin or haze before transparency. See {@link CoverageSamples} and {@link SpatialResolve}.
      * @example renderer.antialiasing = { jitter: [dx, dy], temporalBlend: weight };
      * @example renderer.mode = "raster"; renderer.antialiasing = {coverage: SpatialResolve.rotated4(), perSample: [mesh.material]};
@@ -423,9 +426,24 @@ export class Renderer {
     private giState: GlobalIllumination | null = null;
     private camPos: [number, number, number] = [0, 0, 0];
     private aoState: AmbientOcclusion | null = null;
-    /** Effects on the HDR scene at render resolution, before anti-aliasing and upscaling (fog, aerial perspective, refraction). See post.ts. */
+    /** Per-projection HDR effects (逐采样后处理) after forward draws, before spatial averaging, effects and TAA.
+     * Use instead of post for depth-dependent edges. Same PostEffect API, render resolution. Runs once per
+     * projection, once without spatial sampling. No reference tracing or look data. Do not advance frame
+     * histories per projection. See {@link PostContext.sample} for the shift and index.
+     * Full samples reuse targets. Shared coverage retains color, depth and motion (16 bytes/pixel per
+     * additional projection, including any existing forward layers). Opaque shading and motion still share
+     * a centroid unless selected for per-sample shading. See graphicsSnapshot().sampleEffectPasses.
+     * @example renderer.sampleEffects.add(effect);
+     */
+    readonly sampleEffects = new PostStack();
+    private sampleEffectsActive = false;
+    private sampleEffectPasses = 0;
+    private depthRevision = 0;
+    /** Once on the HDR scene at render resolution after spatial averaging, before TAA and upscaling.
+     * Fog and aerial perspective can precede transparency. For all projected depths use {@link sampleEffects}. */
     readonly effects = new PostStack();
-    /** Effects on the anti-aliased HDR image at output resolution, before tone mapping (bloom, depth of field, motion blur, grading). */
+    /** Once on the anti-aliased HDR image at output resolution before tone mapping. Spatial depth and motion
+     * belong to the last projection. For aligned color and depth on each projection use {@link sampleEffects}. */
     readonly post = new PostStack();
     /** Lens and sensor numbers: exposure (when `physicalExposure` is on), depth of field and motion blur follow from them. */
     readonly physicalCamera: PhysicalCameraSettings = { focalLength: 35, aperture: 8, shutter: 1 / 125, iso: 100, focusDistance: 10, sensorWidth: 36 };
@@ -983,13 +1001,15 @@ export class Renderer {
 
     // Hold the previous set through one visibility gap when the projection count is unchanged.
     // Reuse only allocations. Visibility and shading always overwrite every active attachment.
-    private prepareLayers(count: number, forward: boolean): void {
+    private prepareLayers(count: number, needed: boolean): void {
         const previous = this.layers ?? this.idleLayers;
-        const retain = count > 0 && !forward && this.layers?.color.length === count;
+        const retain = count > 0 && !needed && this.layers?.color.length === count;
+        const motions = this.sampleEffectsActive ? count : 0;
+        if (previous) while (previous.motion.length > motions) previous.motion.pop()!.dispose();
         this.idleLayers = retain ? previous : undefined;
         this.layers = undefined;
         if (retain) return;
-        if (!forward || !count) {
+        if (!needed || !count) {
             if (previous) {
                 for (const t of previous.color) t.dispose();
                 for (const t of previous.depth) t.dispose();
@@ -997,9 +1017,10 @@ export class Renderer {
             }
             return;
         }
-        this.layers = previous ?? { color: [], depth: [], table: createBuffer({ size: 32*4, stride: 4,
+        this.layers = previous ?? { color: [], depth: [], motion: [], table: createBuffer({ size: 64*4, stride: 4,
             usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova coverage outputs" }) };
-        const { color, depth } = this.layers;
+        const { color, depth, motion } = this.layers;
+        while (motion.length < motions) motion.push(this.createMotion());
         while (color.length > count) color.pop()!.dispose();
         while (depth.length > count) depth.pop()!.dispose();
         while (color.length < count) color.push(this.createHdr());
@@ -1018,6 +1039,12 @@ export class Renderer {
 
     private beginSamples(): void {
         const aa = this.antialiasing;
+        this.sampleEffectPasses = 0;
+        const active = this.sampleEffects.effects.some(e => e.enabled);
+        if (active !== this.sampleEffectsActive) this.taaReset = true;
+        this.sampleEffectsActive = active;
+        if (this.sampleEffectsActive && (this.modeName === "reference" || this.lookData))
+            throw new NovaError("NV-RENDER-0001", "sampleEffects needs raster, hybrid or pt without look data");
         this.sampleRequests.clear();
         const point = !!aa && typeof aa === "object" && "jitter" in aa;
         const grouped = !!aa && typeof aa === "object" && "coverage" in aa;
@@ -1058,6 +1085,7 @@ export class Renderer {
         if ((shifts.length === 1 || (grouped && !this.shareShading)) && this.spatial.count) this.spatial.dispose();
         this.pointShift = undefined;
         this.temporalWeight = grouped || full ? aa.temporalBlend : undefined;
+        if (grouped && renderConfig.packageRecording) this.spatial.prepareCombine();
         this.shareShading = grouped;
         this.shifts = shifts.map(([x,y]) => [x,y]);
     }
@@ -1307,15 +1335,17 @@ export class Renderer {
             denoiser: this.hybridLike ? (this.rayReconstruction ? "rr" : "nrd") : null,
             /** Sky projections integrated from visibility without color layers, null otherwise. */
             spatialSkySamples: this.integrateSky ? this.shifts!.length : null,
+            /** Projections processed by the enabled sampleEffects stack, including single-point draws. */
+            sampleEffectPasses: this.sampleEffectPasses,
             /** Number of composited layers. */
             spatialLayers: this.layers ? this.layers.color.length + 1 : 0,
             /** Extra color and depth held for one render after forward draws disappear at the same sample count. */
             spatialIdleBytes: this.renderWidth * this.renderHeight * 12 * (this.idleLayers?.color.length ?? 0),
             /** Low bits in packed r32uint extra visibility, 0 for rg32uint, null without extra visibility. See {@link CoverageSamples.packedBits}. */
             spatialVisibilityInstanceBits: this.extraVisibility.length ? this.visibilityBits ?? 0 : null,
-            /** Extra active images beyond one sample (visibility, depth, HDR layers and sum), excluding descriptors and driver padding. */
+            /** Extra active images beyond one sample (visibility, depth, motion, HDR layers and sum), excluding effect scratch, descriptors and driver padding. */
             spatialScratchBytes: this.renderWidth * this.renderHeight * ((this.visibilityBits ? 4 : 8) * this.extraVisibility.length +
-                12 * (this.layers?.color.length ?? 0) + (this.spatial.count ? 16 : 0)),
+                12 * (this.layers?.color.length ?? 0) + 4 * (this.layers?.motion.length ?? 0) + (this.spatial.count ? 16 : 0)),
             /** Full passes (sample), shared coverage (centroid), coverage with overrides (selective) or null. */
             spatialShading: !this.shifts ? null : !this.shareShading ? "sample" : this.sampleMaterialIds.size ? "selective" : "centroid",
             /** Selected material IDs in coverage mode. Compare {@link GraphicsSnapshot.spatialPerSampleBound}. */
@@ -1583,6 +1613,7 @@ export class Renderer {
             this.meteringSpeed = this.autoExposureSpeed;
         }
         this.resolveDefines = this.resolveCreateMs = this.resolvePrepared = null;
+        this.depthRevision++;
         this.beginSamples();
         this.frameAttachedUi();
         if (this.modeName !== "reference" && this.upscalerName === "dlss" && this.qualityName !== renderConfig.quality) {
@@ -1631,6 +1662,7 @@ export class Renderer {
         this.restirDI.dispose();
         this.virtualGeometry.dispose();
         this.giState?.dispose();
+        this.sampleEffects.dispose();
         this.effects.dispose();
         this.post.dispose();
         this.exposureHistogram.dispose();
@@ -1691,6 +1723,7 @@ export class Renderer {
         this.exposureState.write(NEUTRAL_EXPOSURE);
         if (renderConfig.packageRecording && !this.lookData) {
             this.exposureHistogram.prepare();
+            this.postResources.prepareLinearDepth();
             this.temporalResolve = new TemporalResolve();
         }
         this.linearClamp = createSampler({ filter: "linear", address: "clamp", name: "nova linear clamp" });
@@ -1723,14 +1756,18 @@ export class Renderer {
             usage: TextureUsage.Storage | TextureUsage.Sampled | TextureUsage.RenderTarget, name: "nova hdr" });
     }
 
+    private createMotion(): GpuTexture {
+        return createTexture({ width: this.renderWidth, height: this.renderHeight, format: "rg16float",
+            usage: TextureUsage.Storage | TextureUsage.Sampled | TextureUsage.RenderTarget, name: "nova motion" });
+    }
+
     private createRenderTargets(): void {
         // Resizing away and back restores dimensions, but the new attachments have never been drawn.
         this.pixelsReady = false;
-        const w = this.renderWidth, h = this.renderHeight;
         this.visibility = this.createVisibility();
         this.depth = this.createDepth();
         this.hdr = this.createHdr();
-        this.motion = createTexture({ width: w, height: h, format: "rg16float", usage: TextureUsage.Storage | TextureUsage.Sampled | TextureUsage.RenderTarget, name: "nova motion" });
+        this.motion = this.createMotion();
         this.taaReset = true;
     }
 
@@ -2531,7 +2568,7 @@ export class Renderer {
     private drawVisibilitySamples(): void {
         if (this.shareShading) {
             const shifts = this.shifts!, extra = this.extraVisibility;
-            this.prepareLayers(shifts.length - 1, this.forwardList.length > 0);
+            this.prepareLayers(shifts.length - 1, this.forwardList.length > 0 || this.sampleEffectsActive);
             this.integrateSky = !this.layers && shifts.length > 1 && !!this.atmosphereState?.enabled;
             const sky = this.integrateSky ? new Float32Array(shifts.length * 16) : null;
             const format = this.visibilityBits ? "r32uint" : "rg32uint";
@@ -2859,7 +2896,6 @@ export class Renderer {
         if ((!this.reflectionsActive && !this.rtGiActive) || Math.floor(this.reflectionBounces) > 0) defines.push("NOVA_NO_CHAIN_OFF");
         if (clay) defines.push("NOVA_CLAY");
         if (this.shareShading) defines.push("NOVA_COVERAGE");
-        if (this.layers) defines.push("NOVA_COVERAGE_LAYERS");
         if (this.lookData) defines.push("NOVA_LOOK_DATA");
         if (!plain) this.resolveDefines = Object.freeze(defines);
         const key = JSON.stringify(defines);
@@ -2891,14 +2927,15 @@ export class Renderer {
         }
         const sss = this.sssOn;
         if (sss) this.subsurface.clear(this.renderWidth, this.renderHeight);
-        if (this.layers) this.layers.table.writeTextureIndices([...this.layers.color, this.hdr], "storage");
+        const layerChannels = !this.layers ? 0 : this.layers.motion.length ? 2 : 1;
+        if (this.layers) this.layers.table.writeTextureIndices([...this.layers.color, this.hdr, ...this.layers.motion], "storage");
         this.visibilityTable = this.shareShading ? this.coverage.bind([...this.extraVisibility, this.visibility], this.shifts!, this.visibilityBits) : undefined;
         this.resolvePipelineFor(this.modeName).dispatchThreads({
             frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer,
             ...(this.visibilityTable ? { coverage: this.visibilityTable } : { visibility: this.visibility }),
             output: this.layers?.table ?? this.hdr.uav,
             motion: this.motion.uav, dfg: this.dfg, linearClamp: this.linearClamp, env: this.envBuffer, exposureState: this.exposureState, shadow: this.shadows.dataBuffer,
-            ao: this.aoActive ? this.ao.texture : this.dfg, flags: (this.integrateSky ? 16384 : 0) | (this.sampleMaterialIds.size ? 8192 : 0) | (this.aoActive ? 1 : 0) | (this.reflectionsActive ? 2 : 0) | (this.traceActive && this.localShadowCasters ? 4 : 0) | (this.sunRayActive ? 8 : 0) | (this.ssrActive ? 16 : 0) | (this.rtaoActive ? 32 : 0) | (this.rtGiActive ? 64 : 0) | (this.modeName === "pt" ? 128 : 0) | (sss ? SCREEN_SSS : 0) | (this.traceModels ? this.traceModels | (this.hairTraceHalf ? 1024 : 0) | (this.hairTraceReset ? 2048 : 0) | (Math.max(1, Math.min(255, Math.round(this.hairTracing.frames))) << 16) | ((this.hairTracing.stride - 1) << 24) : 0), aoPower: this.ao.intensity,
+            ao: this.aoActive ? this.ao.texture : this.dfg, flags: (layerChannels << 28) | (this.integrateSky ? 16384 : 0) | (this.sampleMaterialIds.size ? 8192 : 0) | (this.aoActive ? 1 : 0) | (this.reflectionsActive ? 2 : 0) | (this.traceActive && this.localShadowCasters ? 4 : 0) | (this.sunRayActive ? 8 : 0) | (this.ssrActive ? 16 : 0) | (this.rtaoActive ? 32 : 0) | (this.rtGiActive ? 64 : 0) | (this.modeName === "pt" ? 128 : 0) | (sss ? SCREEN_SSS : 0) | (this.traceModels ? this.traceModels | (this.hairTraceHalf ? 1024 : 0) | (this.hairTraceReset ? 2048 : 0) | (Math.max(1, Math.min(255, Math.round(this.hairTracing.frames))) << 16) | ((this.hairTracing.stride - 1) << 24) : 0), aoPower: this.ao.intensity,
             ...(this.traceActive ? { tlas: this.accel.tlas } : {}),
             size: [this.renderWidth, this.renderHeight],
         }, [this.renderWidth, this.renderHeight]);
@@ -3004,13 +3041,28 @@ export class Renderer {
         this.frameBuffer!.write(this.frameFloats);
     }
 
+    private finishProjection(i: number, sum: boolean): void {
+        const input = this.layers?.color[i] ?? this.hdr;
+        let result = input;
+        if (this.sampleEffectsActive) {
+            this.depthRevision++;
+            const ctx = this.postContext(this.renderWidth, this.renderHeight, i);
+            result = this.sampleEffects.run(ctx, input);
+            this.sampleEffectPasses++;
+        }
+        try {
+            if (sum) this.spatial.add(result);
+            else if (result !== input) this.postResources.copy(result, input);
+        } finally {
+            if (result !== input) this.postResources.release(result);
+        }
+    }
+
     private finishSamples(): void {
         if (this.lookData) return;
         if (this.shifts && (!this.shareShading || this.layers) && this.shifts.length > 1) {
-            if (!this.shareShading) {
-                this.spatial.reset();
-                this.spatial.add(this.hdr);
-            }
+            if (!this.shareShading) this.spatial.reset();
+            this.finishProjection(0, !this.shareShading);
             for (let i = 1; i < this.shifts.length; i++) {
                 this.nextSample(this.shifts[i]!);
                 if (!this.shareShading) {
@@ -3022,11 +3074,11 @@ export class Renderer {
                 }
                 this.runSky(i);
                 this.drawForward(i);
-                if (!this.shareShading) this.spatial.add(this.hdr);
+                this.finishProjection(i, !this.shareShading);
             }
             if (this.layers) this.spatial.combine([...this.layers.color, this.hdr], this.hdr);
             else this.spatial.resolve(this.hdr);
-        }
+        } else if (this.sampleEffectsActive) this.finishProjection(0, false);
         if (this.ssrActive) this.ssr.capture(this.hdr, this.linearClamp);
     }
 
@@ -3066,8 +3118,9 @@ export class Renderer {
         }
         // Motion vectors of the forward objects (TAA, DLSS, FSR and the denoiser reproject by them): the same draws in the same order into the
         // motion target, where a blended surface takes the vector over in proportion to how much of the pixel it covers (see nova/forward).
-        if (depth !== this.depth) return;
-        for (const item of list) this.forwardPipeline(item.material, true).draw(paramsOf(item, item.index | MOTION_FLAG), { targets: [this.motion], depth: this.depth, vertexCount: item.indexCount });
+        const motion = depth === this.depth ? this.motion : this.layers?.motion[i];
+        if (!motion) return;
+        for (const item of list) this.forwardPipeline(item.material, true).draw(paramsOf(item, item.index | MOTION_FLAG), { targets: [motion], depth, vertexCount: item.indexCount });
     }
 
     /** Camera constants of this frame in the layout of the native "streamline.frame" pass (see engine/app/include/nova/app/upscaling.h). */
@@ -3209,17 +3262,21 @@ export class Renderer {
         return [this.hudlessTarget(this.canvasHdr !== null), this.uiLayer, 4];
     }
 
-    private postContext(width: number, height: number): PostContext {
+    private postContext(width: number, height: number, index?: number): PostContext {
         const res = this.postResources;
+        const depth = index === undefined ? this.depth : this.layers?.depth[index] ?? this.depth;
+        const motion = index === undefined ? this.motion : this.layers?.motion[index] ?? this.motion;
+        const revision = this.depthRevision;
         const frame = this.frameIndex;
         const self = this;
         return {
             width, height, renderWidth: this.renderWidth, renderHeight: this.renderHeight, frame, time: time.elapsed, deltaTime: time.delta,
-            frameBuffer: this.frameBuffer!, env: this.envBuffer!, depth: this.depth, motion: this.motion, exposure: this.exposureState,
+            frameBuffer: this.frameBuffer!, env: this.envBuffer!, depth, motion, exposure: this.exposureState,
+            sample: index === undefined ? undefined : { index, count: this.shifts?.length ?? 1, shiftPx: [this.jitter[0], this.jitter[1]] },
             focal: this.projFocal, perspective: this.perspective, camera: this.physicalCamera,
             acquire: (w = width, h = height) => res.acquire(w, h),
             release: (t) => res.release(t),
-            linearDepth: () => res.linearDepth(frame, self.depth, self.frameBuffer!, self.renderWidth, self.renderHeight),
+            linearDepth: () => res.linearDepth(revision, depth, self.frameBuffer!, self.renderWidth, self.renderHeight),
             rayScene: () => {
                 if (!SceneAccel.supported || self.instanceCount === 0 || self.modeName === "reference") return null;
                 if (self.accelPreparedFrame !== self.prepareCount) self.updateAccel();

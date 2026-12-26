@@ -73,6 +73,11 @@ export class SpatialResolve {
             ...(exposureState ? { autoExposure: 1, exposureState } : {}) }, size);
     }
 
+    /** @internal Record this fixed pipeline for runtime toggles without allocating frame images. */
+    prepareCombine(): void {
+        this.combinePass ??= createComputePipeline({ file: "nova/coverage_layer.slang", entry: "main", name: "nova spatial combine" });
+    }
+
     /** Average equal-sized linear RGBA16F/32F images (多图合成) in one dispatch, with a 4-byte index per source.
      * Inputs need Sampled usage. The storage output may replace the last input, which then only needs Storage.
      * Nonfinite texels contribute zero. Independent of add(), count and reset().
@@ -90,7 +95,7 @@ export class SpatialResolve {
         };
         check(output, true, -1);
         for (const [i, source] of sources.entries()) check(source, false, i);
-        this.combinePass ??= createComputePipeline({ file: "nova/coverage_layer.slang", entry: "main", name: "nova spatial combine" });
+        this.prepareCombine();
         const size: [number, number] = [output.width, output.height];
         const sizeBytes = Math.max(1, sources.length) * 4;
         if (!this.sourceTable || this.sourceTable.size < sizeBytes) {
@@ -98,7 +103,7 @@ export class SpatialResolve {
             this.sourceTable?.dispose(); this.sourceTable = table;
         }
         this.sourceTable.writeTextureIndices(sources, "sampled");
-        this.combinePass.dispatchThreads({ sources: this.sourceTable, output: output.uav, size, count: inputs.length, inPlace: Number(inPlace) }, size);
+        this.combinePass!.dispatchThreads({ sources: this.sourceTable, output: output.uav, size, count: inputs.length, inPlace: Number(inPlace) }, size);
         this.sourceTable.sampledTextures = [];
     }
 

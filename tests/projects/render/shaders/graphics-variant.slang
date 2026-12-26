@@ -15,6 +15,7 @@ VsOut vsMain(uint id : SV_VertexID)
 #ifdef SHIFT_X
     v.world.x += SHIFT_X;
     v.position = mul(p.engine.frame[0].viewProj, float4(v.world, 1.0));
+    v.prevClip += mul(p.engine.frame[0].prevViewProj, float4(SHIFT_X, 0, 0, 0));
 #endif
     v.color.x = float(LEVEL);
     return v;
@@ -22,5 +23,5 @@ VsOut vsMain(uint id : SV_VertexID)
 [shader("pixel")]
 float4 psMain(VsOut v) : SV_Target
 {
-    return float4(v.color.x, float(LEVEL) * 2, 0, 1);
+    return forwardColor(p.engine, v, float4(v.color.x, float(LEVEL) * 2, 0, 1));
 }

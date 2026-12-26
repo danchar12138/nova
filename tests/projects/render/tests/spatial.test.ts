@@ -190,3 +190,92 @@ it("exact graphics > texture index uploads preserve dependencies on failure and 
         expect(table.sampledTextures.length).toBe(0);
     } finally { pass.dispose(); table.dispose(); wrong.dispose(); a.dispose(); b.dispose(); out.dispose(); }
 });
+
+it("exact graphics > projection effects pair moving coverage with its depth, motion and camera before averaging", async () => {
+    const r = raster(), scene = new Scene(), camera = new PerspectiveCamera(90,1,.01,100);
+    const line = new Mesh(new PlaneGeometry(.4,4),new MeshBasicMaterial({color:0xff0000}));
+    scene.background = new Color(0,0,1); scene.add(line);
+    const calls: number[][] = [];
+    let disposed = 0, merged = 0;
+    const effect = r.sampleEffects.add(new class extends PostEffect {
+        readonly name = "sample alignment";
+        readonly pass = createComputePipeline({file:"sample-alignment.slang"});
+        apply(c: PostContext, input: GpuTexture) {
+            const {index, count, shiftPx} = c.sample!;
+            calls.push([c.frame,index,count,...shiftPx]);
+            const output = c.acquire(), linear = c.linearDepth();
+            expect(linear === c.linearDepth()).toBe(true);
+            this.pass.dispatchThreads({frame:c.frameBuffer, color:input, linear, motion:c.motion,
+                shift:shiftPx, output:output.uav}, [c.width,c.height]);
+            return output;
+        }
+        dispose() { this.pass.dispose(); disposed++; }
+    }());
+    r.effects.add(new class extends PostEffect {
+        readonly name = "merged";
+        apply(c: PostContext, input: GpuTexture) {
+            expect(c.sample).toBeUndefined(); merged++; return input;
+        }
+    }());
+    try {
+        const shifts: [number,number][] = [[-.25,0],[.25,0]];
+        for (const forward of [false,true]) {
+            if (forward) line.material = new SlangMaterial({file:"graphics-variant.slang"});
+            for (const shared of [false,true]) for (let order=0;order<2;order++) {
+                r.antialiasing = shared ? {coverage:shifts} : shifts;
+                line.position.set(0,0,-16); r.render(scene,camera);
+                calls.length = 0;
+                const frame = r.info.frame;
+                line.position.x = .25; r.render(scene,camera);
+                expect(calls).toEqual(shifts.map((shift,i)=>[frame,i,2,...shift]));
+                const snap = r.graphicsSnapshot()!;
+                expect(snap.sampleEffectPasses).toBe(2);
+                expect(snap.spatialScratchBytes).toBe(32*32*(shared ? 20 : 16));
+                const k = (16*32+16)*3, rgb = await linearSceneRgb(r);
+                expect(rgb[k]).toBe(.5); expect(rgb[k+1]).toBe(0);
+                expect(Math.abs(rgb[k+2]!-.125)).toBeLessThan(.00025);
+                expect(merged).toBe(r.info.frame);
+                shifts.reverse();
+            }
+        }
+        scene.remove(line);
+        effect.enabled = false; r.render(scene,camera);
+        expect(r.graphicsSnapshot()?.sampleEffectPasses).toBe(0);
+        expect(r.graphicsSnapshot()?.spatialScratchBytes).toBe(32*32*4);
+        effect.enabled = true; r.resize(24,24);
+        r.antialiasing = {coverage:Array.from({length:32},(_,i)=>shifts[i%2]!)};
+        r.render(scene,camera);
+        expect(r.graphicsSnapshot()?.sampleEffectPasses).toBe(32);
+        expect((await linearSceneRgb(r)).every(x=>x===0)).toBe(true);
+        r.antialiasing = "none"; r.render(scene,camera);
+        expect(r.graphicsSnapshot()?.sampleEffectPasses).toBe(1);
+        expect(r.graphicsSnapshot()?.spatialScratchBytes).toBe(0);
+        expect(r.sampleEffects.remove(effect.name)).toBe(true);
+    } finally { r.dispose(); }
+    expect(disposed).toBe(1);
+});
+
+it("exact graphics > toggling projection effects keeps the coverage pipeline and invalidates incompatible history", () => {
+    const r = raster(), scene = new Scene(), camera = new PerspectiveCamera(90,1,.01,100);
+    const fx = r.sampleEffects.add(new class extends PostEffect {
+        readonly name = "depth access";
+        apply(c: PostContext, input: GpuTexture) { c.linearDepth(); return input; }
+    }());
+    try {
+        r.antialiasing = {coverage:SpatialResolve.rotated4(),temporalBlend:.25};
+        let previous = false;
+        let defines: readonly string[] | null = null;
+        for (const enabled of [false,false,true,true,false,false]) {
+            fx.enabled = enabled;
+            r.render(scene,camera);
+            const snap = r.graphicsSnapshot()!;
+            if (defines) expect(snap.resolveDefines).toEqual(defines);
+            else defines = snap.resolveDefines;
+            expect(snap.taaHistoryBound).toBe(snap.frame > 1 && previous === enabled);
+            expect(snap.sampleEffectPasses).toBe(enabled ? 4 : 0);
+            expect(snap.spatialLayers).toBe(enabled ? 4 : 0);
+            expect(snap.spatialIdleBytes).toBe(previous && !enabled ? 32*32*36 : 0);
+            previous = enabled;
+        }
+    } finally { r.dispose(); }
+});
