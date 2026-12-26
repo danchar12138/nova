@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "nova/core/result.h"
+#include "nova/gpu/gpu.h"
 #include "nova/platform/window.h"
 #include "nova/rhi/device.h"
 
@@ -81,6 +82,7 @@ struct RunOptions {
 
     uint64_t setFrame = 0;  // apply a registered parameter before this simulation tick
     std::string setKey, setJson;
+    gpu::PixelRequest pixel;
     std::filesystem::path stateLogFile;  // state-log=<file>: one line "<frame> <state hash>" per frame (determinism checks)
     std::filesystem::path runDir;        // run-dir=<path>: logs, crash dumps, screenshots and the control pipe go here (parallel runs of one project)
 

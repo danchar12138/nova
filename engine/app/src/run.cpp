@@ -359,6 +359,7 @@ int runProject(const std::vector<std::string>& args) {
         }
         gpu::GpuDesc gd;
         gd.device = device.get();
+        gd.pixel = options.pixel;
         gd.shaderDir = options.project / "shaders";
         gd.engineShaderDir = engineRoot / "lib" / "shaders";
         gd.packagedShaders = options.packaged;
@@ -1050,6 +1051,11 @@ int runProject(const std::vector<std::string>& args) {
                     if (step.commandIndex != SIZE_MAX) {
                         item["write_frame"] = step.writeFrame;
                         item["command_index"] = step.commandIndex;
+#if !defined(NOVA_CONFIG_PROFILE) && !defined(NOVA_CONFIG_SHIPPING)
+                        if (sources || steps.empty())
+                            item["pixel_arg"] = std::format("pixel={}:{}:{}:{}:X:Y", step.writeFrame, step.commandIndex,
+                                                            step.texture, step.mip);
+#endif
                     }
                     if (step.estimatedBlitMip)
                         item["estimated_blit_mip"] = step.mip;
@@ -1794,6 +1800,14 @@ int runProject(const std::vector<std::string>& args) {
     uint64_t vramMB = device->videoMemoryUsageMB();
     if (gpuLayer)
         gpuLayer->finishNativeProbes();
+    const auto& target = options.pixel;
+    gpu::Gpu::PixelSample pixel;
+    if (target.frame) {
+        if (gpuLayer)
+            pixel = gpuLayer->pixelSample();
+        else
+            pixel.state = "gpu_unavailable";
+    }
     const std::string finalDisplay = displayRatesJson().dump();
     const std::string finalUpscaling = upscaling->reportJson();
     const Error graphicsError = upscaling->failure() ? *upscaling->failure() : Error{};
@@ -1848,6 +1862,33 @@ int runProject(const std::vector<std::string>& args) {
         replayFrameAck, replayChecksPlanned, replayComplete ? "true" : "false", checkResults.size(), failedChecks,
         checkArray.dump(), simJson.empty() ? std::string("null") : simJson);
     extra += std::format(R"(,"input":{})", inputReport().dump());
+    if (target.frame) {
+        nlohmann::json report = {
+            {"write_frame", target.frame},
+            {"command_index", target.command},
+            {"texture", std::to_string(target.texture)},
+            {"mip", target.mip},
+            {"xy", {target.x, target.y}},
+            {"state", pixel.state},
+            {"name", pixel.name},
+            {"format", pixel.format},
+            {"mip_px", {pixel.width, pixel.height}},
+            {"op", pixel.operation},
+            {"scope",
+             "Raw bytes at one mip texel around this run's whole command including clears. Prior writes do not "
+             "guarantee initialization. No cause or final visibility inferred. Readback affects timing."}};
+        if (!pixel.shader.empty()) {
+            report["shader"] = pixel.shader;
+            report["version"] = pixel.version;
+        }
+        if (!pixel.entry.empty())
+            report["entry"] = pixel.entry;
+        if (!pixel.before.empty())
+            report["before"] = pixel.before;
+        if (!pixel.after.empty())
+            report["after"] = pixel.after;
+        extra += std::format(R"(,"pixel":{})", report.dump());
+    }
     if (traceTimes) {
         std::sort(packetGpuMs.begin(), packetGpuMs.end());
         const nlohmann::json samples = {{"gpu_by_packet_ms", packetGpuMs},
@@ -1891,6 +1932,12 @@ int runProject(const std::vector<std::string>& args) {
     if (commandErrors > 0) {
         extra += std::format(",\"error\":\"{}\",\"message\":\"{} GPU command(s) could not execute; see the engine log\"", err::GPU_7.str(), commandErrors);
         return printSummary("render-error", 1, extra);
+    }
+    if (target.frame && pixel.state != "changed" && pixel.state != "unchanged" && pixel.state != "no_prior_write") {
+        extra += std::format(
+            R"(,"error":"{}","message":"pixel: {}. Check this run's display.present trace and mip coordinates.")",
+            err::GPU_7.str(), pixel.state);
+        return printSummary("pixel-error", 2, extra);
     }
     if (options.autoshot && !autoshotWritten && outputError.empty())
         outputError = "autoshot frame was not reached";

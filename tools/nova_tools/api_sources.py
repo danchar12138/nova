@@ -185,7 +185,7 @@ def presentation(perf, paths, query):
         for index, step in enumerate(blit['trace']):
             if 'program' in step:
                 writer = dict(step=index, op=step['op'], texture=step['texture'])
-                for key in ('write_frame', 'command_index', 'mip', 'depth_test_input', 'blend_inputs'):
+                for key in ('write_frame', 'command_index', 'pixel_arg', 'mip', 'depth_test_input', 'blend_inputs'):
                     if key in step:
                         writer[key] = step[key]
                 writers.setdefault(step['program'], []).append(writer)

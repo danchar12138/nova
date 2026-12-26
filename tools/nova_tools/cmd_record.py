@@ -271,7 +271,7 @@ def encode_mp4(out, fps, audio_path=None, *, live=None, mux_only=False):
     return str(target), (proc.stderr.strip() or proc.stdout.strip())[:300], media
 
 
-RESERVED = set('headless hot ctl shots shots-dir mix run-dir autoshot deterministic'.split())
+RESERVED = set('pixel headless hot ctl shots shots-dir mix run-dir autoshot deterministic'.split())
 RECOVER_HELP = ('Roll back interrupted publication and finish verified retry receipts. For pending_captures use '
                 'rerun_args from frame 1 with current project code and saved replay inputs. For pending_encodes use '
                 'retry_args to finish a saved mix, mux closed video with WAV or encode from PNG without replay. Changed audio is blocked. Active attempts are skipped.')

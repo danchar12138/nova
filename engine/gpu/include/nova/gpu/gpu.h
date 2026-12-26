@@ -307,6 +307,12 @@ struct VideoMemory {
     double totalMB = 0;    // dedicated memory of the adapter
 };
 
+struct PixelRequest {
+    uint64_t frame = 0, command = 0;
+    Id texture = 0;
+    uint32_t mip = 0, x = 0, y = 0;
+};
+
 struct GpuDesc {
     rhi::Device* device = nullptr;
     std::filesystem::path shaderDir;     // project shaders/ directory (relative shader paths resolve here)
@@ -321,6 +327,7 @@ struct GpuDesc {
     /// Per-run limits for native output comparisons (both copies, aligned row pitches). Zero disables probing.
     uint32_t nativeProbeLimit = 0;
     uint64_t nativeProbeBytes = 0;
+    PixelRequest pixel;  // optional single texel comparison, frame 0 disables it
 };
 
 class Gpu {
@@ -406,6 +413,13 @@ public:
     /// Call after the last submission. Waits for idle only if there are outstanding comparisons.
     void finishNativeProbes();
     std::vector<NativeSample> nativeSamples() const;
+    struct PixelSample {
+        std::string state = "frame_not_reached";
+        std::string name, format, operation, shader, entry;
+        uint32_t width = 0, height = 0, version = 0;
+        std::vector<uint8_t> before, after;
+    };
+    PixelSample pixelSample() const;
     struct NativeActivity {
         std::string name;
         enum class State { MissingHandler, MissingTexture, Unknown, ReturnedOk, Failed };

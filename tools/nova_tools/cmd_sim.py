@@ -63,7 +63,7 @@ def aggregate(results):
     return stats
 
 
-RESERVED = {'headless', 'hot', 'ctl', 'sim', 'run-dir'}
+RESERVED = {'pixel', 'headless', 'hot', 'ctl', 'sim', 'run-dir'}
 EXTRA = {'runs': 'uint:1..', 'jobs': 'uint:1..', 'out': 'FILE'}
 PREFIXED = set(EXTRA) | {'frames', 'seed', 'speed'}
 HELP = 'Each run increments the initial seed (default 1). Default: 100 runs.'

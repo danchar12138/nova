@@ -146,14 +146,16 @@ struct NativeProbe {
     size_t rowBytes;
     uint32_t height;
 
-    static bool snapshot(nvrhi::ICommandList* cmd, nvrhi::ITexture* source, nvrhi::IStagingTexture* target) {
-        const auto previous = cmd->getTextureSubresourceState(source, 0, 0);
+    static bool snapshot(nvrhi::ICommandList* cmd, nvrhi::ITexture* source, nvrhi::IStagingTexture* target,
+                         nvrhi::TextureSlice from = {}) {
+        const nvrhi::TextureSubresourceSet selected(from.mipLevel, 1, from.arraySlice, 1);
+        const auto previous = cmd->getTextureSubresourceState(source, from.arraySlice, from.mipLevel);
         if (previous == nvrhi::ResourceStates::Unknown)
             return false;
-        cmd->setTextureState(source, nvrhi::AllSubresources, nvrhi::ResourceStates::CopySource);
+        cmd->setTextureState(source, selected, nvrhi::ResourceStates::CopySource);
         cmd->commitBarriers();
-        cmd->copyTexture(target, nvrhi::TextureSlice(), source, nvrhi::TextureSlice());
-        cmd->setTextureState(source, nvrhi::AllSubresources, previous);
+        cmd->copyTexture(target, nvrhi::TextureSlice(), source, from);
+        cmd->setTextureState(source, selected, previous);
         cmd->commitBarriers();
         return true;
     }
@@ -184,6 +186,97 @@ struct NativeProbe {
         }
         before = nullptr;
         after = nullptr;
+    }
+};
+
+// One selected packet command only. The write ledger verifies the target *after* recording,
+// including skipped commands. Never assume an untouched texture has a defined before value.
+struct PixelProbe {
+    Gpu::PixelSample sample;
+    nvrhi::StagingTextureHandle before, after;
+    nvrhi::TextureSlice from;
+    size_t bytes = 0;
+
+    void begin(const PixelRequest& p, TextureRes* t, nvrhi::IDevice* device, nvrhi::ICommandList* cmd) {
+        sample.state = "texture_not_found";
+        if (!t)
+            return;
+        auto td = t->texture->getDesc();
+        const auto& fi = nvrhi::getFormatInfo(td.format);
+        sample.name = t->desc.name;
+        sample.format = fi.name;
+        sample.state = "unsupported_texture";
+        if (td.dimension != nvrhi::TextureDimension::Texture2D || td.arraySize != 1 || td.sampleCount != 1 ||
+            fi.blockSize != 1 || !fi.bytesPerBlock || fi.hasDepth || fi.hasStencil)
+            return;
+        sample.state = "mip_out_of_range";
+        if (p.mip >= td.mipLevels)
+            return;
+        sample.width = std::max(1u, td.width >> p.mip);
+        sample.height = std::max(1u, td.height >> p.mip);
+        sample.state = "xy_out_of_range";
+        if (p.x >= sample.width || p.y >= sample.height)
+            return;
+        from.setOrigin(p.x, p.y).setSize(1, 1, 1).setMipLevel(p.mip);
+        bytes = fi.bytesPerBlock;
+        td.width = td.height = td.mipLevels = 1;
+        td.isRenderTarget = td.isUAV = td.isTypeless = false;
+        td.initialState = nvrhi::ResourceStates::CopyDest;
+        td.keepInitialState = true;
+        sample.state = "readback_failed";
+        after = device->createStagingTexture(td, nvrhi::CpuAccessMode::Read);
+        if (!after)
+            return;
+        if (t->lastWrite[p.mip]) {
+            before = device->createStagingTexture(td, nvrhi::CpuAccessMode::Read);
+            if (!before || !NativeProbe::snapshot(cmd, t->texture, before, from))
+                return;
+        }
+        sample.state = "armed";
+    }
+
+    void end(const PixelRequest& p, TextureRes* t, nvrhi::ICommandList* cmd) {
+        if (sample.state != "armed")
+            return;
+        sample.state = "no_matching_write";
+        if (!t)
+            return;
+        const auto& write = t->lastWrite[p.mip];
+        if (!write || write->frame != p.frame || write->command != p.command)
+            return;
+        sample.operation = write->operation;
+        sample.entry = write->entry;
+        if (sample.operation.starts_with("native-") && sample.operation != "native-output")
+            return;
+        if (write->program) {
+            sample.shader = write->program->shader;
+            sample.version = write->program->version;
+            sample.entry = write->program->entry;
+        }
+        sample.state = NativeProbe::snapshot(cmd, t->texture, after, from) ? "pending" : "readback_failed";
+    }
+
+    void complete(nvrhi::IDevice* device) {
+        if (sample.state == "pending") {
+            auto read = [&](nvrhi::IStagingTexture* staging, std::vector<uint8_t>& value) {
+                size_t pitch = 0;
+                const auto* data = static_cast<const uint8_t*>(
+                    device->mapStagingTexture(staging, {}, nvrhi::CpuAccessMode::Read, &pitch));
+                if (!data)
+                    return false;
+                if (pitch >= bytes)
+                    value.assign(data, data + bytes);
+                device->unmapStagingTexture(staging);
+                return pitch >= bytes;
+            };
+            if (!read(after, sample.after) || (before && !read(before, sample.before)))
+                sample.state = "readback_failed";
+            else if (!before)
+                sample.state = "no_prior_write";
+            else
+                sample.state = sample.before == sample.after ? "unchanged" : "changed";
+        }
+        before = after = nullptr;
     }
 };
 
@@ -400,11 +493,14 @@ struct Gpu::Impl {
     uint64_t nextTicket = 1;
     std::vector<PendingReadback> pendingReadbacks;
     ReadbackCache readbackCache;
+    PixelProbe pixel;
     std::vector<NativeProbe> probes;
     size_t completedProbes = 0;
     uint64_t probeBytes = 0;
 
     void completeProbes(uint64_t frame) {
+        if (desc.pixel.frame && desc.pixel.frame <= frame && pixel.after)
+            pixel.complete(device);
         while (completedProbes < probes.size() && probes[completedProbes].sample.frame <= frame)
             probes[completedProbes++].complete(device);
     }
@@ -1086,6 +1182,7 @@ void Gpu::shutdown() {
     d.completedReadbacks.clear();
     d.readbackCache = {};
     d.probes.clear();
+    d.pixel = {};
     d.recentWrites.fill(nullptr);
     for (auto& timers : d.passTimers) timers.clear();
     d.recording.clear();
@@ -1688,10 +1785,15 @@ bool Gpu::latestFrameTimings(FrameTimings& out) const {
 void Gpu::finishNativeProbes() {
     Impl& d = *impl_;
     std::lock_guard lock(d.mutex);
-    if (d.completedProbes == d.probes.size())
+    if (d.completedProbes == d.probes.size() && !d.pixel.after)
         return;
     d.desc.device->waitIdle();
     d.completeProbes(UINT64_MAX);
+}
+
+Gpu::PixelSample Gpu::pixelSample() const {
+    std::lock_guard lock(impl_->mutex);
+    return impl_->pixel.sample;
 }
 
 std::vector<Gpu::NativeSample> Gpu::nativeSamples() const {
@@ -2027,7 +2129,21 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
         cmd->commitBarriers();
     };
 
+    const auto& pixel = d.desc.pixel;
+    const Command* selected = nullptr;
+    if (pixel.frame && pixel.frame == frame.frame) {
+        if (pixel.command < frame.list.size())
+            selected = &frame.list[pixel.command];
+        else {
+            std::lock_guard lock(d.mutex);
+            d.pixel.sample.state = "command_out_of_range";
+        }
+    }
     for (const Command& command : frame.list) {
+        if (&command == selected) {
+            std::lock_guard lock(d.mutex);
+            d.pixel.begin(pixel, d.recorded<TextureRes>(pixel.texture), d.device, cmd);
+        }
       std::visit([&](const auto& c) {
         using T = std::decay_t<decltype(c)>;
         if constexpr (std::is_same_v<T, CmdPassBegin>) {
@@ -2533,6 +2649,10 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
             traceBlit(blit, c.texture, *d.recorded<TextureRes>(c.texture));
         }
       }, command);
+      if (&command == selected) {
+          std::lock_guard lock(d.mutex);
+          d.pixel.end(pixel, d.recorded<TextureRes>(pixel.texture), cmd);
+      }
     }
 }
 

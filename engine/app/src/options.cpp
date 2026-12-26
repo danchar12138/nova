@@ -520,6 +520,29 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
                 options.simRun = flag;
                 break;
             }
+            case Option::Pixel: {
+#if defined(NOVA_CONFIG_PROFILE) || defined(NOVA_CONFIG_SHIPPING)
+                return usage("pixel needs a Dev or Debug build");
+#else
+                if (options.packaged || options.pixel.frame)
+                    return invalid();
+                std::array<uint64_t, 6> fields{};
+                size_t start = 0;
+                for (size_t part = 0; part < fields.size(); ++part) {
+                    const auto end = value.find(':', start);
+                    if ((end == std::string::npos) != (part + 1 == fields.size()) ||
+                        !parseUint(value.substr(start, end - start), fields[part]) ||
+                        (part >= 3 && fields[part] > UINT32_MAX))
+                        return invalid();
+                    start = end + 1;
+                }
+                if (!fields[0] || !fields[2])
+                    return invalid();
+                options.pixel = {fields[0],           fields[1],           fields[2],
+                                 uint32_t(fields[3]), uint32_t(fields[4]), uint32_t(fields[5])};
+                break;
+#endif
+            }
             case Option::SetAt: {
 #if defined(NOVA_CONFIG_PROFILE) || defined(NOVA_CONFIG_SHIPPING)
                 return usage("set-at needs a Dev or Debug build");
@@ -594,6 +617,8 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
     for (std::filesystem::path* f : {&options.inputFile, &options.recordInputFile}) {
         if (!f->empty() && f->is_relative()) *f = std::filesystem::absolute(options.project / *f, ec).lexically_normal();
     }
+    if (options.frames && options.pixel.frame > options.frames)
+        return usage("pixel frame must be within frames");
     if (options.frames && options.setFrame > options.frames)
         return usage("set-at frame must be within frames");
     if (options.mix && (options.shotsDir.empty() || !options.frames || options.hotReload || options.speed != 1 ||

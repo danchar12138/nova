@@ -12,6 +12,11 @@ RESERVED = set()
 EXTRA = {}
 FLAGS = {'config': '|'.join(CONFIGS)}
 BINDINGS = {
+    'pixel': dict(description='复测纹素。Dev/Debug rerun with the same inputs and display.present trace coordinates. '
+                              'Compare raw bytes around one GPU command, including attachment clears. Use write_frame, '
+                              'command_index, texture ID, mip (default 0 in trace), then zero-based X,Y from mip top left. '
+                              'Uncompressed single-layer 2D color only. Readback affects timing. Equal bytes cannot explain occlusion.',
+                  lookup_args=['ctl', 'perf.get', '-h', '--json']),
     'set-at': dict(description='定帧改参。Dev/Debug sets a registered parameter once before the requested simulation tick. '
                                'Use ctl param.list for keys or bench branch for an isolated comparison.',
                    lookup_args=['ctl', 'param.set', '-h', '--json']),

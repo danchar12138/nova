@@ -19,7 +19,7 @@ from .contracts import native_options
 EXIT_BENCH = 3
 
 
-RESERVED = {'headless', 'hot', 'ctl', 'set-at'}
+RESERVED = {'pixel', 'headless', 'hot', 'ctl', 'set-at'}
 EXTRA = {'branch': native_options()['set-at'], 'runs': 'uint:1..', 'windowed': '0|1|true|false|on|off'}
 BINDINGS = {'branch': dict(
     description='同输入对照。Run baseline, parameter change and baseline again from frame 1 in separate copies '

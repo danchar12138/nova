@@ -712,6 +712,55 @@ let n=0;onFrame(()=>{
             self.assertEqual(trace[3]['texture'], trace[0]['texture'])
             self.assertNotEqual(trace[1]['texture'], trace[0]['texture'])
 
+            self.assertNotIn('pixel', result)
+            flags = ['headless=1', 'hot=0', 'ctl=0', 'frames=3', 'res=64x64', 'validation=1']
+            probe = trace[0]['pixel_arg'].replace('X:Y', '32:32')
+            rc, measured, err = run_engine(project, [*flags, probe])
+            self.assertEqual(rc, 0, (measured.get('pixel'), err[-1500:]))
+            sample = measured['pixel']
+            self.assertEqual((sample['state'], sample['op'], sample['version']), ('changed', 'draw', 1))
+            self.assertTrue(sample['shader'].endswith('draw.slang'), sample)
+            self.assertAlmostEqual(sample['before'][0], 128, delta=1)
+            self.assertEqual(sample['after'][:3], [red, green, blue])
+            src = project / 'main.ts'
+            src.write_text(src.read_text().replace('depth.clear([0,0,0,1],1)', 'depth.clear([0,0,0,1],0)'))
+            rc, occluded, err = run_engine(project, [*flags, probe])
+            self.assertEqual(rc, 0, err[-1200:])
+            sample = occluded['pixel']
+            self.assertEqual((sample['state'], sample['op']), ('unchanged', 'draw'))
+            self.assertEqual(sample['before'], [0, 0, 255, 255])
+            self.assertEqual(sample['after'], sample['before'])
+            rc, depth, _ = run_engine(project, [*flags, f"pixel=1:1:{trace[1]['texture']}:0:32:32"])
+            self.assertEqual((rc, depth['pixel']['state']), (2, 'unsupported_texture'))
+
+    def test_pixel_is_mip_local_and_rejects_unmatched_commands(self):
+        with TemporaryDirectory(prefix='nova-texel-') as directory:
+            project = Path(directory)
+            (project / 'nova.json').write_text('{"name":"texel","entry":"main.ts"}')
+            (project / 'main.ts').write_text('''import {createTexture,TextureUsage,onFrame,present} from "nova";
+const t=createTexture({width:128,height:128,mipLevels:2,usage:TextureUsage.Sampled|TextureUsage.CopyDst});
+const data=new Uint8Array(64*64*4).fill(11);
+data.set([37,51,173,222],(5*64+63)*4);
+onFrame(()=>{t.write(data,{mip:1});present(t)});''')
+            flags = ['headless=1', 'hot=0', 'ctl=0', 'frames=2', 'res=64x64', 'validation=1']
+            rc, base, err = run_engine(project, flags)
+            self.assertEqual(rc, 0, err[-1200:])
+            step = base['display']['present']['sdr']['trace'][0]
+            tex = step['texture']
+            self.assertEqual((step['command_index'], step['mip']), (0, 1))
+            for frame, state in [(1, 'no_prior_write'), (2, 'unchanged')]:
+                rc, observed, err = run_engine(project, [*flags, f'pixel={frame}:0:{tex}:1:63:5'])
+                self.assertEqual(rc, 0, (observed.get('pixel'), err[-1200:]))
+                pixel = observed['pixel']
+                self.assertEqual((pixel['state'], pixel['mip_px']), (state, [64, 64]))
+                self.assertEqual(pixel['after'], [37, 51, 173, 222])
+                self.assertEqual(pixel.get('before'), pixel['after'] if frame == 2 else None)
+            for arg, reason in [(f'2:1:{tex}:1:0:0', 'no_matching_write'), (f'2:0:{tex}:1:64:5', 'xy_out_of_range'),
+                                (f'2:0:{tex}:2:0:0', 'mip_out_of_range'), (f'2:99:{tex}:0:0:0', 'command_out_of_range')]:
+                rc, failed, err = run_engine(project, [*flags, 'pixel=' + arg])
+                self.assertEqual((rc, failed['result'], failed['pixel']['state']), (2, 'pixel-error', reason))
+                self.assertNotIn('after', failed['pixel'])
+
     def test_clear_and_offscreen_do_not_claim_output(self):
         display, _ = self.capture('onFrame(() => {});')
         trace = display['output']
