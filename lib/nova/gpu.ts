@@ -244,6 +244,7 @@ export interface TextureDesc {
     height: number;
     /** Texels; more than 1 makes a 3D texture. */
     depth?: number;
+    /** Number of 2D array layers. Must be 1 for a 3D texture. */
     arrayLayers?: number;
     mipLevels?: number;
     /** For example "rgba8unorm", "rgba16float", "r32float", "d32float". */
@@ -1036,7 +1037,8 @@ export function copyBuffer(src: GpuBuffer, dst: GpuBuffer, size: number, srcOffs
 }
 
 /**
- * Copies a whole texture to another of the same size and format.
+ * Copies every mip, array layer and volume slice in recording order. Each mip of each layer costs one GPU copy.
+ * Both textures must be distinct and match in format, dimensions, layer count and mip count. Mismatches throw before recording.
  *
  * @example
  * copyTexture(current, history);   // same size and format; runs in recording order
@@ -1049,6 +1051,7 @@ export function copyTexture(src: GpuTexture, dst: GpuTexture): void {
 
 /**
  * Draws a sampled texture over the whole target with linear filtering. Different aspect ratios stretch.
+ * Minification can blend mip levels. Initialize the whole chain. The trace estimates blit levels from the scale.
  * For linear-light area reduction of supersampled sRGB frames see {@link AreaDownsample.presentSrgb}.
  * This blit adds no temporal AA or vendor upscaling. Apply any reconstruction before present(). Last blit per
  * target wins; rgba16float requires the HDR target. Check display.present for actual source and target sizes.

@@ -334,6 +334,8 @@ public:
     Result<ResourceInfo> createBuffer(const BufferDesc& desc);
     Result<ResourceInfo> createTexture(const TextureDesc& desc);
     Result<ResourceInfo> createSampler(const SamplerDesc& desc);
+    /// Validate the complete subresource layout before recording a whole-texture copy.
+    Result<void> validateTextureCopy(Id source, Id destination) const;
     /// Checks a queued texture upload's mip/layer, row pitch and whole volume byte range.
     Result<void> validateTextureUpload(Id texture, uint32_t mip, uint32_t layer, uint32_t rowPitch, size_t byteCount) const;
     /// True when the device can build acceleration structures and run ray queries.
@@ -450,6 +452,9 @@ public:
         struct TextureStep {
             Id texture = 0;
             std::string operation, entry;
+            uint32_t mip = 0;
+            bool estimatedBlitMip = false;
+            std::array<uint32_t, 4> region{};  // x, y, width, height on the destination
             size_t program = SIZE_MAX;
             std::vector<size_t> inputs;  // indices in this trace, not resource ids (the same texture can be reused)
         };

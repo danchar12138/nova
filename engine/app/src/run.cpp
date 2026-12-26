@@ -1047,6 +1047,12 @@ int runProject(const std::vector<std::string>& args) {
                 auto steps = nlohmann::json::array();
                 for (const auto& step : b.producers) {
                     nlohmann::json item = {{"texture", std::to_string(step.texture)}, {"op", step.operation}};
+                    if (step.estimatedBlitMip)
+                        item["estimated_blit_mip"] = step.mip;
+                    if (step.mip)
+                        item["mip"] = step.mip;
+                    if (step.region[2])
+                        item["destination_xywh"] = step.region;
                     if (step.program < b.programs.size()) {
                         const auto& program = *b.programs[step.program].program;
                         item["shader"] = program.shader;
@@ -1064,7 +1070,9 @@ int runProject(const std::vector<std::string>& args) {
                 nlohmann::json report = {
                     {"source_id", std::to_string(b.source)},
                     {"source_name", b.sourceName},
-                    {"trace_scope", "same-packet-last-writer-direct-texture-bindings"},
+                    {"trace_scope",
+                     "Same packet, layer 0. Blit mips estimated from scale. Shader inputs trace mip 0 "
+                     "only. No pixel coverage."},
                     {"trace_truncated", b.truncated},
                     {"trace", std::move(steps)},
                     {"blits", b.count},

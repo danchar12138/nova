@@ -327,8 +327,8 @@ Result<void> gpuCopyBuffer(uint64_t src, uint64_t dst, uint64_t srcOffset, uint6
 
 Result<void> gpuCopyTexture(uint64_t src, uint64_t dst) {
     NOVA_NEED_GPU();
-    if (auto r = requireValid(*g, src, "copyTexture src"); !r) return r;
-    if (auto r = requireValid(*g, dst, "copyTexture dst"); !r) return r;
+    if (auto r = g->validateTextureCopy(src, dst); !r)
+        return r;
     g->record(gpu::CmdCopyTexture{src, dst});
     return {};
 }

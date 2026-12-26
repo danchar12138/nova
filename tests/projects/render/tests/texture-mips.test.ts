@@ -1,5 +1,5 @@
 import { BufferUsage, Color, DataTexture, Mesh, MeshBasicMaterial, PerspectiveCamera, PlaneGeometry, Renderer, Scene,
-    buildMipChainRgba8, compressTexture, createBuffer, createComputePipeline } from "nova";
+    buildMipChainRgba8, compressTexture, copyTexture, createBuffer, createComputePipeline, createTexture, TextureUsage } from "nova";
 import { linearSceneRgb } from "./linear-scene-rgb";
 import { GpuSceneResources } from "nova/render/gpuscene";
 import { writeFile } from "nova/fs";
@@ -177,4 +177,62 @@ it("texture mip energy > distant moving cutout strips retain analytic area on GP
         expect(results[0]).toBe(0);
         for (const area of results.slice(1)) expect(Math.abs(area-1/8)).toBeLessThan(.02);
     } finally {r.dispose();}
+});
+
+it("texture copy > restores every mip, array layer and volume slice in recording order", async () => {
+    const output = createBuffer({ size: 16 * 9, stride: 16, usage: BufferUsage.Storage | BufferUsage.CopySrc });
+    const usage = TextureUsage.Sampled | TextureUsage.CopySrc | TextureUsage.CopyDst;
+    const failures: string[] = [];
+    try {
+        for (const shape of ["array", "volume", "plane"]) {
+            const desc = { width: 5, height: 3, mipLevels: 3, arrayLayers: shape === "array" ? 3 : 1, depth: shape === "volume" ? 4 : 1, usage };
+            const src = createTexture(desc), dst = createTexture(desc);
+            const pass = createComputePipeline({ file: "copy-probe.slang", defines: [shape.toUpperCase()] });
+            const expected: number[] = [];
+            try {
+                for (let mip = 0; mip < 3; mip++) {
+                    const width = desc.width >> mip, height = Math.max(1, desc.height >> mip), depth = Math.max(1, desc.depth >> mip);
+                    for (let layer = 0; layer < desc.arrayLayers; layer++) {
+                        const data = new Uint8Array(width * height * depth * 4);
+                        dst.write(data, { mip, layer });
+                        for (let z = 0; z < depth; z++) {
+                            for (let i = 0; i < width * height; i++) {
+                                const rgba = [mip + 10, layer + 20, z + 30, i + 40];
+                                data.set(rgba, 4 * (z * width * height + i));
+                                if (i === width * height - 1) expected.push(...rgba);
+                            }
+                        }
+                        src.write(data, { mip, layer });
+                    }
+                }
+                copyTexture(src, dst);
+                src.write(new Uint8Array(5 * 3 * desc.depth * 4));
+                pass.dispatchThreads({ source: dst, output: output.uav }, [1]);
+                const actual = new Float32Array(await output.read());
+                for (let i = 0; i < expected.length; i += 4) {
+                    const texel = Array.from(actual.slice(i, i + 4), v => Math.round(v * 255));
+                    if (texel.join() !== expected.slice(i, i + 4).join()) failures.push(`${shape}/${i / 4}: ${texel}`);
+                }
+            } finally { pass.dispose(); src.dispose(); dst.dispose(); }
+        }
+        expect(failures).toEqual([]);
+    } finally { output.dispose(); }
+});
+
+it("texture copy > rejects aliasing and mismatched layouts before recording", async () => {
+    const desc = { width: 4, height: 4, usage: TextureUsage.Sampled | TextureUsage.CopyDst | TextureUsage.CopySrc };
+    const dst = createTexture(desc);
+    try {
+        dst.write(new Uint8Array(64).fill(47));
+        expect(() => copyTexture(dst, dst)).toThrow("NV-GPU-0007");
+        expect(() => createTexture({ ...desc, depth: 2, arrayLayers: 2 })).toThrow("NV-GPU-0007");
+        for (const different of [{ width: 2 }, { height: 2 }, { mipLevels: 2 }, { depth: 2 }, { arrayLayers: 2 }, { format: "rgba16float" }]) {
+            const src = createTexture({ ...desc, ...different });
+            try { expect(() => copyTexture(src, dst)).toThrow("matching layouts"); }
+            finally { src.dispose(); }
+        }
+        const { data, rowPitch } = await dst.read();
+        const bytes = new Uint8Array(data);
+        for (let y = 0; y < 4; y++) expect(bytes.slice(y * rowPitch, y * rowPitch + 16).every(v => v === 47)).toBe(true);
+    } finally { dst.dispose(); }
 });

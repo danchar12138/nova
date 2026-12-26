@@ -591,6 +591,39 @@ onFrame(()=>{
                 for index in step.get('inputs', []):
                     self.assertLess(index, len(trace))
 
+    def test_whole_texture_copy_keeps_the_recorded_source_before_later_writes(self):
+        for size, levels, value in [(64, [0], 30), (128, [1], 130), (192, [1, 2], 189), (256, [2], 230), (512, [2], 230)]:
+            display, pixel = self.capture(
+                'import {copyTexture} from "nova";const n=' + str(size) + ';'
+                'const desc={width:n,height:n,mipLevels:3,usage:TextureUsage.Sampled|TextureUsage.CopySrc|TextureUsage.CopyDst};'
+                'const src=createTexture(desc), dst=createTexture(desc), graph=new RenderGraph().present(dst);'
+                'onFrame(()=>{for(let mip=0;mip<3;mip++)src.write(new Uint8Array((n>>mip)**2*4).fill(30+mip*100),{mip});'
+                'copyTexture(src,dst);src.write(new Uint8Array(n*n*4));graph.execute();});')
+            # Hardware may approximate implicit derivatives and trilinear weights.
+            self.assertTrue(all(abs(v - value) <= (3 if len(levels) > 1 else 1) for v in pixel), (size, pixel))
+            path = display['present']['sdr']
+            trace = path['trace']
+            self.assertFalse(path['trace_truncated'])
+            roots = [step for step in trace if 'estimated_blit_mip' in step]
+            self.assertEqual([step['estimated_blit_mip'] for step in roots], levels)
+            for root in roots:
+                self.assertEqual(root['op'], 'copy')
+                self.assertEqual(len(root['inputs']), 1)
+                upload = trace[root['inputs'][0]]
+                self.assertEqual(upload['op'], 'upload')
+                self.assertEqual(upload.get('mip', 0), root['estimated_blit_mip'])
+                self.assertNotEqual(upload['texture'], path['source_id'])
+
+    def test_scaled_present_never_attributes_retained_mip_to_new_base_upload(self):
+        display, pixel = self.capture(
+            'const t=createTexture({width:128,height:128,mipLevels:2,usage:TextureUsage.Sampled|TextureUsage.CopyDst});'
+            'const graph=new RenderGraph().present(t);let first=true;onFrame(()=>{'
+            'if(first)t.write(new Uint8Array(64*64*4).fill(173),{mip:1});first=false;'
+            't.write(new Uint8Array(128*128*4).fill(31));graph.execute();});', 2)
+        self.assertEqual(pixel, (173, 173, 173))
+        root = display['present']['sdr']['trace'][0]
+        self.assertEqual((root['estimated_blit_mip'], root['op']), (1, 'unresolved'))
+
     def test_last_blit_excludes_unrelated_work_and_does_not_reuse_previous_packet_writes(self):
         source = ('const t=createTexture({width:64,height:64,format:"rgba8unorm",name:"project final",'
                   'usage:TextureUsage.Storage|TextureUsage.Sampled}); const graph=new RenderGraph().present(t);'

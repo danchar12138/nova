@@ -170,7 +170,7 @@ def snippets(rows, words, project, groups):
 def presentation(perf, paths, query):
     """Join only on the recorded path, never the requested shader or a matching basename in a different root."""
     data = dict(method='perf.get', scope='Draw/dispatch commands before each last blit in the same packet. '
-                'Writers follow direct texture bindings. Disk contents may differ. No proof of shader branches, '
+                'Blit mips estimated from scale. Direct shader reads trace mip 0, layer 0. Disk contents may differ. No proof of shader branches, '
                 'pixel coverage or sync with graphics.get.', expand=['ctl', 'perf.get', 'sources=true'], targets={})
     present = perf.get('display', {}).get('present', {})
     filename = query.replace('\\', '/')

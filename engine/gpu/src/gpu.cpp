@@ -1131,6 +1131,8 @@ Result<ResourceInfo> Gpu::createTexture(const TextureDesc& desc) {
     if (desc.width == 0 || desc.height == 0 || desc.depth == 0 || desc.arrayLayers == 0 || desc.mipLevels == 0) {
         return makeError(err::GPU_7, "texture width, height, depth, arrayLayers and mipLevels must all be at least 1");
     }
+    if (desc.depth > 1 && desc.arrayLayers > 1)
+        return makeError(err::GPU_7, "3D textures cannot also have array layers");
     if (desc.usage == 0) return makeError(err::GPU_7, "texture usage must include at least one bit (Sampled, Storage, RenderTarget, ...)");
     if (nvrhi::getFormatInfo(format).blockSize > 1 && (desc.usage & (TextureUsage::Storage | TextureUsage::RenderTarget | TextureUsage::DepthStencil)) != 0) {
         return makeError(err::GPU_7, "block-compressed formats (bc1..bc7) can only be sampled and copied to: drop Storage/RenderTarget from the usage");
@@ -1233,6 +1235,26 @@ Result<ResourceInfo> Gpu::createSampler(const SamplerDesc& desc) {
     s.value = std::move(res);
     info.id = d.allocate(std::move(s), generation_.load());
     return info;
+}
+
+Result<void> Gpu::validateTextureCopy(Id source, Id destination) const {
+    Impl& d = *impl_;
+    std::lock_guard lock(d.mutex);
+    const auto* src = d.findAs<TextureRes>(source);
+    const auto* dst = d.findAs<TextureRes>(destination);
+    if (!src || !dst || !src->texture || !dst->texture || source == destination)
+        return makeError(err::GPU_7, "copyTexture needs two distinct live textures");
+    const auto& a = src->desc;
+    const auto& b = dst->desc;
+    if (a.width != b.width || a.height != b.height || a.depth != b.depth || a.arrayLayers != b.arrayLayers ||
+        a.mipLevels != b.mipLevels || src->format != dst->format) {
+        auto layout = [](const TextureDesc& t) {
+            return std::format("'{}' {}x{}x{} {} layers={} mips={}", t.name, t.width, t.height, t.depth, t.format,
+                               t.arrayLayers, t.mipLevels);
+        };
+        return makeError(err::GPU_7, "copyTexture needs matching layouts: " + layout(a) + " -> " + layout(b));
+    }
+    return {};
 }
 
 Result<void> Gpu::validateTextureUpload(Id texture, uint32_t mip, uint32_t layer, uint32_t rowPitch, size_t byteCount) const {
@@ -1778,20 +1800,37 @@ template <typename TextureLookup>
 static void traceBlit(Gpu::Presentation::Blit& blit, Id source, const std::vector<RecordedWriter>& writers,
                       const std::unordered_map<const CmdNative*, NativeResult>& nativeResults, TextureLookup texture) {
     blit.source = source;
-    if (const auto* t = texture(source))
-        blit.sourceName = t->desc.name;
     struct Pending {
         Id id;
         size_t before;
+        uint32_t mip;
     };
     constexpr size_t maxSteps = 12;
     std::array<Pending, maxSteps> pending{};
-    pending[0] = {source, writers.size()};
-    size_t count = 1, budget = 2048;
+    size_t roots = 1;
+    pending[0] = {source, writers.size(), 0};
+    bool estimated = false;
+    if (const auto* t = texture(source)) {
+        blit.sourceName = t->desc.name;
+        // blit.slang samples the full UV range with a trilinear sampler. Hardware
+        // derivatives and LOD precision are not observed. Report both candidate levels.
+        if (t->desc.mipLevels > 1) {
+            estimated = true;
+            const double scale =
+                std::max(double(blit.width) / blit.targetWidth, double(blit.height) / blit.targetHeight);
+            const double lod = std::clamp(std::log2(scale), 0.0, double(t->desc.mipLevels - 1));
+            pending[0].mip = static_cast<uint32_t>(lod);
+            if (lod > pending[0].mip)
+                pending[roots++] = {source, writers.size(), pending[0].mip + 1};
+        }
+    }
+    size_t count = roots, budget = 2048;
     blit.producers.reserve(maxSteps);
     for (size_t current = 0; current < count; ++current) {
-        const auto [id, before] = pending[current];
+        const auto [id, before, mip] = pending[current];
         auto& step = blit.producers.emplace_back();
+        step.mip = mip;
+        step.estimatedBlitMip = estimated && current < roots;
         step.texture = id;
         step.operation = "unresolved";
         for (size_t pos = before; pos > 0;) {
@@ -1805,18 +1844,22 @@ static void traceBlit(Gpu::Presentation::Blit& blit, Id source, const std::vecto
             auto contains = [id](const std::vector<Id>& values) {
                 return std::find(values.begin(), values.end(), id) != values.end();
             };
-            auto input = [&](Id other) {
-                if (!texture(other))
+            auto input = [&](Id other, uint32_t level = 0, bool shaderRead = true) {
+                const auto* resource = texture(other);
+                if (!resource)
                     return;
+                // A direct SRV binding does not identify the mip or array layer sampled by the shader.
+                if (shaderRead && (resource->desc.mipLevels > 1 || resource->desc.arrayLayers > 1))
+                    blit.truncated = true;
                 if (count == maxSteps) {
                     blit.truncated = true;
                     return;
                 }
                 step.inputs.push_back(count);
-                pending[count++] = {other, pos};
+                pending[count++] = {other, pos, level};
             };
             if (const auto* upload = std::get_if<CmdWriteTexture>(&command)) {
-                if (upload->texture != id)
+                if (upload->texture != id || upload->mip != mip)
                     continue;
                 step.operation = "upload";
             } else if (const auto* clear = std::get_if<CmdClearTexture>(&command)) {
@@ -1824,21 +1867,25 @@ static void traceBlit(Gpu::Presentation::Blit& blit, Id source, const std::vecto
                     continue;
                 step.operation = "clear";
             } else if (const auto* copy = std::get_if<CmdCopyTexture>(&command)) {
-                if (copy->dst != id)
+                if (copy->dst != id || (copy->region && copy->dstMip != mip))
                     continue;
                 step.operation = copy->region ? "region-copy" : "copy";
-                if (!copy->region || copy->srcMip == 0)
-                    input(copy->src);
-                else
-                    blit.truncated = true;
+                input(copy->src, copy->region ? copy->srcMip : mip, false);
+                if (copy->region) {
+                    step.region = {copy->dstX, copy->dstY, copy->width, copy->height};
+                    const auto& dst = texture(id)->desc;
+                    if (copy->dstX || copy->dstY || copy->width != std::max(1u, dst.width >> mip) ||
+                        copy->height != std::max(1u, dst.height >> mip))
+                        input(id, mip, false);  // untouched texels retain the previous destination
+                }
             } else if (const auto* compute = std::get_if<CmdDispatch>(&command)) {
-                if (!contains(compute->writes))
+                if (mip || !contains(compute->writes))
                     continue;
                 step.operation = compute->indirectBuffer ? "dispatch-indirect" : "dispatch";
                 step.program = writer.program;
                 for (Id resource : compute->reads) input(resource);
             } else if (const auto* draw = std::get_if<CmdDraw>(&command)) {
-                if (!contains(draw->colorTargets) && !contains(draw->writes) && draw->depthTarget != id)
+                if (mip || (!contains(draw->colorTargets) && !contains(draw->writes) && draw->depthTarget != id))
                     continue;
                 step.operation = draw->indirectBuffer ? "draw-indirect" : "draw";
                 step.program = writer.program;
@@ -1970,7 +2017,7 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                               needed, c.data.size());
                 } else {
                     cmd->writeTexture(t, c.layer, c.mip, c.data.data(), rowPitch, rowPitch * rows);
-                    if (!c.mip && !c.layer)
+                    if (!c.layer)
                         writers.push_back({&command});
                 }
             }
@@ -2152,10 +2199,18 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                 from.x = c.srcX; from.y = c.srcY; from.z = 0; from.width = c.width; from.height = c.height; from.depth = 1; from.mipLevel = c.srcMip; from.arraySlice = 0;
                 to.x = c.dstX; to.y = c.dstY; to.z = 0; to.width = c.width; to.height = c.height; to.depth = 1; to.mipLevel = c.dstMip; to.arraySlice = 0;
                 cmd->copyTexture(dst, to, src, from);
-                if (!c.dstMip)
-                    writers.push_back({&command});
+                writers.push_back({&command});
             } else if (src && dst) {
-                cmd->copyTexture(dst, nvrhi::TextureSlice(), src, nvrhi::TextureSlice());
+                // One slice resolves the entire depth of one mip of one array layer.
+                const auto& desc = src->getDesc();
+                for (uint32_t layer = 0; layer < desc.arraySize; ++layer) {
+                    for (uint32_t mip = 0; mip < desc.mipLevels; ++mip) {
+                        nvrhi::TextureSlice slice;
+                        slice.arraySlice = layer;
+                        slice.mipLevel = mip;
+                        cmd->copyTexture(dst, slice, src, slice);
+                    }
+                }
                 writers.push_back({&command});
             } else
                 missing("copyTexture", src ? c.dst : c.src);
