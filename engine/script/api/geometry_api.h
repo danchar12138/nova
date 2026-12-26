@@ -27,6 +27,15 @@ Result<bool> geometryUnpackVertices(std::span<const uint8_t> packed, std::span<u
                                     std::span<uint8_t> tangent, std::span<uint8_t> color);
 
 // @fn
+/// Decode the same non-overlapping streams as geometryUnpackVertices, updating only changed ranges.
+/// Returns a tangent presence flag then sorted triples (zero-based output argument after packed, first,
+/// exclusive end) in vertex items. Raw bits are compared. Gaps shorter than 16 items can be included.
+Result<std::vector<uint32_t>> geometryUpdateVertices(std::span<const uint8_t> packed, std::span<uint8_t> position,
+                                                     std::span<uint8_t> normal, std::span<uint8_t> uv,
+                                                     std::span<uint8_t> uv1, std::span<uint8_t> tangent,
+                                                     std::span<uint8_t> color);
+
+// @fn
 /// Reduce consecutive float32 XYZ triples to float64 [minX,minY,minZ,maxX,maxY,maxZ] per block.
 /// The final block may be short. Output must contain exactly six doubles per block and not alias input.
 Result<void> geometryBlockBounds(std::span<const uint8_t> positions, uint32_t blockSize, std::span<uint8_t> out);

@@ -1063,6 +1063,13 @@ export interface Native {
    */
   geometryUnpackVertices(packed: ArrayBufferView | ArrayBuffer, position: ArrayBufferView | ArrayBuffer, normal: ArrayBufferView | ArrayBuffer, uv: ArrayBufferView | ArrayBuffer, uv1: ArrayBufferView | ArrayBuffer, tangent: ArrayBufferView | ArrayBuffer, color: ArrayBufferView | ArrayBuffer): boolean;
   /**
+   * Decode the same non-overlapping streams as geometryUnpackVertices, updating only changed ranges.
+   * Returns a tangent presence flag then sorted triples (zero-based output argument after packed, first,
+   * exclusive end) in vertex items. Raw bits are compared. Gaps shorter than 16 items can be included.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  geometryUpdateVertices(packed: ArrayBufferView | ArrayBuffer, position: ArrayBufferView | ArrayBuffer, normal: ArrayBufferView | ArrayBuffer, uv: ArrayBufferView | ArrayBuffer, uv1: ArrayBufferView | ArrayBuffer, tangent: ArrayBufferView | ArrayBuffer, color: ArrayBufferView | ArrayBuffer): number[];
+  /**
    * Reduce consecutive float32 XYZ triples to float64 [minX,minY,minZ,maxX,maxY,maxZ] per block.
    * The final block may be short. Output must contain exactly six doubles per block and not alias input.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.

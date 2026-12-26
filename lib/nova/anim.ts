@@ -635,9 +635,10 @@ export class DeformedGeometry<T extends BufferGeometry = BufferGeometry> extends
      * includes holds, skinFrame identifies the update. Queues GPU copies of 64 bytes per vertex and 4 bytes
      * per index before waiting. readbackBytes reports their sum. Returns editable local XYZ, normals, tangents, UV0/1 and authored color.
      * By default each result is independent. For streaming (连续姿态回读) pass a dedicated new BufferGeometry() as target.
-     * Reuses matching channels and uint32 indices. Publishes changed attribute ranges via {@link BufferAttribute.copyChanged}
-     * for local uploads and picking. Complete reads reuse up to 576 KiB of shared CPU scratch for unpacking.
-     * Changes to a matching channel can span many ranges. GPU readback still transfers all requested data.
+     * Reuses matching channels and uint32 indices. Publishes at most one revision per reused stream for local
+     * uploads and picking. {@link BufferAttribute.changesSince} reports published vertex and index ranges.
+     * Like {@link BufferAttribute.copyChanged}, changed ranges may include gaps under 16 items.
+     * Complete reads use 72 KiB of unpack scratch per active worker plus changed runs. GPU copies still transfer all requested data.
      * Do not share target buffers, edit during the read or use the same target concurrently. Clone to keep an old pose.
      * The cache can retain one CPU vertex buffer up to 32 MiB and, with a target, up to 8 MiB XYZ and 16 MiB index scratch.
      * For repeated multi-view reads, see {@link setReadbackCacheLimit} for device staging costs.
@@ -691,9 +692,9 @@ export class DeformedGeometry<T extends BufferGeometry = BufferGeometry> extends
             }
             const index = geometry.index;
             const reuseIndex = index && index.array instanceof Uint32Array && index.itemSize === 1 && !index.normalized && index.count === gpu.indexCount;
-            if (reuseIndex) {
-                if (native.geometryUpdateIndices(topology,index.array)) index.needsUpdate = true;
-            } else geometry.setIndex(new BufferAttribute(new Uint32Array(topology),1));
+            const indices = new Uint32Array(topology);
+            if (reuseIndex) index.copyChanged(indices);
+            else geometry.setIndex(new BufferAttribute(indices,1));
             geometry.polygonTriangles = groups;
             if (!positions || target) resources.recyclePoseData(gpu, positions, data, reuseIndex ? topology : undefined);
             return { frame, skinFrame, geometry, readbackBytes: data.byteLength + topology.byteLength };

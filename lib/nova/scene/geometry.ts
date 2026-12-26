@@ -136,6 +136,28 @@ export function collectEdits(attribute: BufferAttribute, version: number, out: E
     return true;
 }
 
+function nextRevision(attribute: BufferAttribute): History {
+    let history = changes.get(attribute);
+    if (!history || history.version !== attribute.version)
+        changes.set(attribute, history = { base: attribute.version, version: attribute.version, whole: attribute.version, pages: [], start: 0, end: 0, step: 0 });
+    history.version++;
+    return history;
+}
+
+function invalidate(attribute: BufferAttribute): void {
+    attribute.version++;
+    const refs = owners.get(attribute);
+    if (!refs) return;
+    for (const ref of refs) {
+        const g = ref.deref();
+        if (!g) { refs.delete(ref); continue; }
+        if (g.attributes.position === attribute) g.boundingBox = g.boundingSphere = null;
+        if (g.index === attribute) g.polygonTriangles = undefined;
+        streamEdits.set(g, (streamEdits.get(g) ?? 0) + 1);
+        g.version++;
+    }
+}
+
 /** A typed array interpreted as items of `itemSize` numbers. See {@link BufferAttribute.markUpdated} for known ranges and {@link BufferAttribute.copyChanged} for new data. */
 export class BufferAttribute {
     readonly isBufferAttribute = true;
@@ -149,12 +171,12 @@ export class BufferAttribute {
     set needsUpdate(v: boolean) {
         if (!v) return;
         changes.delete(this);
-        this.invalidate();
+        invalidate(this);
     }
     /** Publish in-place edits to all owners and {@link GpuGeometryCache} consumers, including Renderer.
      * Start and count use zero-based vertex or index items. No needsUpdate or reset required.
      * See {@link GpuGeometryCache.uploadedBytes} or {@link Renderer.graphicsSnapshot} for upload costs.
-     * Bounds and index groupings invalidate as for a full edit. Each cache merges overlapping ranges.
+     * Bounds and index groupings invalidate as for a full edit. Query published ranges with {@link BufferAttribute.changesSince}.
      * step is the positive spacing in items. One call publishes one revision for count items at
      * start + i * step. Gaps stay untouched. E.g. markUpdated(0, 100, 2) marks items 0, 2, …, 198.
      * Each view tracks its own revision. Partially edited pages retain 8 bytes per item in blocks of 256.
@@ -169,20 +191,30 @@ export class BufferAttribute {
         if (!Number.isSafeInteger(start) || !Number.isSafeInteger(count) || !Number.isSafeInteger(step) ||
             start < 0 || count < 1 || step < 1 || end > this.count)
             throw new NovaError("NV-GEOMETRY-0001", `markUpdated expects an item range inside [0, ${this.count}), got start=${start} count=${count} step=${step}`);
-        const history = this.nextRevision();
+        const history = nextRevision(this);
         history.start = start; history.end = end; history.step = count === 1 ? 1 : step;
         if (start === 0 && step === 1 && end === this.count) {
             history.whole = history.version;
             history.pages = [];
         } else stamp(history, start, end, step);
-        this.invalidate();
+        invalidate(this);
     }
-    private nextRevision(): History {
-        let history = changes.get(this);
-        if (!history || history.version !== this.version)
-            changes.set(this, history = { base: this.version, version: this.version, whole: this.version, pages: [], start: 0, end: 0, step: 0 });
-        history.version++;
-        return history;
+    /** Published item ranges (增量修改、版本追踪) since a saved version of this same attribute.
+     * Sorted and disjoint. [] means no publications. null requires a full refresh (invalid version,
+     * missing history or needsUpdate). Check attribute identity and {@link geometryLayoutVersion} separately.
+     * Each query is independent. Save the new version after consuming the data. Unmarked CPU writes and direct
+     * GPU edits are invisible until published, e.g. by {@link DeformedGeometry.readPose} into a reused target.
+     * Reports marked coverage, including short gaps from {@link BufferAttribute.copyChanged}. Strided edits
+     * expand to one range per contiguous run. Use the same item units as {@link BufferAttribute.markUpdated}.
+     * @example
+     * const ranges = positions.changesSince(lastVersion) ?? [{ start: 0, count: positions.count }];
+     * for (const { start, count } of ranges) updateSelection(start, count);
+     * lastVersion = positions.version;
+     */
+    changesSince(version: number): { start: number; count: number }[] | null {
+        const ranges: Edit[] = [];
+        if (!Number.isSafeInteger(version) || version < 0 || !collectEdits(this, version, ranges)) return null;
+        return ranges.map(({ start, end }) => ({ start, count: end - start }));
     }
     /** Compare and copy incoming items into this attribute (差异更新、局部上传). Use for a new array
      * whose changed regions are unknown, including GPU readback. For edits already made in place use
@@ -232,25 +264,12 @@ export class BufferAttribute {
             }
         }
         if (result.length) {
-            const history = this.nextRevision();
+            const history = nextRevision(this);
             history.step = 0;
             for (const edit of result) stamp(history, edit.start, edit.start + edit.count);
-            this.invalidate();
+            invalidate(this);
         }
         return result;
-    }
-    private invalidate(): void {
-        this.version++;
-        const refs = owners.get(this);
-        if (!refs) return;
-        for (const ref of refs) {
-            const g = ref.deref();
-            if (!g) { refs.delete(ref); continue; }
-            if (g.attributes.position === this) g.boundingBox = g.boundingSphere = null;
-            if (g.index === this) g.polygonTriangles = undefined;
-            streamEdits.set(g, (streamEdits.get(g) ?? 0) + 1);
-            g.version++;
-        }
     }
     getX(i: number): number { return this.array[i * this.itemSize]; }
     getY(i: number): number { return this.array[i * this.itemSize + 1]; }
@@ -275,9 +294,6 @@ export function floatChannel(target: BufferGeometry | undefined, name: string, c
         ? old : new BufferAttribute(new Float32Array(count * width), width);
 }
 
-const unpackBlock = 8192;
-let unpackScratch: Float32Array[] | undefined;
-
 /** @internal Split the shared 64-byte baked and GPU skin output layout. */
 export function unpackVertexAttributes(v: Float32Array, colored: boolean, target?: BufferGeometry): Record<string, BufferAttribute> {
     const n = v.length / 16;
@@ -287,19 +303,24 @@ export function unpackVertexAttributes(v: Float32Array, colored: boolean, target
     const tangent = floatChannel(target,"tangent",n,4), color = colored ? floatChannel(target,"color",n,4) : undefined;
     let hasTangent = false;
     const channels = [position, normal, uv, uv1, tangent, color];
+    const rgba = color?.array ?? new Uint8Array(0);
     if (target && channels.some((attr,i) => attr && target.attributes[packedChannels[i]!] === attr)) {
-        // Reuse a synchronous tile so a changed vertex need not invalidate every shading channel.
-        const scratch = unpackScratch ??= channels.map(attr => new Float32Array((attr?.itemSize ?? 4) * unpackBlock));
-        for (let first = 0; first < n; first += unpackBlock) {
-            const count = Math.min(n - first, unpackBlock);
-            const pieces = scratch.map((a,i) => a.subarray(0, (channels[i]?.itemSize ?? 0) * count));
-            if (native.geometryUnpackVertices(v.subarray(first*16, (first+count)*16),
-                pieces[0]!, pieces[1]!, pieces[2]!, pieces[3]!, pieces[4]!, pieces[5]!)) hasTangent = true;
-            for (let i = 0; i < channels.length; i++) channels[i]?.copyChanged(pieces[i]!, first);
+        const updates = native.geometryUpdateVertices(v, position.array, normal.array, uv.array, uv1.array, tangent.array, rgba);
+        hasTangent = updates[0] !== 0;
+        // Workers have joined. Publish one revision per reused field, regardless of tile or run count.
+        for (let i = 1; i < updates.length;) {
+            const field = updates[i]!, channel = channels[field]!;
+            const reused = target.attributes[packedChannels[field]!] === channel;
+            const history = reused ? nextRevision(channel) : undefined;
+            if (history) history.step = 0;
+            do {
+                if (history) stamp(history, updates[i+1]!, updates[i+2]!);
+                i += 3;
+            } while (i < updates.length && updates[i] === field);
+            if (history) invalidate(channel);
         }
     } else {
-        hasTangent = native.geometryUnpackVertices(v, position.array, normal.array, uv.array, uv1.array, tangent.array,
-            color?.array ?? new Uint8Array(0));
+        hasTangent = native.geometryUnpackVertices(v, position.array, normal.array, uv.array, uv1.array, tangent.array, rgba);
     }
     const attributes: Record<string, BufferAttribute> = { position, normal, uv };
     // Unauthored tangent slots in the baked layout are all zero. Keep mixed or malformed data observable.

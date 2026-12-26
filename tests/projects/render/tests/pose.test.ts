@@ -638,7 +638,7 @@ it("project deformation > reuse writes the submitted view without changing snaps
     } finally { a.dispose(); b.dispose(); geo.dispose(); }
 });
 
-it("project deformation > a streamed pose refits picking until submitted indices change", async () => {
+it("project deformation > a streamed pose refits picking across both position and index changes", async () => {
     const grid = new PlaneGeometry(2,2,24,24);
     const source = new BufferGeometry().setAttribute("position",grid.attributes.position!).setIndex(grid.index);
     const weights = [0], deltas = new Float32Array(source.vertexCount*8);
@@ -652,13 +652,46 @@ it("project deformation > a streamed pose refits picking until submitted indices
             if (frame===3) geo.gpuGeometry(cache).indices.write(Uint32Array.of(1,2,3));
             await geo.readPose(cache,"positions",target);
             expect(ray.intersectObject(surface)[0]!.distance).toBeCloseTo(3-(frame-1)*0.5,5);
-            expect(ray.indexBuilds).toBe(frame===2 ? 0 : 1);
+            expect(ray.indexBuilds).toBe(frame===1 ? 1 : 0);
             expect(ray.refitTriangles).toBeGreaterThan(0);
         }
         expect(Array.from(target.index!.array.subarray(0,3))).toEqual([1,2,3]);
         const conflict = await geo.readPose(cache,"positions",source).then(()=>false,e=>String(e).includes("NV-GEOMETRY-0001"));
         expect(conflict).toBe(true);
     } finally { cache.dispose(); geo.dispose(); }
+});
+
+it("project deformation > changing one submitted corner updates exactly one GPU word and the affected pick leaves", async () => {
+    const source = new PlaneGeometry(2,2,160,160), deltas = new Float32Array(source.vertexCount*8);
+    const geo = new DeformedGeometry(source,{weights:[0],deltas,count:1,node:-1},1);
+    const cache = new GpuGeometryCache(), mesh = new SkinnedMesh(geo,new MeshBasicMaterial(),null,null);
+    const target = new BufferGeometry(), surface = new Mesh(target);
+    try {
+        mesh.updateSkin(cache,1);
+        const input = geo.gpuGeometry(cache).indices;
+        await geo.readPose(cache,"all",target);
+        const dst = cache.getGeometry(target).indices, p = target.attributes.position!, index = target.index!;
+        const [a,b,c] = Array.from(index.array.subarray(0,3)) as [number,number,number];
+        const ray = new Raycaster(new Vector3((p.getX(a)+p.getX(b)+p.getX(c))/3,(p.getY(a)+p.getY(b)+p.getY(c))/3,3));
+        expect(ray.intersectObject(surface).length).toBe(1);
+        const guard = index.count-1;
+        dst.write(Uint32Array.of(42),guard*4);
+        for (const corner of [b,a,b,a]) {
+            const before = cache.uploadedBytes, version = index.version;
+            input.write(Uint32Array.of(corner));
+            await geo.readPose(cache,"all",target);
+            expect(index.version).toBe(version+1);
+            expect(index.changesSince(version)).toEqual([{start:0,count:1}]);
+            expect(cache.getGeometry(target).indices===dst).toBe(true);
+            expect(cache.uploadedBytes-before).toBe(4);
+            expect(ray.intersectObject(surface).length).toBe(corner===a ? 1 : 0);
+            expect(ray.indexBuilds).toBe(0);
+            expect(ray.refitTriangles).toBeGreaterThan(0);
+            expect(ray.refitTriangles).toBeLessThan(1024);
+            expect(new Uint32Array(await dst.read(0,4))[0]).toBe(corner);
+        }
+        expect(new Uint32Array(await dst.read(guard*4,4))[0]).toBe(42);
+    } finally {cache.dispose();geo.dispose();}
 });
 
 it("project deformation > streamed disjoint pose edits refit picking and draw buffers without topology hints", async () => {
@@ -675,8 +708,13 @@ it("project deformation > streamed disjoint pose edits refit picking and draw bu
         for (const channels of ["positions","all"] as const) for (const f of [0,1,2,3]) {
             weights[0] = Math.min(f,1) - (f===3 ? 1 : 0);
             mesh.updateSkin(cache,f+(channels==="all" ? 5 : 1));
-            const before = cache.uploadedBytes;
+            const before = cache.uploadedBytes, version = target.attributes.position?.version;
             await geo.readPose(cache,channels,target);
+            if (f) {
+                const positions = target.attributes.position!;
+                expect(positions.version).toBe(version! + (f===2 ? 0 : 1));
+                expect(positions.changesSince(version!)).toEqual(f===2 ? [] : [16,112].map(row=>({start:row*129+64,count:1})));
+            }
             if (channels==="all") expect(target.attributes.color!.getX(source.vertexCount-1)).toBe(.5);
             cache.getGeometry(target);
             const hit = ray.intersectObject(surface)[0]!;

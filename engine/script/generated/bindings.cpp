@@ -3108,6 +3108,34 @@ void fn_geometryUnpackVertices(const v8::FunctionCallbackInfo<v8::Value>& args) 
     args.GetReturnValue().Set(toJs(c, r.value()));
 }
 
+void fn_geometryUpdateVertices(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 7) {
+        typeError(c, "geometryUpdateVertices(packed, position, normal, uv, uv1, tangent, color) needs 7 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    std::span<const uint8_t> a0{};
+    if (!fromJs(c, args[0], a0, "geometryUpdateVertices(packed)")) return;
+    std::span<uint8_t> a1{};
+    if (!fromJs(c, args[1], a1, "geometryUpdateVertices(position)")) return;
+    std::span<uint8_t> a2{};
+    if (!fromJs(c, args[2], a2, "geometryUpdateVertices(normal)")) return;
+    std::span<uint8_t> a3{};
+    if (!fromJs(c, args[3], a3, "geometryUpdateVertices(uv)")) return;
+    std::span<uint8_t> a4{};
+    if (!fromJs(c, args[4], a4, "geometryUpdateVertices(uv1)")) return;
+    std::span<uint8_t> a5{};
+    if (!fromJs(c, args[5], a5, "geometryUpdateVertices(tangent)")) return;
+    std::span<uint8_t> a6{};
+    if (!fromJs(c, args[6], a6, "geometryUpdateVertices(color)")) return;
+    auto r = api::geometryUpdateVertices(a0, a1, a2, a3, a4, a5, a6);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
 void fn_geometryBlockBounds(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
     if (args.Length() < 3) {
@@ -5622,6 +5650,7 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "geometryCopyChanged"), v8::Function::New(context, fn_geometryCopyChanged).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "geometryUpdateIndices"), v8::Function::New(context, fn_geometryUpdateIndices).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "geometryUnpackVertices"), v8::Function::New(context, fn_geometryUnpackVertices).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "geometryUpdateVertices"), v8::Function::New(context, fn_geometryUpdateVertices).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "geometryBlockBounds"), v8::Function::New(context, fn_geometryBlockBounds).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "geometryTriangleOrder"), v8::Function::New(context, fn_geometryTriangleOrder).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "geometryTriangleKeys"), v8::Function::New(context, fn_geometryTriangleKeys).ToLocalChecked()).Check();

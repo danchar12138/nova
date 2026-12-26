@@ -447,6 +447,7 @@ int runProject(const std::vector<std::string>& args) {
         script::HostServices services;
         services.window = window.get();
         services.gpu = gpuLayer.get();
+        services.tasks = &tasks;
         services.projectDir = options.project;
         if (options.packaged) services.userDir = options.novaDir();
         services.shadersChanged = [&](const std::vector<std::filesystem::path>& files) { gpuLayer->shadersChanged(files); };

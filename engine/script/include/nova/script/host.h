@@ -13,6 +13,10 @@
 
 #include "nova/core/result.h"
 
+namespace nova {
+class TaskSystem;
+}
+
 namespace nova::platform {
 class Window;
 }
@@ -45,6 +49,7 @@ struct HostConfig {
 struct HostServices {
     platform::Window* window = nullptr;
     gpu::Gpu* gpu = nullptr;
+    TaskSystem* tasks = nullptr;        // Borrowed for synchronous work on disjoint native spans.
     std::filesystem::path projectDir;   // sandbox root for fs/asset calls
     /// Packaged game: files are read from the mounted game archive first, and `.nova/` and `saves/` live in this
     /// writable user directory instead of next to the executable.

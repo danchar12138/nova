@@ -252,6 +252,58 @@ it("local edits > unaligned vertex streams preserve float bits and reject overla
     }
 });
 
+it("local edits > project range queries do not consume history or expose mutable cache state", () => {
+    const p = new BufferAttribute(new Uint16Array(1030),1), start = p.version;
+    p.markUpdated(253,4,257);
+    const mid = p.version;
+    expect(p.changesSince(mid)).toEqual([]);
+    const early = p.changesSince(start)!;
+    expect(early).toEqual([253,510,767,1024].map(start=>({start,count:1})));
+    early[0]!.start = 0; early.length = 1;
+    p.markUpdated(509,259);
+    expect(p.changesSince(start)).toEqual([{start:253,count:1},{start:509,count:259},{start:1024,count:1}]);
+    expect(p.changesSince(mid)).toEqual([{start:509,count:259}]);
+    for (const v of [NaN,0.5,-1,Infinity,p.version+1]) expect(p.changesSince(v)).toBe(null);
+    p.needsUpdate=true;
+    const full = p.version;
+    p.markUpdated(0,p.count); p.markUpdated(512);
+    expect(p.changesSince(mid)).toBe(null);
+    expect(p.changesSince(full)).toEqual([{start:0,count:p.count}]);
+    expect(p.changesSince(full+1)).toEqual([{start:512,count:1}]);
+});
+
+it("local edits > worker boundaries preserve exact packed bits, sorted runs, tails and unchanged channels", () => {
+    const count = 32769;
+    const bytes = (width:number) => new Uint8Array(count*width+2).fill(0,1).subarray(1,-1);
+    const packed = bytes(64), p = bytes(12), n = bytes(12), uv = bytes(8), uv1 = bytes(8), t = bytes(16), c = bytes(16);
+    const update = () => native.geometryUpdateVertices(packed,p,n,uv,uv1,t,c);
+    const src = new DataView(packed.buffer,1);
+    expect(update()).toEqual([0]);
+    src.setUint32(1023*64,0x7fc00001,true);
+    src.setUint32(1024*64,0x80000000,true);
+    src.setUint32(8191*64,0x7fc00002,true);
+    src.setUint32(8192*64,0x3f800000,true);
+    src.setUint32(16384*64+48,0x80000000,true);
+    src.setUint32(32768*64+32,1,true);
+    src.setUint16(32768*64+62,0x3800,true);
+    expect(()=>native.geometryUpdateVertices(packed,p,n,uv,uv1,t,t)).toThrow("overlap");
+    expect(()=>native.geometryUpdateVertices(packed,p,n,uv,uv1,t,c.subarray(1))).toThrow("matching");
+    expect(p.every(v=>v===0)).toBe(true);
+    expect(update()).toEqual([1,0,1023,1025,0,8191,8193,3,16384,16385,4,32768,32769,5,32768,32769]);
+    expect(update()).toEqual([1]);
+    expect(new DataView(c.buffer,1).getFloat32(count*16-4,true)).toBe(.5);
+    expect(new DataView(p.buffer,1).getUint32(1023*12,true)).toBe(0x7fc00001);
+    expect(new DataView(p.buffer,1).getUint32(1024*12,true)).toBe(0x80000000);
+    expect(new DataView(uv1.buffer,1).getUint32(16384*8,true)).toBe(0x80000000);
+    src.setUint32(32768*64+32,0x80000000,true);
+    expect(update()).toEqual([0,4,32768,32769]);
+    const raw = new BufferAttribute(new Uint32Array(2*count),1), incoming = new Uint32Array(2*count);
+    incoming.fill(8,32763,32772); incoming.fill(1,65535);
+    expect(raw.copyChanged(incoming)).toEqual([{start:32763,count:9},{start:65535,count:3}]);
+    expect(raw.copyChanged(incoming)).toEqual([]);
+    expect(raw.array.every((v,i)=>v===incoming[i])).toBe(true);
+});
+
 it("local edits > automatic range copies publish exact bits, skip holds and bound fragmented uploads", () => {
     const data = new Float32Array(3 * 16383), attr = new BufferAttribute(data, 3);
     const g = new BufferGeometry().setAttribute("position", attr);

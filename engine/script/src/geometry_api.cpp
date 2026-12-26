@@ -13,9 +13,11 @@
 #include <emmintrin.h>
 #endif
 
+#include "host_internal.h"
 #include "nova/core/changed_ranges.h"
 #include "nova/core/error_codes.h"
 #include "nova/core/image_io.h"
+#include "nova/core/tasks.h"
 
 namespace nova::script::api {
 namespace {
@@ -60,6 +62,28 @@ uint32_t spread(double v) {
     return (n | (n << 2)) & 0x09249249;
 }
 
+// No JS handles cross the call boundary. All input and output storage is validated before dispatch.
+template <class Run>
+void parallelJobs(uint32_t count, const Run& run) {
+    const auto* services = bindingContext().services;
+    if (services && services->tasks && count > 1)
+        services->tasks->parallelFor(count, 1, run);
+    else
+        run(0, count);
+}
+
+void updateItems(const uint8_t* source, uint8_t* target, uint32_t base, uint32_t count, size_t stride,
+                 std::vector<ChangedRange>& edits) {
+    for (const auto& [first, end] : changedRanges(target, source, count, stride)) {
+        const size_t offset = first * stride;
+        std::memcpy(target + offset, source + offset, (end - first) * stride);
+        if (!edits.empty() && edits.back().end == base + first)
+            edits.back().end = base + end;
+        else
+            edits.push_back({base + first, base + end});
+    }
+}
+
 }  // namespace
 
 Result<std::vector<uint32_t>> geometryCopyChanged(std::span<const uint8_t> source, std::span<uint8_t> target,
@@ -67,14 +91,32 @@ Result<std::vector<uint32_t>> geometryCopyChanged(std::span<const uint8_t> sourc
     if (!stride || source.size() != target.size() || source.size() % stride != 0 ||
         source.size() / stride > UINT32_MAX || overlaps(source, target))
         return makeError(err::GEOMETRY_1, "geometryCopyChanged needs equal non-overlapping streams of whole items");
-    const auto changes = changedRanges(target.data(), source.data(), uint32_t(source.size() / stride), stride);
+    constexpr uint32_t batch = 32768;
+    const auto count = static_cast<uint32_t>(source.size() / stride);
+    const uint32_t jobs = count / batch + uint32_t(count % batch != 0);
+    if (!jobs)
+        return std::vector<uint32_t>{};
+    std::vector<ChangedRange> single;
+    std::vector<std::vector<ChangedRange>> groups(jobs > 1 ? jobs : 0);
+    const auto runs = [&](uint32_t job) -> std::vector<ChangedRange>& { return jobs == 1 ? single : groups[job]; };
+    parallelJobs(jobs, [&](uint32_t begin, uint32_t end) {
+        for (uint32_t job = begin; job < end; ++job) {
+            const auto first = job * batch, n = std::min(batch, count - first);
+            const size_t offset = size_t(first) * stride;
+            const auto* src = source.data() + offset;
+            auto* dst = target.data() + offset;
+            if (std::memcmp(src, dst, size_t(n) * stride) != 0)
+                updateItems(src, dst, first, n, stride, runs(job));
+        }
+    });
     std::vector<uint32_t> bounds;
-    bounds.reserve(2 * changes.size());
-    for (const auto& [first, end] : changes) {
-        const size_t offset = size_t(first) * stride;
-        std::memcpy(target.data() + offset, source.data() + offset, size_t(end - first) * stride);
-        bounds.push_back(first);
-        bounds.push_back(end);
+    for (uint32_t job = 0; job < jobs; ++job) {
+        for (const auto& [first, end] : runs(job)) {
+            if (!bounds.empty() && bounds.back() == first)
+                bounds.back() = end;
+            else
+                bounds.insert(bounds.end(), {first, end});
+        }
     }
     return bounds;
 }
@@ -89,21 +131,31 @@ Result<bool> geometryUpdateIndices(std::span<const uint8_t> submitted, std::span
     return true;
 }
 
-Result<bool> geometryUnpackVertices(std::span<const uint8_t> packed, std::span<uint8_t> position,
-                                    std::span<uint8_t> normal, std::span<uint8_t> uv, std::span<uint8_t> uv1,
-                                    std::span<uint8_t> tangent, std::span<uint8_t> color) {
-    constexpr size_t stride = 64;
-    const size_t n = packed.size() / stride;
-    if (packed.size() % stride != 0 || position.size() != n * 12 || normal.size() != n * 12 || uv.size() != n * 8 ||
-        uv1.size() != n * 8 || tangent.size() != n * 16 || (!color.empty() && color.size() != n * 16))
-        return makeError(err::GEOMETRY_1,
-                         "geometryUnpackVertices expects 64-byte records and matching float32 channels");
-    const std::array<std::span<const uint8_t>, 7> buffers{packed, position, normal, uv, uv1, tangent, color};
-    for (size_t i = 1; i < buffers.size(); ++i)
-        for (size_t j = 0; j < i; ++j)
-            if (overlaps(buffers[i], buffers[j]))
-                return makeError(err::GEOMETRY_1, "geometryUnpackVertices buffers overlap");
+namespace {
+using Streams = std::array<std::span<uint8_t>, 6>;
+constexpr std::array<size_t, 6> widths{12, 12, 8, 8, 16, 16};
+constexpr uint32_t verticesPerJob = 8192;
 
+Result<void> validateVertices(std::span<const uint8_t> packed, const Streams& fields) {
+    const size_t count = packed.size() / 64;
+    if (packed.size() % 64 || count > UINT32_MAX)
+        return makeError(err::GEOMETRY_1, "expected complete 64-byte vertices with uint32 offsets");
+    for (size_t i = 0; i < fields.size(); ++i) {
+        if (i == 5 && fields[i].empty())
+            continue;
+        if (fields[i].size() != count * widths[i])
+            return makeError(err::GEOMETRY_1, "expected matching float32 channels for packed vertices");
+        if (overlaps(packed, fields[i]))
+            return makeError(err::GEOMETRY_1, "packed vertices overlap output");
+        for (size_t j = 0; j < i; ++j)
+            if (overlaps(fields[i], fields[j]))
+                return makeError(err::GEOMETRY_1, "vertex channels overlap");
+    }
+    return {};
+}
+
+bool unpack(const uint8_t* source, const Streams& output, size_t n) {
+    const auto& [position, normal, uv, uv1, tangent, color] = output;
     const float* lookup = nullptr;
     if (!color.empty()) {
         static const auto table = [] {
@@ -116,7 +168,7 @@ Result<bool> geometryUnpackVertices(std::span<const uint8_t> packed, std::span<u
     // Inputs and outputs can be byte views at arbitrary offsets. Copy the exact float bits, including signed zero.
     uint32_t tangentBits = 0;
     for (size_t i = 0; i < n; ++i) {
-        const auto* src = packed.data() + stride * i;
+        const auto* src = source + 64 * i;
         std::memcpy(position.data() + 12 * i, src, 12);
         std::memcpy(normal.data() + 12 * i, src + 12, 12);
         std::memcpy(uv.data() + 8 * i, src + 24, 8);
@@ -133,6 +185,100 @@ Result<bool> geometryUnpackVertices(std::span<const uint8_t> packed, std::span<u
         }
     }
     return (tangentBits & 0x7fffffffU) != 0;
+}
+
+struct VertexJob {
+    bool tangent = false;
+    std::array<std::vector<ChangedRange>, 6> edits;
+};
+
+// Keep the decode and comparison for one tile on the same worker. Only channel runs survive the job.
+void updateTile(const uint8_t* packed, const Streams& fields, uint32_t first, uint32_t count, VertexJob& job) {
+    constexpr uint32_t tile = 1024;
+    constexpr size_t bytesPerItem = [] {
+        size_t total = 0;
+        for (const size_t width : widths) total += width;
+        return total;
+    }();
+    std::array<uint8_t, tile * bytesPerItem> scratch;
+    for (uint32_t i = 0; i < count; i += tile) {
+        const uint32_t n = std::min(tile, count - i);
+        Streams decoded{};
+        size_t offset = 0;
+        for (size_t k = 0; k < fields.size(); ++k) {
+            if (fields[k].empty())
+                continue;
+            decoded[k] = {scratch.data() + offset, n * widths[k]};
+            offset += decoded[k].size();
+        }
+        const size_t base = first + i;
+        job.tangent |= unpack(packed + base * 64, decoded, n);
+        for (size_t k = 0; k < fields.size(); ++k) {
+            if (fields[k].empty())
+                continue;
+            const auto stride = widths[k];
+            auto* dst = fields[k].data() + base * stride;
+            const auto* src = decoded[k].data();
+            updateItems(src, dst, first + i, n, stride, job.edits[k]);
+        }
+    }
+}
+
+// Only the caller touches V8 and publishes revisions. Wait for all writes before returning to JS.
+void decodeJobs(std::span<const uint8_t> packed, const Streams& fields, std::vector<VertexJob>& jobs, bool update) {
+    const auto count = static_cast<uint32_t>(packed.size() / 64);
+    const auto run = [&](uint32_t begin, uint32_t end) {
+        for (auto i = begin; i < end; ++i) {
+            const uint32_t first = i * verticesPerJob, n = std::min(count - first, verticesPerJob);
+            if (update) {
+                updateTile(packed.data(), fields, first, n, jobs[i]);
+            } else {
+                Streams output{};
+                for (size_t k = 0; k < fields.size(); ++k)
+                    if (!fields[k].empty())
+                        output[k] = fields[k].subspan(first * widths[k], n * widths[k]);
+                jobs[i].tangent = unpack(packed.data() + size_t(first) * 64, output, n);
+            }
+        }
+    };
+    parallelJobs(static_cast<uint32_t>(jobs.size()), run);
+}
+}  // namespace
+
+Result<bool> geometryUnpackVertices(std::span<const uint8_t> packed, std::span<uint8_t> position,
+                                    std::span<uint8_t> normal, std::span<uint8_t> uv, std::span<uint8_t> uv1,
+                                    std::span<uint8_t> tangent, std::span<uint8_t> color) {
+    const Streams fields{position, normal, uv, uv1, tangent, color};
+    if (auto valid = validateVertices(packed, fields); !valid)
+        return valid.error();
+    std::vector<VertexJob> jobs((packed.size() / 64 + verticesPerJob - 1) / verticesPerJob);
+    decodeJobs(packed, fields, jobs, false);
+    return std::any_of(jobs.begin(), jobs.end(), [](const auto& job) { return job.tangent; });
+}
+
+Result<std::vector<uint32_t>> geometryUpdateVertices(std::span<const uint8_t> packed, std::span<uint8_t> position,
+                                                     std::span<uint8_t> normal, std::span<uint8_t> uv,
+                                                     std::span<uint8_t> uv1, std::span<uint8_t> tangent,
+                                                     std::span<uint8_t> color) {
+    const Streams fields{position, normal, uv, uv1, tangent, color};
+    if (auto valid = validateVertices(packed, fields); !valid)
+        return valid.error();
+    std::vector<VertexJob> jobs((packed.size() / 64 + verticesPerJob - 1) / verticesPerJob);
+    decodeJobs(packed, fields, jobs, true);
+    std::vector<uint32_t> result{0};
+    for (const auto& job : jobs) result.front() |= uint32_t(job.tangent);
+    for (uint32_t k = 0; k < fields.size(); ++k) {
+        const size_t initial = result.size();
+        for (const auto& job : jobs) {
+            for (const auto& [start, end] : job.edits[k]) {
+                if (result.size() != initial && result.back() == start)
+                    result.back() = end;
+                else
+                    result.insert(result.end(), {k, start, end});
+            }
+        }
+    }
+    return result;
 }
 
 Result<void> geometryBlockBounds(std::span<const uint8_t> positions, uint32_t blockSize, std::span<uint8_t> out) {
