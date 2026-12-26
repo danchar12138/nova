@@ -12,7 +12,7 @@ from .contracts import CONTROL, PROJECT_FIELDS, REPLAY, native_fields, native_op
 from .cmd_new import instantiate
 from .common import EXIT_ERROR, REPO, WORKSPACE_CONFIGS, log, summary
 from .version import source_version
-from .cmd_fetch import restore, verified_parts
+from .cmd_fetch import publish, restore, verified_parts
 from .provenance import inspect_build
 
 
@@ -92,18 +92,6 @@ def check_runtime(root, version):
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             reason = str(exc)
         raise ValueError(f"expected {config} {version}, {reason}; run nova build --config {config}")
-
-
-def publish(stage, target):
-    # Windows can briefly retain a handle after probing the staged executables.
-    for delay in (0.05, 0.1, 0.2, 0.4, None):
-        try:
-            stage.rename(target)
-            return
-        except PermissionError as exc:
-            if delay is None or getattr(exc, 'winerror', None) not in (5, 32) or target.exists():
-                raise
-            time.sleep(delay)
 
 
 def publish_into(stage, target):

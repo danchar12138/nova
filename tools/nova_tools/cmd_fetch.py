@@ -1,6 +1,7 @@
 """Restore pinned repository inputs offline. Never fetch or update source checkouts implicitly."""
 import os
 import tempfile
+import time
 from pathlib import Path
 import hashlib
 import json
@@ -92,6 +93,18 @@ def main(args):
     return summary('fetch', 'ok', EXIT_OK, installed=installed, network=False, git=str(DEST_ROOT / 'git/cmd/git.exe'))
 
 
+def publish(stage, target):
+    # Windows can briefly retain a handle after extracting or probing executables.
+    for delay in (0.05, 0.1, 0.2, 0.4, None):
+        try:
+            stage.rename(target)
+            return
+        except PermissionError as exc:
+            if delay is None or getattr(exc, 'winerror', None) not in (5, 32) or target.exists():
+                raise
+            time.sleep(delay)
+
+
 def _extract(bundle, parent, destinations):
     # Materialize into private space first. An existing source directory belongs to its editor.
     parent.mkdir(parents=True, exist_ok=True)
@@ -109,7 +122,7 @@ def _extract(bundle, parent, destinations):
                 if destination.resolve() != destination or not destination.is_dir() or any(destination.iterdir()):
                     raise ValueError('refusing to replace ' + str(destination))
                 destination.rmdir()
-            source.rename(destination)
+            publish(source, destination)
 
 
 def _archive(third, locks, name):
@@ -153,6 +166,22 @@ def restore_tools(root, names):
         if not dest.is_dir():
             _unpack(third, name, locks[name]['sha256'], dest)
             installed.append(name)
+    if 'clang' in names:
+        # The system DLL directory precedes PATH. Use app-local runtimes even on a development machine.
+        folder = third / '_downloads/clang/bin'
+        if folder.resolve() != folder:
+            raise ValueError('linked Clang directory')
+        with zipfile.ZipFile(_archive(third, locks, 'crt')) as crt:
+            for dll in ('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll'):
+                path = folder / dll
+                if path.resolve() != path:
+                    raise ValueError('linked Clang runtime: ' + dll)
+                expected = crt.read(dll)
+                if not path.exists():
+                    with path.open('xb') as handle:
+                        handle.write(expected)
+                elif path.read_bytes() != expected:
+                    raise ValueError('Clang runtime mismatch: ' + dll)
     return installed
 
 
@@ -225,7 +254,7 @@ def restore_release(root, locks):
                     raise ValueError('release hash mismatch: ' + name)
             shutil.copyfile(stage/'NRD.license.txt',directory/'bin/NRD.license.txt')
             (directory / '.release').write_text(locks['windows-x64']['sha256'], encoding='ascii')
-            directory.rename(build / config)
+            publish(directory, build / config)
     return needed
 
 

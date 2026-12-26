@@ -155,8 +155,8 @@
     "bytes": 18031869
   },
   "windows-x64": {
-    "bytes": 43035902,
-    "sha256": "fe2ca0e4631fab101af74930d2ba29d8cfcd4153a78299d6ee2a0b49ab438fca"
+    "bytes": 43025898,
+    "sha256": "cbc21f22c8d87329ed171a7fce07a927768cab6b935ec78844c0a87d929f5ec2"
   },
   "msvc": {
     "bytes": 321668596,
