@@ -48,6 +48,39 @@ FLIP::image<FLIP::color3> toLinearDownsampled(const nova::Image& img, int n) {
     return out;
 }
 
+// Compare decoded RGBA before any filtering. FLIP itself only uses RGB.
+void printPixelDelta(const nova::Image& ref, const nova::Image& test) {
+    size_t changed = 0, peak = 0;
+    int maximum = 0;
+    uint32_t left = ref.width, top = ref.height, right = 0, bottom = 0;
+    for (size_t i = 0; i < ref.rgba.size(); i += 4) {
+        int delta = 0;
+        for (size_t c = 0; c < 4; ++c) delta = std::max(delta, std::abs(ref.rgba[i + c] - test.rgba[i + c]));
+        if (!delta)
+            continue;
+        ++changed;
+        const auto x = static_cast<uint32_t>(i / 4 % ref.width), y = static_cast<uint32_t>(i / 4 / ref.width);
+        left = std::min(left, x);
+        top = std::min(top, y);
+        right = std::max(right, x + 1);
+        bottom = std::max(bottom, y + 1);
+        if (delta > maximum) {
+            maximum = delta;
+            peak = i;
+        }
+    }
+    std::printf(R"(,"rgba8":{"changed_pixels":%zu,"max_channel_delta":%d)", changed, maximum);
+    if (changed) {
+        const auto* a = ref.rgba.data() + peak;
+        const auto* b = test.rgba.data() + peak;
+        std::printf(
+            R"(,"bounds_xywh":[%u,%u,%u,%u],"peak_xy":[%zu,%zu],"reference":[%d,%d,%d,%d],"test":[%d,%d,%d,%d])", left,
+            top, right - left, bottom - top, peak / 4 % ref.width, peak / 4 / ref.width, a[0], a[1], a[2], a[3], b[0],
+            b[1], b[2], b[3]);
+    }
+    std::printf("}");
+}
+
 int fail(const std::string& message) {
     std::printf("{\"result\":\"error\",\"message\":\"%s\"}\n", message.c_str());
     return 1;
@@ -107,6 +140,9 @@ int main(int argc, char** argv) {
             return fail("cannot write heat map: " + r.error().message);
         }
     }
-    std::printf("{\"result\":\"ok\",\"mean\":%.6f,\"max\":%.6f,\"width\":%d,\"height\":%d}\n", mean, maxError, w, h);
+    std::printf("{\"result\":\"ok\",\"mean\":%.6f,\"max\":%.6f,\"width\":%d,\"height\":%d", mean, maxError, w, h);
+    if (refScale == 1)
+        printPixelDelta(ref.value(), test.value());
+    std::printf("}\n");
     return 0;
 }

@@ -14,9 +14,42 @@ class BranchTests(unittest.TestCase):
         a = [dict(png='a', state='0'), dict(png='b', state='0')]
         b = [dict(png='c', state='0'), dict(png='b', state='1')]
         delta = bench_branch.differences(a, b, 2)
-        self.assertEqual(delta['png'], dict(first=1, count=1, before=1))
-        self.assertEqual(delta['state'], dict(first=2, count=1, before=0))
+        self.assertEqual(delta['png'], dict(first=1, count=1, before=1, first_at_or_after=None))
+        self.assertEqual(delta['state'], dict(first=2, count=1, before=0, first_at_or_after=2))
         self.assertNotIn('mix', delta)
+
+    @unittest.skipUnless(bench_branch.flip_path().is_file(), 'build nova_flip first')
+    def test_png_samples_separate_repeat_prefix_and_intervention(self):
+        from .pngio import write_png
+        import numpy as np
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            original = np.zeros((16, 16, 4), dtype=np.uint8)
+            for name in ('baseline', 'repeat', 'changed'):
+                (root / name).mkdir()
+                for frame in (1, 2):
+                    pixels = original.copy()
+                    if name != 'baseline':
+                        pixels[3, 4, 3] = 1
+                        if frame == 2:
+                            pixels[5, 3, :3] = [7, 8, 240]
+                    write_png(root / name / f'frame-{frame:04d}.png', pixels)
+            delta = bench_branch.differences([dict(png=x, state='s') for x in 'ab'],
+                                             [dict(png=x, state='s') for x in 'cd'], 2)
+            item = {}
+            for name in ('repeat', 'changed'):
+                bench_branch.png_evidence(root, name, delta, item)
+            self.assertEqual(item['repeat_png_flip']['rgba8']['max_channel_delta'], 1)
+            self.assertEqual(item['first_png_flip']['rgba8']['changed_pixels'], 1)
+            after = item['at_or_after_png_flip']
+            self.assertEqual(after['frame'], 2)
+            self.assertEqual(after['rgba8'], dict(changed_pixels=2, max_channel_delta=240, peak_xy=[3, 5],
+                bounds_xywh=[3, 3, 2, 3], reference=[0]*4, test=[7, 8, 240, 0]))
+            self.assertTrue((root / item['at_or_after_difference_image']).is_file())
+            write_png(root / 'large.png', np.zeros((32, 32, 4), dtype=np.uint8))
+            scaled = bench_branch.flip_compare(root / 'large.png', root / after['test'], ref_scale=2)
+            self.assertEqual(scaled['result'], 'ok')
+            self.assertNotIn('rgba8', scaled)
 
     def test_timing_uses_measured_packets_not_readback_positions_or_missing_zeros(self):
         result = dict(perf=dict(vram_mb=9), timings=dict(

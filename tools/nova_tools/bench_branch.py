@@ -16,7 +16,7 @@ from .project_inputs import file_digest, inventory
 
 SCOPE = ('Fresh processes from frame 1, copied project including saves, excluding .nova and .git. '
          'Exact SDR PNG, registered state + frame + controlled RNG hashes, and stereo float blocks when mixed. '
-         'Cost window starts at the intervention and includes capture. VRAM is sampled at exit. No live device, external dependency or GPU snapshot restore.')
+         'PNG deltas sample the first mismatch per window, not its cause. Cost window starts at the intervention and includes capture. VRAM is sampled at exit. No live device, external dependency or GPU snapshot restore.')
 
 
 def write(path, data):
@@ -103,8 +103,35 @@ def differences(original, other, start):
     changes = {}
     for key in keys:
         frames = [i for i, (a, b) in enumerate(zip(original, other, strict=True), 1) if a.get(key, zero) != b.get(key, zero)]
-        changes[key] = dict(first=frames[0] if frames else None, count=len(frames), before=sum(i < start for i in frames))
+        before = sum(i < start for i in frames)
+        changes[key] = dict(first=frames[0] if frames else None, count=len(frames), before=before,
+                            first_at_or_after=frames[before] if before < len(frames) else None)
     return changes
+
+
+def png_evidence(root, name, delta, item):
+    first = delta['png']['first']
+    if not first:
+        return
+    if not flip_path().is_file():
+        item['png_error'] = 'nova_flip unavailable'
+        return
+    # Keep the original first-difference fields. Only decode a second pair if the
+    # first mismatch predates the intervention and another follows it.
+    repeat = name == 'repeat'
+    label = 'repeat' if repeat else 'first'
+    stem = 'difference' if name == 'changed' else f'difference-{name}'
+    samples = [(label, first, stem)]
+    after = delta['png']['first_at_or_after']
+    if not repeat and after and after != first:
+        samples.append(('at_or_after', after, stem + '-after'))
+    for phase, number, filename in samples:
+        file = f'frame-{number:04d}.png'
+        output = root / (filename + '.png')
+        result = flip_compare(root / 'baseline' / file, root / name / file, output)
+        item[phase + '_png_flip'] = dict(result, frame=number, reference=f'baseline/{file}', test=f'{name}/{file}')
+        if output.is_file():
+            item[('' if phase == 'first' else phase + '_') + 'difference_image'] = output.name
 
 
 def interventions(change):
@@ -161,19 +188,14 @@ def compare(project, args, root, report, changes):
                 delta = differences(baseline, rows, frame)
                 if name == 'repeat':
                     report['repeat_delta'] = delta
+                    png_evidence(root, name, delta, report)
                     report['repeat_exact'] = (not any(d['count'] for d in delta.values()) and
                                               all(runs['baseline'][k] == info[k] for k in info if k != 'cost'))
                     continue
                 item = report['variants'][name] if multiple else report
                 item['change_delta'] = delta
                 item['prefix_exact'] = not any(d['before'] for d in delta.values()) if frame > 1 else None
-                first = delta['png']['first']
-                if first and flip_path().is_file():
-                    file = f'frame-{first:04d}.png'
-                    output = root / (f'difference-{name}.png' if multiple else 'difference.png')
-                    item['first_png_flip'] = flip_compare(root / 'baseline' / file, root / name / file, output)
-                    if output.is_file():
-                        item['difference_image'] = output.name
+                png_evidence(root, name, delta, item)
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
                 errors[name] = str(exc)
                 if name == 'baseline':

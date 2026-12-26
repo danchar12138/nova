@@ -55,11 +55,13 @@ def read_png(path):
 
 
 def write_png(path, image):
-    """Writes a float (0..1) or uint8 array (height, width, 3) as PNG."""
+    """Writes a float (0..1) or uint8 array (height, width, 3 or 4) as PNG."""
     a = np.asarray(image)
     if a.dtype != np.uint8:
         a = np.clip(a * 255.0 + 0.5, 0, 255).astype(np.uint8)
-    h, w = a.shape[:2]
+    if a.ndim != 3 or a.shape[2] not in (3, 4):
+        raise ValueError('expected an RGB or RGBA image')
+    h, w, channels = a.shape
     raw = b"".join(b"\x00" + a[y].tobytes() for y in range(h))
 
     def chunk(kind, body):
@@ -67,7 +69,7 @@ def write_png(path, image):
         return c + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF)
 
     Path(path).parent.mkdir(parents=True, exist_ok=True)
-    Path(path).write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
+    Path(path).write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6 if channels == 4 else 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
 
 
 def montage(images, columns, cell=256):
