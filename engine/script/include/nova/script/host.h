@@ -106,6 +106,7 @@ public:
     bool takeTextInputRequest(bool& on) const;
     /// Number of successful (re)loads, including the first.
     uint64_t loadCount() const;
+    std::string loadedScriptsJson() const;
     /// Unix time in milliseconds when the most recent reload became active (0 before the first load).
     int64_t lastLoadUnixMs() const;
 

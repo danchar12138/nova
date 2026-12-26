@@ -161,10 +161,14 @@ def runtime_files(runtime=None):
     if "fsr" not in runtime:
         excluded.add("amd_fidelityfx")
     items = []
+    from .provenance import ORIGIN, _read
+    allowed = _read(SHIPPING_BIN.parent, 'shipping')['artifacts'] if (SHIPPING_BIN.parent / ORIGIN).is_file() else None
     for path in sorted(SHIPPING_BIN.rglob("*")):
         if path.is_dir():
             continue
         rel = path.relative_to(SHIPPING_BIN)
+        if allowed is not None and rel.as_posix() not in allowed:
+            continue
         lower = rel.as_posix().lower()
         if any(lower.startswith(prefix) or ("/" + prefix) in lower for prefix in excluded):
             continue
@@ -176,7 +180,7 @@ def runtime_files(runtime=None):
 
 def third_party_notice(name):
     """The text of licenses/THIRD_PARTY.txt: every shipped component, its version and license text."""
-    lines = [f"{name} is built with nova (https://github.com/nova-engine) and the following third-party components.", ""]
+    lines = [f"{name} is built with Nova and the following third-party components.", ""]
     components = json.loads((REPO / "third_party" / "components.json").read_text(encoding="utf-8"))
     for row in components:
         component, version, license_name = row["name"], row["version"], row["license"]
@@ -509,6 +513,9 @@ def package(opts, probes=(), binding=None):
     if opts.get("trial_delivery") and any(key.casefold().startswith(".nova/") for key in files):
         raise ValueError("--trial-delivery cannot ship private .nova history via package.include")
     files["main.js"] = stage / "main.js"
+    if 'prelude.js' in files:
+        raise ValueError('prelude.js is reserved for the engine startup script')
+    files['prelude.js'] = REPO / 'lib/prelude.js'
     resources.update(files)
 
     recorded, report['baked_models'], report['recording'], expected = recording(opts, spec, stage, resources, probes)

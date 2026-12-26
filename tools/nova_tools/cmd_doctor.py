@@ -34,9 +34,7 @@ VENDORS = {0x10DE: "NVIDIA", 0x1002: "AMD", 0x8086: "Intel", 0x1414: "Microsoft"
 def probe_gpu():
     exe = exe_path(REPO).with_name('nova_gpu_probe.exe')
     if not exe.is_file():
-        exe = None
-    if exe is None:
-        return None, "nova_gpu_probe has not been built: run `nova build`"
+        return None, f'missing {exe}. Restore the SDK or build Dev explicitly.'
     rc, out = run([str(exe)], timeout=60)
     if rc != 0:
         return None, f"probe exited with {rc}: {out.strip()[:500]}"

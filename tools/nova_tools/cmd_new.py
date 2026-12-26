@@ -61,6 +61,8 @@ def main(args):
         from .release import export_workspace
         return summary('new', 'ok', 0, **export_workspace(REPO.parent, Path(opts.directory).resolve()))
     if getattr(opts, 'restore', False):
+        if opts.workspace or opts.from_workspace or opts.preview or opts.name:
+            raise ValueError('--restore only takes an existing workspace path')
         from .release import repair
         return summary('new', 'ok', 0, restored=repair(REPO, Path(opts.directory).resolve()))
     if getattr(opts, 'workspace', False):

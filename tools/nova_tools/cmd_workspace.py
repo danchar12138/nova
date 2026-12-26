@@ -144,9 +144,10 @@ def migration(source, target):
 
 def port(source, base, stage):
     import hashlib
+    from .release import check_local
+    trusted = {source, stage}
     def digest(path):
-        if path.resolve() != path:
-            raise ValueError('migration does not follow links: ' + str(path))
+        check_local(path, trusted)
         if not path.exists():
             return None
         return hashlib.sha1(b'blob ' + str(path.stat().st_size).encode() + b'\0' + path.read_bytes()).hexdigest()
@@ -170,7 +171,7 @@ def port(source, base, stage):
         incoming = digest(dest)
         if current == incoming:
             continue
-        if name == 'runtime/SDK.json' or (name.startswith('runtime/') or not name.startswith('project/')) and incoming != original:
+        if name == 'runtime/SDK.json' or (not name.startswith('project/') and incoming != original):
             conflicts.append(name)
             continue
         changes.append(name)

@@ -99,7 +99,7 @@ def hydrate(root):
         record = _read(directory, config)
         if record['origin_sha256'] != sdk['builds'][config]['origin_sha256']:
             raise ValueError(f'{config}: wrong SDK origin, restore base/{config} from the matching SDK')
-        if (directory / 'bin/.ready').is_file():
+        if (directory / '.ready').is_file():
             continue
         pairs = _copies(root, config)
         pairs['NRD.license.txt'] = 'third_party/nrd/LICENSE.txt'
@@ -122,7 +122,23 @@ def hydrate(root):
                     pass
             finally:
                 tmp.unlink(missing_ok=True)
-        (directory / 'bin/.ready').touch()
+        (directory / '.ready').touch()
+
+
+def check_local(path, trusted):
+    # Check each directory once per traversal instead of resolving every prefix on Windows.
+    if path in trusted:
+        return
+    if path.parent != path:
+        check_local(path.parent, trusted)
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise ValueError('linked file in snapshot: ' + str(path))
+    if stat.S_ISDIR(info.st_mode):
+        trusted.add(path)
 
 
 def copy_snapshot(root, output, repair=False):
@@ -131,16 +147,18 @@ def copy_snapshot(root, output, repair=False):
         files = {name:checked(root, name) for name in manifest['files']}
     else:
         manifest, files = snapshot(root)
+    trusted = {root, output}
     for name, path in files.items():
         if repair and not name.startswith(PAYLOAD):
             continue
         dest = checked(output, name)
+        check_local(path, trusted)
+        if repair:
+            check_local(dest, trusted)
         if dest.exists() and repair:
             if file_digest(dest) != manifest['files'][name]:
                 raise ValueError('different local runtime file, move it aside before repair: ' + name)
             continue
-        if path.resolve() != path or (repair and dest.resolve() != dest):
-            raise ValueError('linked SDK entry: ' + name)
         dest.parent.mkdir(parents=True, exist_ok=True)
         with path.open('rb') as src, dest.open('xb') as target:
             shutil.copyfileobj(src, target)
@@ -160,7 +178,7 @@ def repair(root, workspace):
         raise ValueError('restore requires the original matching SDK and workspace')
     copy_snapshot(root, runtime, repair=True)
     for config in WORKSPACE_CONFIGS:
-        (runtime / 'base' / config / 'bin/.ready').unlink(missing_ok=True)
+        (runtime / 'base' / config / '.ready').unlink(missing_ok=True)
     restore(runtime)
     return manifest['snapshot']
 

@@ -23,7 +23,7 @@ class BuildProvenance(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix='nova origin ')
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve() / 'source'
-        for name in (*p.ROOT_FILES, 'engine/app/app.cpp', 'engine/core/a.h', 'engine/script/src/prelude.js',
+        for name in (*p.ROOT_FILES, 'engine/app/app.cpp', 'engine/core/a.h', 'lib/prelude.js',
                      'tools/flip/main.cpp', 'tools/mp4/main.cpp', 'tools/probe/main.cpp',
                      'third_party/nrd/CMakeLists.txt', 'third_party/nrd/Shaders/Shaders.cfg',
                      'third_party/sdl/src/lib.c', 'third_party/sdl/root.h', 'third_party/glue/extra.h'):
@@ -88,13 +88,13 @@ class BuildProvenance(unittest.TestCase):
         self.assertEqual(original['git_head'], self.git['git_head'])
         self.assertNotIn('nova.pdb', original['artifacts'])
         self.root = self.root.rename(self.root.with_name('relocated'))
-        for name in ('lib/nova/index.ts', 'lib/shaders/example.slang', 'engine/app/extra.slang',
+        for name in ('lib/prelude.js', 'lib/nova/index.ts', 'lib/shaders/example.slang', 'engine/app/extra.slang',
                      'third_party/sdl/examples/new.cpp', 'third_party/nrd/Shaders/NRDConfig.hlsli',
                      'third_party/sdl/CMakeFiles/probe.cpp', 'build/dev/CMakeFiles/temp.cpp'):
             self.put(name)
         self.assertEqual(self.inspect(), original)
         for name in ('third_party/sdl/root.h', 'third_party/glue/extra.h', 'third_party/sdl/src/lib.c',
-                     'engine/script/src/prelude.js', 'CMakePresets.json', 'VERSION'):
+                     'CMakePresets.json', 'VERSION'):
             path = self.root / name
             data = path.read_bytes()
             path.write_bytes(b'y')

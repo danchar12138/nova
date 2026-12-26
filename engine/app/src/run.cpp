@@ -1167,6 +1167,8 @@ int runProject(const std::vector<std::string>& args) {
         if (!options.packaged && options.entrySource == "override")
             script["configured_entry"] = options.configuredEntry;
         if (scriptHost) {
+            if (auto loaded = scriptHost->loadedScriptsJson(); !loaded.empty())
+                script["loaded"] = nlohmann::json::parse(loaded);
             if (auto reload = scriptHost->reloadJson(); !reload.empty())
                 script["reload"] = nlohmann::json::parse(reload);
         }

@@ -97,8 +97,7 @@ def _inputs(root, copies):
     files = set(ROOT_FILES)
     for prefix in ('engine', 'tools/flip', 'tools/mp4', 'tools/probe', 'third_party'):
         for path in _walk(root, prefix):
-            if (path.lower().endswith(NATIVE) or path.endswith(('/CMakeLists.txt', '/configure.raw', '/REVISION.txt'))
-                    or path == 'engine/script/src/prelude.js'):
+            if path.lower().endswith(NATIVE) or path.endswith(('/CMakeLists.txt', '/configure.raw', '/REVISION.txt')):
                 files.add(path)
     for folder in HEADERS:
         files.update(name for name in _walk(root, SDK + folder) if name.lower().endswith(NATIVE))

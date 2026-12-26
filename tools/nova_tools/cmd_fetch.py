@@ -24,6 +24,9 @@ def main(args):
     if args.sdk:
         from .release import package_sdk
         return summary('fetch', 'ok', EXIT_OK, **package_sdk(REPO))
+    from .release import inputs
+    for native in (False, True):
+        list(inputs(REPO, native))
     installed = restore(REPO) + restore_tools(REPO, ('msvc', 'clang'))
     return summary('fetch', 'ok', EXIT_OK, installed=installed, network=False)
 

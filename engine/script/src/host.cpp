@@ -30,9 +30,6 @@
 
 namespace nova::script {
 
-extern const char* const kPreludeChunks[];
-extern const size_t kPreludeChunkCount;
-
 namespace fs = std::filesystem;
 
 namespace {
@@ -143,6 +140,8 @@ struct Host::Impl {
     uint64_t loads = 0;
     int64_t lastLoadMs = 0;
     fs::path bundlePath;
+    std::string prelude;
+    nlohmann::json loadedScripts;
     bool pendingScript = false;
     uint64_t reloadAttempts = 0;
     nlohmann::json lastReload;
@@ -420,13 +419,29 @@ v8::MaybeLocal<v8::Value> runScript(Host::Impl& impl, const std::string& source,
     return result;
 }
 
+// Identity for comparing executed bytes across reloads, independent of disk edits after evaluation.
+std::string scriptId(std::string_view text) {
+    uint64_t value = 14695981039346656037ull;
+    for (unsigned char c : text) value = (value ^ c) * 1099511628211ull;
+    return std::format("{:016x}", value);
+}
+
 Result<void> bundleProject(Host::Impl& impl) {
     const HostConfig& cfg = impl.cfg;
     std::error_code ec;
     impl.bundlePath = (cfg.cacheDir / "main.js").lexically_normal();
     if (pak::mounted() && pak::mounted()->exists("main.js")) {
+        auto bytes = pak::mounted()->read("prelude.js");
+        if (!bytes || bytes.value().empty())
+            return makeError(err::SCRIPT_1, "missing packaged prelude.js");
+        impl.prelude.assign(bytes.value().begin(), bytes.value().end());
         log::info("script", "using the packaged script bundle");
         return {};
+    }
+    const auto preludePath = cfg.libDir / "prelude.js";
+    impl.prelude = readFile(preludePath);
+    if (impl.prelude.empty() || invalidUtf8(impl.prelude)) {
+        return makeError(err::SCRIPT_1, "missing, empty or invalid UTF-8: " + preludePath.string());
     }
     fs::create_directories(cfg.cacheDir, ec);
     fs::path entry = cfg.projectDir / cfg.entry;
@@ -523,9 +538,7 @@ bool createContext(Host::Impl& impl) {
     impl.hotData.Reset(isolate, hot);
     ctx->Global()->Set(ctx, fromUtf8(isolate, "__novaHotData"), hot).Check();
 
-    std::string prelude;
-    for (size_t i = 0; i < kPreludeChunkCount; ++i) prelude += kPreludeChunks[i];
-    std::string wrapped = "(function (native) {\n" + prelude + "\n})";
+    std::string wrapped = "(function (native) {\n" + impl.prelude + "\n})";
     v8::Local<v8::Value> fn;
     if (!runScript(impl, wrapped, "nova:prelude", "prelude").ToLocal(&fn) || !fn->IsFunction()) return false;
     v8::TryCatch tryCatch(isolate);
@@ -605,6 +618,10 @@ bool runBundle(Host::Impl& impl) {
             log::info("script", "wrote the V8 code cache ({} bytes) to {}", cache->length, out);
         }
     }
+    impl.loadedScripts = {{"prelude", pak::mounted() ? "nova-pak:///prelude.js" : "lib/prelude.js"},
+                          {"prelude_fnv1a64", scriptId(impl.prelude)},
+                          {"bundle", name},
+                          {"bundle_fnv1a64", scriptId(source)}};
     return true;
 }
 
@@ -897,6 +914,10 @@ uint64_t Host::requestReload() {
     }
     impl_->lastEvent = std::chrono::steady_clock::now();
     return impl_->reloadAttempts + 1;
+}
+
+std::string Host::loadedScriptsJson() const {
+    return impl_->faulted || !impl_->loads ? std::string{} : impl_->loadedScripts.dump();
 }
 
 std::string Host::reloadJson() const {
