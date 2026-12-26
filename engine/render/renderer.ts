@@ -48,6 +48,7 @@ import { AmbientOcclusion } from "./ao";
 import { Atmosphere, type ReferenceAtmosphereInputs } from "./atmosphere";
 import { VolumetricFog } from "./fog";
 import { PostResources, PostStack, type PhysicalCameraSettings, type PostContext, type PostEffect } from "./post";
+import { RenderTargetSet } from "./targets";
 import { ForwardHaze } from "./haze";
 import { LightGrid, MAX_CULLED_LIGHTS, type LightCullingMode } from "./lights";
 import { installDefaultPostEffects } from "./post/index";
@@ -653,22 +654,31 @@ export class Renderer {
     private autoExposureRequested = false;
     private readonly meteringRange: [number, number] = [1, 1];
     private meteringSpeed = 0;
-    private visibility!: GpuTexture;
-    private depth!: GpuTexture;
-    private hdr!: GpuTexture;
-    private canvas!: GpuTexture;
-    private canvasHdr: GpuTexture | null = null;
+    private readonly targets = new RenderTargetSet();
+    private get visibility(): GpuTexture { return this.targets.visibility; }
+    private set visibility(value: GpuTexture) { this.targets.visibility = value; }
+    private get depth(): GpuTexture { return this.targets.depth; }
+    private set depth(value: GpuTexture) { this.targets.depth = value; }
+    private get hdr(): GpuTexture { return this.targets.hdr; }
+    private set hdr(value: GpuTexture) { this.targets.hdr = value; }
+    private get motion(): GpuTexture { return this.targets.motion; }
+    private set motion(value: GpuTexture) { this.targets.motion = value; }
+    private get canvas(): GpuTexture { return this.targets.canvas; }
+    private set canvas(value: GpuTexture) { this.targets.canvas = value; }
+    private get canvasHdr(): GpuTexture | null { return this.targets.canvasHdr; }
+    private set canvasHdr(value: GpuTexture | null) { this.targets.canvasHdr = value; }
+    private get hudless(): GpuTexture | null { return this.targets.hudless; }
+    private set hudless(value: GpuTexture | null) { this.targets.hudless = value; }
+    private get hudlessHdr(): GpuTexture | null { return this.targets.hudlessHdr; }
+    private set hudlessHdr(value: GpuTexture | null) { this.targets.hudlessHdr = value; }
+    private get taaTextures(): GpuTexture[] { return this.targets.taaTextures; }
     private uiLayer: GpuTexture | null = null;
     private readonly uiFrameHooks = new Set<() => void>();
-    private hudless: GpuTexture | null = null;
-    private hudlessHdr: GpuTexture | null = null;
     private uiPipeline: UiComposite | null = null;
     /** SDR scene composition: blend encoded sRGB bytes (default), or decode both inputs and blend in linear light.
      * Attached UI documents follow this for overlaps unless overridden via UI.blendSpace or HDR is active.
      * HDR scene composition always uses linear light. Example: `renderer.uiBlendSpace = "linear"`. */
     uiBlendSpace: "encoded" | "linear" = "encoded";
-    private motion!: GpuTexture;
-    private taaTextures: GpuTexture[] = [];
     private temporalResolve?: TemporalResolve;
     private areaReduction?: AreaDownsample;
     private largeHistory?: GpuTexture[];
@@ -995,7 +1005,7 @@ export class Renderer {
         this.outputWidth = width;
         this.outputHeight = height;
         this.disposeRenderTargets();
-        this.canvas.dispose(); this.canvasHdr?.dispose(); this.hudless?.dispose(); this.hudlessHdr?.dispose(); this.hudless = this.hudlessHdr = null; this.taaTextures.forEach((t) => t.dispose());
+        this.targets.disposeOutput();
         this.scale = scale;
         this.updateRenderSize();
         this.createTargets();
@@ -1761,7 +1771,7 @@ export class Renderer {
         this.releaseCoverage();
         this.disposeLargeHistory();
         this.depthHistory?.depth.dispose(); this.depthHistory = undefined;
-        this.visibility.dispose(); this.depth.dispose(); this.hdr.dispose(); this.motion.dispose();
+        this.targets.disposeRenderTargets();
     }
 
     private disposed = false;
@@ -1877,7 +1887,10 @@ export class Renderer {
         this.shadows.dispose();
         this.fullSunMaps?.dispose();
         this.shadowReset?.dispose();
-        for (const t of [this.visibility, this.depth, this.depthHistory?.depth, this.hdr, this.canvas, this.canvasHdr, this.hudless, this.hudlessHdr, this.dfg, this.motion, ...this.taaTextures]) t?.dispose();
+        this.depthHistory?.depth.dispose();
+        this.depthHistory = undefined;
+        this.targets.dispose();
+        this.dfg.dispose();
         this.temporalResolve?.dispose();
         this.areaReduction?.dispose();
         this.disposeLargeHistory();
@@ -1925,43 +1938,34 @@ export class Renderer {
     }
 
     private historyPair(width: number, height: number): GpuTexture[] {
-        return [0, 1].map(i => createTexture({ width, height, format: "rgba16float", usage: TextureUsage.Storage | TextureUsage.Sampled, name: `nova taa ${i}` }));
+        return this.targets.historyPair(width, height);
     }
 
     private createTargets(): void {
-        this.createRenderTargets();
-        const w = this.width, h = this.height;
-        this.taaTextures = this.historyPair(w,h);
+        this.targets.createTargets(this.width, this.height, this.renderWidth, this.renderHeight, this.hdrOutput);
         this.taaReset = true;
-        this.canvas = createTexture({ width: w, height: h, format: "rgba8unorm", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova canvas" });
-        this.canvasHdr = this.hdrOutput ? createTexture({ width: w, height: h, format: "rgba16float", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova canvas hdr" }) : null;
     }
 
     private createVisibility(format = "rg32uint"): GpuTexture {
-        return createTexture({ width: this.renderWidth, height: this.renderHeight, format, usage: TextureUsage.RenderTarget | TextureUsage.Sampled, name: "nova visibility" });
+        return this.targets.createVisibility(this.renderWidth, this.renderHeight, format);
     }
 
     private createDepth(): GpuTexture {
-        return createTexture({ width: this.renderWidth, height: this.renderHeight, format: "depth32float", usage: TextureUsage.DepthStencil | TextureUsage.Sampled, name: "nova depth" });
+        return this.targets.createDepth(this.renderWidth, this.renderHeight);
     }
 
     private createHdr(): GpuTexture {
-        return createTexture({ width: this.renderWidth, height: this.renderHeight, format: "rgba16float",
-            usage: TextureUsage.Storage | TextureUsage.Sampled | TextureUsage.RenderTarget, name: "nova hdr" });
+        return this.targets.createHdr(this.renderWidth, this.renderHeight);
     }
 
     private createMotion(): GpuTexture {
-        return createTexture({ width: this.renderWidth, height: this.renderHeight, format: "rg16float",
-            usage: TextureUsage.Storage | TextureUsage.Sampled | TextureUsage.RenderTarget, name: "nova motion" });
+        return this.targets.createMotion(this.renderWidth, this.renderHeight);
     }
 
     private createRenderTargets(): void {
         // Resizing away and back restores dimensions, but the new attachments have never been drawn.
         this.pixelsReady = false;
-        this.visibility = this.createVisibility();
-        this.depth = this.createDepth();
-        this.hdr = this.createHdr();
-        this.motion = this.createMotion();
+        this.targets.createRenderTargets(this.renderWidth, this.renderHeight);
         this.taaReset = true;
     }
 
