@@ -499,7 +499,8 @@ export class Renderer {
     reflectionBounces = (renderConfig.extra.reflectionBounces as number | undefined) ?? 8;
     private reflectionCount = 1;
     /** Raster specular reflection samples (光追反射采样) per eligible opaque shading point, integer 1..64, default 1.
-     * A randomly shifted Hammersley set reduces glossy noise. Cost scales with count, spatial shading and
+     * Full spatial samples and perSample materials share one shifted Hammersley set across projections
+     * (空间采样、反射降噪). Shared coverage shades a centroid once. Cost scales with count, spatial shading and
      * {@link Renderer.reflectionBounces}. Hybrid, PT, hair paths and screen-space reflections are unaffected.
      * See {@link GraphicsSnapshot.reflectionSamples} for the submitted budget. No per-pixel hit guarantee.
      * @example renderer.reflectionSamples = 4;
@@ -511,10 +512,11 @@ export class Renderer {
         this.reflectionCount = count;
     }
     /**
-     * The sun's shadows are traced with one ray per pixel toward the solar disc (soft penumbrae from the sun's angular size, no shadow map,
+     * The sun's shadows are traced with one ray per opaque shading point toward the solar disc (soft penumbrae from the sun's angular size, no shadow map,
      * no distance cutoff) for opaque receivers. Meshes with `castShadow = false` do not block it. Forward draws use
      * full cascades independently. Off: cascaded shadow maps with PCSS.
      * Also enables opaque primary shadows for point, spot and rectangular lights with `castShadow`.
+     * Full and perSample spatial projections vary their shadow rays (软阴影采样). Shared centroids shade once.
      * Off: those lights illuminate without testing blockers. Does not disable secondary or reference visibility.
      */
     rayTracedShadows = (renderConfig.extra.rtShadows as boolean | undefined) ?? true;
@@ -3054,7 +3056,7 @@ export class Renderer {
         return pipeline;
     }
 
-    private runResolve(): void {
+    private runResolve(projectionIndex = 0): void {
         if (this.modeName === "reference") return;
         this.ensureDfg();
         this.environments.build();
@@ -3078,7 +3080,7 @@ export class Renderer {
             motion: this.motion.uav, dfg: this.dfg, linearClamp: this.linearClamp, env: this.envBuffer, exposureState: this.exposureState, shadow: this.shadows.dataBuffer,
             ao: this.aoActive ? this.ao.texture : this.dfg, flags: (layerChannels << 28) | (this.integrateSky ? 16384 : 0) | (this.sampleMaterialIds.size ? 8192 : 0) | (this.aoActive ? 1 : 0) | (this.reflectionsActive ? 2 : 0) | (this.traceActive && this.localShadowCasters ? 4 : 0) | (this.sunRayActive ? 8 : 0) | (this.ssrActive ? 16 : 0) | (this.currentSsr ? 32768 : 0) | (this.rtaoActive ? 32 : 0) | (this.rtGiActive ? 64 : 0) | (this.modeName === "pt" ? 128 : 0) | (sss ? SCREEN_SSS : 0) | (this.traceModels ? this.traceModels | (this.hairTraceHalf ? 1024 : 0) | (this.hairTraceReset ? 2048 : 0) | (Math.max(1, Math.min(255, Math.round(this.hairTracing.frames))) << 16) | ((this.hairTracing.stride - 1) << 24) : 0), aoPower: this.ao.intensity,
             ...(this.traceActive ? { tlas: this.accel.tlas } : {}),
-            size,
+            projection: [projectionIndex, this.shifts?.length ?? 1],
         };
         if (this.currentSsr) {
             // No reflection lookup, no projection advance, no history feedback into the source.
@@ -3232,7 +3234,7 @@ export class Renderer {
                     this.runVisibility();
                     this.runAo();
                     this.runLightCull();
-                    this.runResolve();
+                    this.runResolve(i);
                     this.runSss();
                 }
                 this.runSky(i);

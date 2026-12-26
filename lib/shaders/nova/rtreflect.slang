@@ -168,7 +168,7 @@ float4 traceReflectionSample(RtScene sc, float3 position, float3 geometricNormal
 // Average valid incoming radiance separately from ray coverage so rejected rays
 // keep exactly their share of the environment in the split-sum lighting pass.
 float4 traceReflectionEx(RtScene sc, float3 position, float3 geometricNormal, float3 normal, float3 viewDir, float roughness, float importance, uint2 pixel, FrameData f,
-                         DdgiData dd, RcView rc, Texture2D<float4> dfg, SamplerState samp, out float hitDistance)
+                         DdgiData dd, RcView rc, Texture2D<float4> dfg, SamplerState samp, out float hitDistance, uint2 projection = uint2(0, 1))
 {
     Rng rng = makeRng(pixel, f.frameIndex);
     float2 shift = float2(0, 0);
@@ -179,16 +179,21 @@ float4 traceReflectionEx(RtScene sc, float3 position, float3 geometricNormal, fl
     return traceReflectionSample(sc, position, geometricNormal, normal, viewDir, roughness, importance, shift, rng, f, dd, rc, dfg, samp, hitDistance);
 #else
     uint count = clamp(sc.env[0].reflectionSamples, 1u, 64u);
+    // Partition the same point set as a single count * projections dispatch. A shared random
+    // shift keeps each subset unbiased. Secondary rays use distinct streams even for mirrors.
+    uint first = projection.x * count;
+    float total = float(count) * float(projection.y);
     float4 sum = float4(0, 0, 0, 0);
     hitDistance = 1e4;
     [loop] for (uint i = 0; i < count; i++)
     {
         float2 u = shift;
-        if (i != 0)
+        uint path = first + i;
+        if (path != 0)
         {
-            float radical = float(reversebits(i)) * (1.0 / 4294967296.0);
-            u = frac(shift + float2(float(i) / float(count), radical));
-            rng = makeRng(pixel, f.frameIndex + i * 0x9e3779b9u);
+            float radical = float(reversebits(path)) * (1.0 / 4294967296.0);
+            u = frac(shift + float2(float(path) / total, radical));
+            rng = makeRng(pixel, f.frameIndex + path * 0x9e3779b9u);
         }
         float distance;
         float4 ray = traceReflectionSample(sc, position, geometricNormal, normal, viewDir, roughness, importance, u, rng, f, dd, rc, dfg, samp, distance);
@@ -303,7 +308,7 @@ float traceLightVisibility(RtScene sc, LightData light, float3 position, float3 
 /// Shadow visibility of the local lights that cast shadows (LightData.flags bit 1), with no cap on their number: see nova/lightshadow. The lights of
 /// the pixel's cluster that reach it are weighted by their contribution (the heaviest kShadowCandidates are kept); at most kLocalShadowRays rays go to the
 /// heavy ones and to stratified draws among the rest.
-LocalShadowSet traceLocalShadows(RtScene sc, float3 position, float3 geometricNormal, float3 normal, uint2 pixel, FrameData f, bool leaf)
+LocalShadowSet traceLocalShadows(RtScene sc, float3 position, float3 geometricNormal, float3 normal, uint2 pixel, FrameData f, bool leaf, uint projection = 0)
 {
     LocalShadowSet set = emptyShadowSet();
     set.active = 1u;
@@ -348,7 +353,7 @@ LocalShadowSet traceLocalShadows(RtScene sc, float3 position, float3 geometricNo
     }
     if (casters == 0)
         return set;
-    Rng rng = makeRng(pixel, f.frameIndex * 7u + 13u);
+    Rng rng = makeRng(pixel, f.frameIndex * 7u + 13u + projection * 0x9e3779b9u);
     if (casters <= kLocalShadowRays)
     {
         // Everything that reaches the pixel fits in the budget: trace every light (exact).
@@ -412,9 +417,9 @@ LocalShadowSet traceLocalShadows(RtScene sc, float3 position, float3 geometricNo
 
 /// Visibility (0 or 1) of the sun from a surface point by one shadow ray toward a random point of the solar disc: the penumbra follows the
 /// sun's angular size (the TAA or the upscaler averages the samples). Only instances that cast shadows block it.
-float traceSunShadow(RtScene sc, float3 position, float3 geometricNormal, uint2 pixel, FrameData f)
+float traceSunShadow(RtScene sc, float3 position, float3 geometricNormal, uint2 pixel, FrameData f, uint projection = 0)
 {
-    Rng rng = makeRng(pixel, f.frameIndex * 5u + 3u);
+    Rng rng = makeRng(pixel, f.frameIndex * 5u + 3u + projection * 0x9e3779b9u);
     float3 axis = f.sunDirection.xyz;
     float cosMax = cos(max(f.sunDirection.w, 1e-4));
     float3 t, bt;

@@ -1,4 +1,4 @@
-import { AmbientLight, Atmosphere, BufferAttribute, BufferUsage, Color, CoverageSamples, DataTexture, HairMaterial, InstancedMesh, MeshPhysicalMaterial, SceneAccel, ScreenSpaceReflections, SkinMaterial, Mesh, MeshBasicMaterial, MeshStandardMaterial, PointLight,
+import { AmbientLight, Atmosphere, BufferAttribute, BufferUsage, Color, CoverageSamples, DataTexture, DirectionalLight, DoubleSide, HairMaterial, InstancedMesh, MeshPhysicalMaterial, SceneAccel, ScreenSpaceReflections, SkinMaterial, Mesh, MeshBasicMaterial, MeshStandardMaterial, PointLight,
     type GpuTexture, type PostContext, PostEffect, OrthographicCamera, PerspectiveCamera, PlaneGeometry, Renderer, Scene, SpatialResolve, TextureUsage,
     createBuffer, createComputePipeline, createTexture } from "nova";
 import { expect, it } from "nova/test";
@@ -560,9 +560,68 @@ it("exact graphics > raster reflection samples reduce variance while preserving 
         expect(one.variance).toBeGreaterThan(.001);
         expect(multi.variance).toBeLessThan(one.variance * .25);
         for (const trial of [one,multi]) expect(Math.abs(trial.energy / full.energy - .5)).toBeLessThan(.025);
-        r.rayTracedReflections = false; r.render(scene,camera);
+        // Four projections used to repeat the same ray. Both variants should now approach
+        // the variance of four paths at one shading point, including repeated shifts.
+        const four = await measure(4), shifts = SpatialResolve.rotated4();
+        for (const pattern of [shifts, shifts.map(() => [0,0] as const)]) {
+            for (const aa of [pattern, {coverage:pattern, perSample:[mirror.material]}]) {
+                r.antialiasing = aa;
+                const spatial = await measure(1), combined = await measure(2);
+                expect(spatial.variance).toBeLessThan(four.variance * 1.2);
+                expect(combined.variance).toBeLessThan(multi.variance * 1.25);
+                for (const trial of [spatial,combined]) expect(Math.abs(trial.energy / full.energy - .5)).toBeLessThan(.025);
+            }
+        }
+        r.antialiasing = {coverage:shifts};
+        const shared = await measure(1);
+        expect(shared.variance).toBeGreaterThan(one.variance * .85);
+        r.reflectionSamples = 8; r.rayTracedReflections = false; r.render(scene,camera);
         expect(r.graphicsSnapshot()!.reflectionSamplesRequested).toBe(8);
         expect(r.graphicsSnapshot()!.reflectionSamples).toBe(null);
+    } finally { r.dispose(); }
+});
+
+it("exact graphics > spatial projections trace distinct shadow rays for the sun and local lights", async () => {
+    if (!SceneAccel.supported) return;
+    const r = view(), scene = new Scene(), camera = new PerspectiveCamera(8,1,.01,20);
+    r.rayTracedReflections = r.ssr.enabled = false; r.rayTracedShadows = true;
+    const surface = new MeshPhysicalMaterial({color:0xffffff,roughness:1,specularIntensity:0});
+    const receiver = new Mesh(new PlaneGeometry(2,2),surface);
+    receiver.receiveShadow = true;
+    const blocker = new Mesh(new PlaneGeometry(4,4), new MeshBasicMaterial({side:DoubleSide}));
+    blocker.castShadow = blocker.rayOnly = true; blocker.position.set(2,0,1);
+    const sun = new DirectionalLight(0xffffff,Math.PI), lamp = new PointLight(0xffffff,4*Math.PI);
+    sun.angularSize = .4; lamp.radius = .4;
+    camera.position.z = 3; scene.add(receiver,blocker);
+    // An edge through the light's center casts a symmetric penumbra. Hold projection
+    // offsets fixed so only independent visibility samples can reduce its noise.
+    const equal = Array.from({length:4}, () => [0,0] as const);
+    async function measure() {
+        let total = 0, loss = 0;
+        for (let i=0;i<8;i++) {
+            r.render(scene,camera);
+            const rgb = await linearSceneRgb(r);
+            for (let y=0;y<32;y++) for (let x=14;x<18;x++) {
+                const value = rgb[3*(y*32+x)]!;
+                total += value; loss += (value-.5)**2;
+            }
+        }
+        return {mean:total/1024, loss:loss/1024};
+    }
+    try {
+        for (const light of [sun,lamp]) {
+            light.castShadow = true; light.position.z = 2; scene.add(light);
+            r.antialiasing = "none";
+            const one = await measure();
+            expect(one.loss).toBeGreaterThan(.15);
+            for (const aa of [equal,{coverage:equal,perSample:[surface]}]) {
+                r.antialiasing = aa;
+                const spatial = await measure();
+                expect(Math.abs(spatial.mean-.5)).toBeLessThan(.06);
+                expect(spatial.loss).toBeLessThan(one.loss*.4);
+            }
+            scene.remove(light);
+        }
     } finally { r.dispose(); }
 });
 

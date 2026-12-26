@@ -63,9 +63,12 @@ struct Params
 #endif
     uint flags;   // bit 8: screen space subsurface scattering of skin (nova/sss; rasterizer and hybrid), bit 7: path tracing (mode=pt: the indirect light and the reflections are multi bounce paths, nova/ptcore), bit 6: ray traced diffuse global illumination on (hybrid), bit 5: ray traced ambient occlusion on (hybrid), bit 0: ambient occlusion on, bit 1: ray traced reflections on, bit 2: ray traced local light shadows on, bit 3: ray traced sun shadows on, bit 4: screen space reflections on
     float aoPower;
-    uint2 size;
+    uint2 projection; // spatial shading ordinal and count (coverage gets the ordinal from the mask)
 };
 ConstantBuffer<Params> p : register(b0);
+
+// FrameData already owns the render dimensions. Keep the parameter block at 128 bytes.
+uint2 renderSize() { return uint2(p.frame[0].screen.xy); }
 
 // Compile time variants of the mode (Renderer.resolvePipelineFor): the pass is one of the heaviest of the frame, and a kernel pays the registers of its largest path, so
 // a mode only compiles what it can run. NOVA_RASTER: the rasterizer (no denoiser table, no path tracing, no ray traced diffuse GI or AO, no radiance cache);
@@ -229,7 +232,7 @@ RWTexture2D<float4> hairHistoryTexture() { return DescriptorHandle<RWTexture2D<f
 float3 hairAccumulate(uint2 id, float3 radiance, float viewZ, float2 motionUv)
 {
     RWTexture2D<float4> h = hairHistoryTexture();
-    uint w = p.size.x;
+    uint w = renderSize().x;
     bool right = (p.flags & 1024u) != 0;
     uint cur = right ? w : 0u;
     uint prev = right ? 0u : w;
@@ -239,8 +242,8 @@ float3 hairAccumulate(uint2 id, float3 radiance, float viewZ, float2 motionUv)
     float3 result = radiance;
     if ((p.flags & 2048u) == 0)
     {
-        int2 q = int2(floor(float2(id) + 0.5 + motionUv * float2(p.size)));
-        if (all(q >= int2(0, 0)) && all(q < int2(p.size)))
+        int2 q = int2(floor(float2(id) + 0.5 + motionUv * float2(renderSize())));
+        if (all(q >= int2(0, 0)) && all(q < int2(renderSize())))
         {
             float4 old = h[uint2(prev + uint(q.x), uint(q.y))];
             float oldCount = floor(old.a / 65536.0);
@@ -266,7 +269,7 @@ bool hairTraceSelected(uint2 id, uint frameIndex, float2 motionUv)
         return true;
     uint2 b = id / uint2(8u, 4u);
     uint phase = ((b.x * 73856093u) ^ (b.y * 19349663u)) >> 8;
-    float2 m = motionUv * float2(p.size);
+    float2 m = motionUv * float2(renderSize());
     uint k = dot(m, m) > 1.0 ? max(stride / 2u, 1u) : stride;
     return ((frameIndex + phase) % k) == 0u;
 }
@@ -279,13 +282,13 @@ bool hairCarry(uint2 id, float viewZ, float2 motionUv, out float3 result)
     if ((p.flags & 2048u) != 0)
         return false;
     RWTexture2D<float4> h = hairHistoryTexture();
-    uint w = p.size.x;
+    uint w = renderSize().x;
     bool right = (p.flags & 1024u) != 0;
     uint cur = right ? w : 0u;
     uint prev = right ? 0u : w;
     float z = abs(viewZ);
-    int2 q = int2(floor(float2(id) + 0.5 + motionUv * float2(p.size)));
-    if (any(q < int2(0, 0)) || any(q >= int2(p.size)))
+    int2 q = int2(floor(float2(id) + 0.5 + motionUv * float2(renderSize())));
+    if (any(q < int2(0, 0)) || any(q >= int2(renderSize())))
         return false;
     float4 old = h[uint2(prev + uint(q.x), uint(q.y))];
     float oldCount = floor(old.a / 65536.0);
@@ -304,7 +307,7 @@ void giWriteEmpty(uint table, uint2 id)
 {
     RWStructuredBuffer<uint4> resB = DescriptorHandle<RWStructuredBuffer<uint4>>(uint2(hybridSlot(table, kHybridGiReservoirs), 0));
     RWStructuredBuffer<uint4> geoB = DescriptorHandle<RWStructuredBuffer<uint4>>(uint2(hybridSlot(table, kHybridGiReceivers), 0));
-    uint index = id.y * p.size.x + id.x;
+    uint index = id.y * renderSize().x + id.x;
     giStore(resB, index, giEmpty());
     GiGeo g;
     g.pos = float3(0, 0, 0); g.n = float3(0, 0, 1); g.init = float3(0, 0, 0); g.scale = float3(0, 0, 0); g.valid = 0u;
@@ -326,14 +329,14 @@ void hybridWriteEmpty(uint table, uint2 id)
     hybridUav(table, kHybridGuideNormal)[id] = float4(0, 0, 1, 1);
 }
 
-void resolveSample(uint3 id, FrameData f, uint2 vis, float2 pixelNdc, out float4 radiance, out float2 velocity, out float axialDepth)
+void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pixelNdc, out float4 radiance, out float2 velocity, out float axialDepth)
 {
     axialDepth = 0;
     velocity = 0;
     uint hy = hybridTableOf();
 #ifdef NOVA_TRACE_ACCUM
     if (hairTraceOn() || skinTraceOn())
-        hairHistoryTexture()[uint2(((p.flags & 1024u) != 0 ? p.size.x : 0u) + id.x, id.y)] = float4(0, 0, 0, 0);   // pixels that are not hair leave no history
+        hairHistoryTexture()[uint2(((p.flags & 1024u) != 0 ? renderSize().x : 0u) + id.x, id.y)] = float4(0, 0, 0, 0);   // pixels that are not hair leave no history
 #endif
     float exposure = sceneExposure(f, p.exposureState);
 #ifdef NOVA_LOOK_DATA
@@ -564,17 +567,17 @@ void resolveSample(uint3 id, FrameData f, uint2 vis, float2 pixelNdc, out float4
         shadowScene.tlas = p.tlas;
         shadowScene.linearClamp = p.linearClamp;
         if (localShadowsPossible() && (p.flags & 4u) != 0 && (ss.instanceFlags & kInstanceSkipLocalShadow) == 0)
-            lightShadow = traceLocalShadows(shadowScene, position, geometricNormal, s.normal, id.xy, f, s.model == kModelLeaf);
+            lightShadow = traceLocalShadows(shadowScene, position, geometricNormal, s.normal, id.xy, f, s.model == kModelLeaf, projection.x);
         if ((p.flags & 8u) != 0 && f.sunRadiance.w > 0.0 && (ss.instanceFlags & kInstanceReceiveShadow) != 0)
         {
             if (isHairModel(s.model))
             {
                 // A fibre does not shadow itself: the ray starts outside its cylinder (nova/rtscene hairRayOrigin).
                 float3 hairOrigin = hairRayOrigin(position, s.tangent, s.modelParams.w, f.sunDirection.xyz);
-                sunRay = traceSunShadow(shadowScene, hairOrigin, normalize(hairOrigin - position), id.xy, f);
+                sunRay = traceSunShadow(shadowScene, hairOrigin, normalize(hairOrigin - position), id.xy, f, projection.x);
             }
             else
-                sunRay = traceSunShadow(shadowScene, position, sunOffsetNormal(s, f.sunDirection.xyz), id.xy, f);
+                sunRay = traceSunShadow(shadowScene, position, sunOffsetNormal(s, f.sunDirection.xyz), id.xy, f, projection.x);
             // Casters outside the acceleration structure (Mesh.traced = false: vegetation) are only in the cascaded shadow maps, which then
             // hold nothing else (ShadowData is empty when the maps are off): the sun is visible when both agree.
             ShadowData sd = p.shadow[0];
@@ -611,7 +614,7 @@ void resolveSample(uint3 id, FrameData f, uint2 vis, float2 pixelNdc, out float4
             reflection = ptSpecular(sc, position, geometricNormal, s.normal, viewDir, s.roughness, id.xy, f, rtDfg, rtSampler, p.env[0].ptBounces - 1u, makeRcView(), reflectionDistance);
         else
 #endif
-            reflection = traceReflectionEx(sc, position, geometricNormal, s.normal, viewDir, s.roughness, reflectionImportance(s, viewDir), id.xy, f, rtDdgi[0], makeRcView(), rtDfg, rtSampler, reflectionDistance);
+            reflection = traceReflectionEx(sc, position, geometricNormal, s.normal, viewDir, s.roughness, reflectionImportance(s, viewDir), id.xy, f, rtDdgi[0], makeRcView(), rtDfg, rtSampler, reflectionDistance, projection);
         if (hy == kInvalid && !hairTraced)
             reflection.a *= 1.0 - smoothstep(0.5, 0.65, s.roughness);   // rough surfaces fade to the probes and the environment
     }
@@ -725,8 +728,8 @@ void resolveSample(uint3 id, FrameData f, uint2 vis, float2 pixelNdc, out float4
                 g.pos = position; g.n = s.normal; g.init = giSample.rgb; g.scale = hs.diffuseAlbedo * s.occlusion; g.valid = 1u;
                 RWStructuredBuffer<uint4> resB = DescriptorHandle<RWStructuredBuffer<uint4>>(uint2(hybridSlot(hy, kHybridGiReservoirs), 0));
                 RWStructuredBuffer<uint4> geoB = DescriptorHandle<RWStructuredBuffer<uint4>>(uint2(hybridSlot(hy, kHybridGiReceivers), 0));
-                giStore(resB, id.y * p.size.x + id.x, r);
-                giStoreGeo(geoB, id.y * p.size.x + id.x, g);
+                giStore(resB, id.y * renderSize().x + id.x, r);
+                giStoreGeo(geoB, id.y * renderSize().x + id.x, g);
             }
             else
                 giWriteEmpty(hy, id.xy);
@@ -821,8 +824,8 @@ void resolveSample(uint3 id, FrameData f, uint2 vis, float2 pixelNdc, out float4
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
-    if (any(id.xy >= p.size)) return;
     FrameData f = p.frame[0];
+    if (any(id.xy >= uint2(f.screen.xy))) return;
     float2 ndcPerPixel = f.screen.zw * float2(2, -2);
     float2 center = (float2(id.xy) + 0.5) * ndcPerPixel + float2(-1, 1);
     float4 color;
@@ -851,7 +854,10 @@ void main(uint3 id : SV_DispatchThreadID)
             if (split) g = takeCoverageSample(samples, group);
             // Frame matrices belong to the last projection. The first iteration always includes it.
             float2 ndc = center + (f.jitter.xy - g.shiftPx) * ndcPerPixel;
-            resolveSample(id, f, g.surface, ndc, color, motion, axialDepth);
+            // A centroid represents a single shading event. Individual projections use their
+            // original ordinal, even for a singleton triangle or a non-contiguous group.
+            uint2 projection = countbits(g.mask) == 1 ? uint2(firstbithigh(g.mask), samples[0].count) : uint2(0, 1);
+            resolveSample(id, projection, f, g.surface, ndc, color, motion, axialDepth);
             // Fog each visible surface before averaging. The sky pass handles atmospheric sky separately.
             if ((p.flags & 0x40000000u) != 0 && (g.surface.x != 0 || (p.flags & 16384u) == 0))
                 color.rgb = hazeRadiance(p.env[0].haze, p.linearClamp, color.rgb, axialDepth,
@@ -887,7 +893,7 @@ void main(uint3 id : SV_DispatchThreadID)
         hdr[id.xy] = sum / float(samples[0].count);
     }
 #else
-    resolveSample(id, f, p.visibility.Load(int3(id.xy, 0)), center, color, motion, axialDepth);
+    resolveSample(id, p.projection, f, p.visibility.Load(int3(id.xy, 0)), center, color, motion, axialDepth);
     p.output[id.xy] = color;
 #ifndef NOVA_LOOK_DATA
     p.motion[id.xy] = motion;
