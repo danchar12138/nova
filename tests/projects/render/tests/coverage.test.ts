@@ -461,3 +461,43 @@ it("exact graphics > camera transmission switches between forward and ray hits w
         expect(Math.max(...await linearSceneRgb(r))).toBe(0);
     } finally { r.dispose(); }
 });
+
+it("accumulation view > traced hair and skin retain radiance across exposure, blackouts and skipped blocks", async () => {
+    if (!SceneAccel.supported) return;
+    const scene = new Scene(), camera = new PerspectiveCamera(2,1,.001,10);
+    camera.position.z = 1;
+    const baseColor = new Color(.1,.1,.1);
+    const panel = new Mesh(new PlaneGeometry(1,3),new HairMaterial({baseColor}));
+    scene.add(panel);
+    for (const mode of ["raster","hybrid"] as const) {
+        const r = view();
+        try {
+            r.mode = mode;
+            r.antialiasing = {jitter:[0,0],temporalBlend:1}; // isolate the material history from TAA
+            r.rayTracedReflections = true;
+            r.hairTracing.enabled = r.hairTracing.skin = true;
+            r.radianceCache.enabled = false;
+            const materials = [new HairMaterial({baseColor}), new SkinMaterial({baseColor,subsurfaceColor:baseColor})];
+            for (const material of materials) for (const fraction of [1,.25]) {
+                panel.material = material;
+                material.emissionLuminance = 1;
+                r.hairTracing.maxPixelFraction = fraction;
+                r.resetTemporal();
+                r.autoExposure = false;
+                for (const fixed of [1,4,0,1,.25]) {
+                    r.toneMappingExposure = fixed;
+                    r.render(scene,camera);
+                    expect(r.graphicsSnapshot()?.tracedMaterials).toEqual([material instanceof HairMaterial ? "hair" : "skin/eye"]);
+                    expect(r.hairTracing.stride).toBe(1/fraction);
+                    expect((await linearSceneRgb(r)).every(x => x === fixed)).toBe(true);
+                }
+                r.toneMappingExposure = 1;
+                r.autoExposure = true; r.autoExposureRange = [4,4];
+                for (const expected of [1,4]) {
+                    r.render(scene,camera);
+                    expect((await linearSceneRgb(r)).every(x => x === expected)).toBe(true);
+                }
+            }
+        } finally { r.dispose(); }
+    }
+});

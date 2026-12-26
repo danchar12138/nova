@@ -1150,6 +1150,39 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
         self.assertFalse((Path(absent['dir']) / 'mix.wav').exists())
         self.assertIsNone(absent['audio'])
 
+    def test_live_frame_read_retries_a_brief_lock_but_not_replacement_or_cancellation(self):
+        media = record.media_process
+        folder = self.root / 'media'
+        folder.mkdir()
+        publish_frame(folder, 1, 240)
+        path = folder / 'frame-0001.png'
+        original = media.submitted_frame(path)
+        live = media.LiveVideo('unused', folder, 60, 1, auto=False, may_mux=True)
+        live.capture_finished(0)
+        locked = PermissionError(13, 'locked', str(path))
+        with patch.object(media, 'file_digest', side_effect=[locked, original[-1]]) as digest:
+            live._feed(StringIO(), live.cancel)
+            self.assertEqual(digest.call_count, 2)
+            self.assertEqual(live.stamps, [original])
+        with patch.object(media, 'file_digest', side_effect=locked) as digest, \
+                patch.object(live.cancel, 'wait', return_value=False):
+            with self.assertRaisesRegex(PermissionError, 'frame-0001.png'):
+                live._feed(StringIO(), live.cancel)
+            self.assertLessEqual(digest.call_count, 7)
+
+        def replace_during_wait(_delay):
+            path.write_bytes(b'changed')
+            return False
+
+        with patch.object(media, 'file_digest', side_effect=locked), \
+                patch.object(live.cancel, 'wait', side_effect=replace_during_wait):
+            with self.assertRaisesRegex(OSError, 'changed.*frame 1'):
+                live._feed(StringIO(), live.cancel)
+        with patch.object(media, 'frame_stamp', side_effect=locked), patch.object(live.cancel, 'wait', return_value=True):
+            with self.assertRaisesRegex(OSError, 'capture stopped'):
+                live._wait(1, live.cancel)
+        self.assertEqual(live.stamps, [original])
+
     @unittest.skipUnless(record.exe_path().with_name('nova_mp4.exe').is_file(), 'build nova_mp4 first')
     def test_live_capture_waits_for_numeric_order_and_rejects_changed_inputs(self):
         import time

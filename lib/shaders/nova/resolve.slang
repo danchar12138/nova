@@ -222,6 +222,7 @@ bool skinTraceOn()
 #ifdef NOVA_TRACE_ACCUM
 RWTexture2D<float4> hairHistoryTexture() { return DescriptorHandle<RWTexture2D<float4>>(uint2(p.env[0].hairHistory, 0)); }
 
+/// Store scene radiance before exposure, including frames reused by hairCarry.
 /// Averages the traced radiance of a hair pixel over frames: the history (rgb, count * 65536 + view distance in mm) of the pixel this one was at last frame is blended in
 /// with the weight 1 / count while its view distance agrees. Strands are thin: the denoisers would average them with their surroundings, this keeps the structure.
 float3 hairAccumulate(uint2 id, float3 radiance, float viewZ, float2 motionUv)
@@ -452,7 +453,7 @@ void resolveSample(uint3 id, FrameData f, uint2 vis, float2 pixelNdc, out float4
 #endif
     // Skin: the irradiance is blurred by the screen space subsurface scattering pass (the wrap approximation of nova/pbr is off then).
     bool sssSkin = sssPossible() && s.model == kModelSkin && s.subsurface > 0.0 && s.transmission <= 0.0;
-    // Traced skin (renderer.tracedCharacter.skin): the camera path of the path tracer with its random walk through the skin, averaged over frames, instead of the blur.
+    // Traced skin (renderer.hairTracing.skin): the camera path of the path tracer with its random walk through the skin, averaged over frames, instead of the blur.
     bool skinTraceThis = skinTraceOn() && ((s.model == kModelSkin && s.transmission <= 0.0) || isEyeModel(s.model));
     if (skinTraceThis)
         sssSkin = false;
@@ -486,8 +487,9 @@ void resolveSample(uint3 id, FrameData f, uint2 vis, float2 pixelNdc, out float4
             float ksFirst;
             float3 ksDir = normalize(position - f.cameraPosition.xyz);
             float3 ksRadiance = ptClampFireflies(ptPath(ks, f.cameraPosition.xyz, ksDir, ksRng, f, max(p.env[0].ptBounces, kPtSkinMinBounces), true, ksDfg, ksSampler, makeRcView(), ksFirst), f);
-            ksColor = hairAccumulate(id.xy, ksRadiance * exposure, ksViewZ, motionUv);
+            ksColor = hairAccumulate(id.xy, ksRadiance, ksViewZ, motionUv);
         }
+        ksColor *= exposure;
         if (hy != kInvalid)
         {
             if (hybridSlot(hy, kHybridGiReservoirs) != kInvalid)
@@ -725,7 +727,7 @@ void resolveSample(uint3 id, FrameData f, uint2 vis, float2 pixelNdc, out float4
         if (hairTraceThis)
         {
             // The whole traced strand lighting is averaged over frames here and bypasses the denoiser (emission): its noise is per strand, not per surface.
-            hs.emission = hairAccumulate(id.xy, diffuse + specular + hs.emission * exposure, viewZ, motionUv) / exposure;
+            hs.emission = hairAccumulate(id.xy, hs.diffuse + hs.specular + hs.emission, viewZ, motionUv);
             diffuse = float3(0, 0, 0);
             specular = float3(0, 0, 0);
         }
@@ -779,7 +781,7 @@ void resolveSample(uint3 id, FrameData f, uint2 vis, float2 pixelNdc, out float4
     }
 #ifdef NOVA_HAIR_TRACE
     if (hairTraceThis)
-        color = hairAccumulate(id.xy, color * exposure, -mul(f.view, float4(position, 1.0)).z, motionUv) / exposure;
+        color = hairAccumulate(id.xy, color, -mul(f.view, float4(position, 1.0)).z, motionUv);
 #endif
     radiance = float4(color * exposure, 1.0);
 }

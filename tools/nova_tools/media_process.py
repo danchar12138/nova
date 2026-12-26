@@ -129,11 +129,26 @@ class LiveVideo:
     def _path(self, n):
         return self.folder / f'frame-{n:04d}.png'
 
+    def _read_frame(self, n, done, read, *args, expected=None):
+        # A published PNG can still be briefly locked on Windows. Never resubmit a frame,
+        # restart the encoder or accept a different file while waiting for read access.
+        path = self._path(n)
+        for attempt in range(7):
+            try:
+                if attempt and expected is not None and frame_stamp(path) != expected:
+                    raise OSError(f'capture changed while waiting at frame {n}')
+                return read(path, *args)
+            except PermissionError:
+                if attempt == 6:
+                    raise
+                if self.cancel.is_set() or done.wait(.005 * (1 << attempt)):
+                    raise OSError('capture stopped')
+
     def _wait(self, n, done):
         path = self._path(n)
         while not self.cancel.is_set():
             closed = self.closed.is_set()
-            stamp = frame_stamp(path)
+            stamp = self._read_frame(n, done, frame_stamp)
             if stamp:
                 return stamp
             if closed:
@@ -146,16 +161,18 @@ class LiveVideo:
         with pipe:
             for n in range(1, self.frames + 1):
                 stamp = self._wait(n, done)
-                self.stamps.append(submitted_frame(self._path(n), stamp) if self.may_mux else stamp)
+                if self.may_mux:
+                    stamp = self._read_frame(n, done, submitted_frame, stamp, expected=stamp)
+                self.stamps.append(stamp)
                 if self.started is None:
                     self.started = time.monotonic()
                 pipe.write('F')
                 pipe.flush()
 
     def _encode(self):
-        self._wait(1, self.cancel)
+        first = self._wait(1, self.cancel)
         if self.auto:
-            width, height = png_size(self._path(1))
+            width, height = self._read_frame(1, self.cancel, png_size, expected=first)
             if width * height < MIN_FRAME_PIXELS or width * height * self.frames < MIN_TOTAL_PIXELS:
                 return None
         proc, counters = run_media(self.command, self.folder, 'MP4 video', feed=self._feed, cancel=self.cancel)
@@ -174,6 +191,6 @@ class LiveVideo:
         if len(self.stamps) != self.frames:
             raise OSError('live video did not consume the complete sequence')
         for i, stamp in enumerate(self.stamps, 1):
-            if stamp[:3] != frame_stamp(self._path(i)):
+            if stamp[:3] != self._read_frame(i, self.cancel, frame_stamp):
                 raise OSError(f'capture changed after video submission at frame {i}')
         return result
