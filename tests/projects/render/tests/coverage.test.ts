@@ -517,6 +517,55 @@ it("exact graphics > camera features follow the first draw, reflection switches 
     } finally { r.dispose(); clean.dispose(); }
 });
 
+it("exact graphics > raster reflection samples reduce variance while preserving half-plane energy", async () => {
+    const r = view(), scene = new Scene(), camera = new PerspectiveCamera(45,1,.01,40);
+    try {
+        expect(r.reflectionSamples).toBe(1);
+        for (const count of [0, 1.5, 65, NaN, Infinity]) {
+            expect(() => { r.reflectionSamples = count; }).toThrow("reflectionSamples");
+            expect(r.reflectionSamples).toBe(1);
+        }
+        if (!SceneAccel.supported) return;
+        r.antialiasing = "none"; r.ssr.enabled = r.rayTracedShadows = false;
+        r.rayTracedReflections = true;
+        // Reflection of a white half-plane across a symmetric footprint. Its integrated
+        // energy must be half the full-plane control, independent of the lobe width.
+        const mirror = new Mesh(new PlaneGeometry(8,8),new MeshStandardMaterial({color:0xffffff,metalness:1,roughness:.44}));
+        const source = new Mesh(new PlaneGeometry(2000,2000),new MeshBasicMaterial({color:0xffffff}));
+        source.rayOnly = true; source.rotation.y = Math.PI; source.position.z = 6;
+        camera.position.z = 3; scene.background = new Color(0); scene.add(mirror,source);
+        async function measure(samples: number) {
+            r.reflectionSamples = samples;
+            let energy = 0, variance = 0;
+            const sum = new Float64Array(32*32), square = new Float64Array(sum.length);
+            for (let frame = 0; frame < 12; frame++) {
+                r.render(scene,camera);
+                expect(r.graphicsSnapshot()!.reflectionSamples).toBe(samples);
+                const rgb = await linearSceneRgb(r);
+                for (let j=0; j<sum.length; j++) {
+                    const x = rgb[j*3]!;
+                    sum[j] += x; square[j] += x*x;
+                }
+            }
+            for (let j=0; j<sum.length; j++) {
+                const mean = sum[j]! / 12;
+                energy += mean; variance += square[j]! / 12 - mean*mean;
+            }
+            return {energy:energy / sum.length, variance:variance / sum.length};
+        }
+        const full = await measure(8);
+        source.position.x = 1000;
+        const one = await measure(1), multi = await measure(8);
+        expect(full.energy).toBeGreaterThan(.2);
+        expect(one.variance).toBeGreaterThan(.001);
+        expect(multi.variance).toBeLessThan(one.variance * .25);
+        for (const trial of [one,multi]) expect(Math.abs(trial.energy / full.energy - .5)).toBeLessThan(.025);
+        r.rayTracedReflections = false; r.render(scene,camera);
+        expect(r.graphicsSnapshot()!.reflectionSamplesRequested).toBe(8);
+        expect(r.graphicsSnapshot()!.reflectionSamples).toBe(null);
+    } finally { r.dispose(); }
+});
+
 it("exact graphics > camera transmission switches between forward and ray hits with reflections disabled", async () => {
     if (!SceneAccel.supported) return;
     const r = view(), camera = new PerspectiveCamera(55,1,.01,20), scene = new Scene();

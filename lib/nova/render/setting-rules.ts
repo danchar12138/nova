@@ -4,6 +4,8 @@ const float = { type: "float32" } as const;
 const positive = { ...float, positive: true } as const;
 const nonnegative = { ...float, min: 0 } as const;
 const integer = (min: number, max = 0xffffffff, multiple = 1) => ({ type: "integer" as const, min, max, multiple });
+/** @internal Maximum raster paths per shaded surface in one resolve dispatch. */
+export const reflectionSampleRule = integer(1, 64);
 const streaming = {
     enabled: flag, backend: { choices: ["auto", "cpu", "directstorage"] },
     maxLoadsPerFrame: integer(0), maxPending: integer(0), maxUploadsPerFrame: integer(0), evictAfterFrames: integer(0),
@@ -97,6 +99,11 @@ export function groupErrors(group: RenderGroup, options: unknown, live = false) 
  */
 export function projectErrors(render: Record<string, unknown>) {
     const issues: { group: string; key: string; message: string; lookup: string }[] = [];
+    if (Object.hasOwn(render, "reflectionSamples")) {
+        const problem = settingError(reflectionSampleRule, render.reflectionSamples);
+        if (problem) issues.push({ group: "reflectionSamples", key: "", message: `render.reflectionSamples ${problem}`,
+            lookup: "nova.json.render.reflectionSamples" });
+    }
     for (const group of Object.keys(renderGroups) as RenderGroup[]) if (Object.hasOwn(render, group)) {
         checkGroup(group, render[group], (key, problem) => {
             const path = `render.${group}`, field = key ? `${path}.${key}` : path;

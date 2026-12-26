@@ -1,5 +1,5 @@
-// nova/rtreflect: ray traced specular reflections for the resolve pass (DXR inline ray queries). One ray per pixel, sampled from the
-// GGX visible normal distribution, returns the incoming radiance along it; the lighting multiplies it with the split sum DFG term.
+// nova/rtreflect: ray traced specular reflections for the resolve pass (DXR inline ray queries). Raster samples per shaded surface use the
+// GGX visible normal distribution. Lighting multiplies valid incoming radiance by the split-sum DFG term.
 import nova.common;
 import nova.pbr;
 import nova.envlight;
@@ -135,21 +135,17 @@ float reflectionImportance(Surface s, float3 viewDir)
     return saturate(luminance(f0 + (1.0 - f0) * k));
 }
 
-/// Incoming radiance from the reflection direction (rgb) and the weight of the result (a: 0 when no usable ray exists): one GGX visible normal sample at
-/// the surface, then the chain of traceSpecularChain (up to `EnvData.reflectBounces` segments). `hitDistance` is the length of the finite segments (the
-/// virtual distance the denoiser reprojects the mirror image with), 1e4 when the first segment escapes.
-float4 traceReflectionEx(RtScene sc, float3 position, float3 geometricNormal, float3 normal, float3 viewDir, float roughness, float importance, uint2 pixel, FrameData f,
+float4 traceReflectionSample(RtScene sc, float3 position, float3 geometricNormal, float3 normal, float3 viewDir, float roughness, float importance, float2 u, inout Rng rng, FrameData f,
                          DdgiData dd, RcView rc, Texture2D<float4> dfg, SamplerState samp, out float hitDistance)
 {
     hitDistance = 1e4;
-    Rng rng = makeRng(pixel, f.frameIndex);
     float3 dir = reflect(-viewDir, normal);
     if (roughness > 0.04)
     {
         float3 tn, tb;
         orthonormalBasis(normal, tn, tb);
         float3 ve = float3(dot(viewDir, tn), dot(viewDir, tb), dot(viewDir, normal));
-        float3 hl = sampleGgxVndf(ve, roughness * roughness, float2(nextFloat(rng), nextFloat(rng)));
+        float3 hl = sampleGgxVndf(ve, roughness * roughness, u);
         dir = reflect(-viewDir, tn * hl.x + tb * hl.y + normal * hl.z);
     }
     if (dot(dir, geometricNormal) <= 0.0)
@@ -166,6 +162,41 @@ float4 traceReflectionEx(RtScene sc, float3 position, float3 geometricNormal, fl
     if (lum > cap)
         radiance *= cap / lum;
     return float4(radiance, 1.0);
+}
+
+// Randomly shifted Hammersley points stratify the first visible-normal sample.
+// Average valid incoming radiance separately from ray coverage so rejected rays
+// keep exactly their share of the environment in the split-sum lighting pass.
+float4 traceReflectionEx(RtScene sc, float3 position, float3 geometricNormal, float3 normal, float3 viewDir, float roughness, float importance, uint2 pixel, FrameData f,
+                         DdgiData dd, RcView rc, Texture2D<float4> dfg, SamplerState samp, out float hitDistance)
+{
+    Rng rng = makeRng(pixel, f.frameIndex);
+    float2 shift = float2(0, 0);
+    if (roughness > 0.04)
+        shift = float2(nextFloat(rng), nextFloat(rng));
+#ifndef NOVA_RASTER
+    // The denoiser reprojects the virtual distance of one path (1e4 for a miss).
+    return traceReflectionSample(sc, position, geometricNormal, normal, viewDir, roughness, importance, shift, rng, f, dd, rc, dfg, samp, hitDistance);
+#else
+    uint count = clamp(sc.env[0].reflectionSamples, 1u, 64u);
+    float4 sum = float4(0, 0, 0, 0);
+    hitDistance = 1e4;
+    [loop] for (uint i = 0; i < count; i++)
+    {
+        float2 u = shift;
+        if (i != 0)
+        {
+            float radical = float(reversebits(i)) * (1.0 / 4294967296.0);
+            u = frac(shift + float2(float(i) / float(count), radical));
+            rng = makeRng(pixel, f.frameIndex + i * 0x9e3779b9u);
+        }
+        float distance;
+        float4 ray = traceReflectionSample(sc, position, geometricNormal, normal, viewDir, roughness, importance, u, rng, f, dd, rc, dfg, samp, distance);
+        if (i == 0) hitDistance = distance;
+        sum += ray;
+    }
+    return float4(sum.rgb / max(1.0, sum.a), sum.a / float(count));
+#endif
 }
 
 float4 traceReflection(RtScene sc, float3 position, float3 geometricNormal, float3 normal, float3 viewDir, float roughness, uint2 pixel, FrameData f,

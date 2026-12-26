@@ -1,4 +1,5 @@
 import { applyRenderSettings } from "./settings";
+import { reflectionSampleRule, settingError } from "./setting-rules";
 import { BUILTIN_MATERIAL_DEFINES, rayPrograms } from "./material-defines";
 // The built-in raster renderer: visibility buffer -> material resolve -> HDR -> tone mapping -> present.
 // Everything here is public API of nova: the passes are ordinary RenderGraph passes and the shaders live in lib/shaders/nova.
@@ -471,8 +472,8 @@ export class Renderer {
     private fogSunRt = false;
     private localShadowCasters = false;
     /**
-     * Ray traced specular reflections (光追反射) of the opaque surfaces rougher than 0.65 are left to the environment; smoother ones trace one ray per
-     * pixel (DXR 1.1 inline ray queries) and reflect the scene, the probes' light and the sky. Falls back to the environment map without ray
+     * Ray traced specular reflections (光追反射) of the opaque surfaces rougher than 0.65 are left to the environment; smoother ones trace rays
+     * per shaded surface (DXR 1.1 inline ray queries, see {@link Renderer.reflectionSamples}) and reflect the scene, the probes' light and the sky. Falls back to the environment map without ray
      * tracing hardware. Replaces screen space reflections for the opaque pass.
      */
     rayTracedReflections = (renderConfig.extra.rtReflections as boolean | undefined) ?? true;
@@ -486,6 +487,19 @@ export class Renderer {
      * renderer.reflectionBounces = 6;   // a hall of mirrors
      */
     reflectionBounces = (renderConfig.extra.reflectionBounces as number | undefined) ?? 8;
+    private reflectionCount = 1;
+    /** Raster specular reflection samples (??????) per eligible opaque shading point, integer 1..64, default 1.
+     * A randomly shifted Hammersley set reduces glossy noise. Cost scales with count, spatial shading and
+     * {@link Renderer.reflectionBounces}. Hybrid, PT, hair paths and screen-space reflections are unaffected.
+     * See {@link GraphicsSnapshot.reflectionSamples} for the submitted budget. No per-pixel hit guarantee.
+     * @example renderer.reflectionSamples = 4;
+     */
+    get reflectionSamples(): number { return this.reflectionCount; }
+    set reflectionSamples(count: number) {
+        const error = settingError(reflectionSampleRule, count);
+        if (error) throw new NovaError("NV-RENDER-0001", `render.reflectionSamples ${error}. See nova api nova.json.render.reflectionSamples`);
+        this.reflectionCount = count;
+    }
     /**
      * The sun's shadows are traced with one ray per pixel toward the solar disc (soft penumbrae from the sun's angular size, no shadow map,
      * no distance cutoff) for opaque receivers. Meshes with `castShadow = false` do not block it. Forward draws use
@@ -766,7 +780,7 @@ export class Renderer {
         this.upscalerName = requested;
         applyRenderSettings("ssr", this.ssr);
         this.ssr.validate();
-        applyRenderSettings("", this, "toneMapping", "vramBudget", "paperWhiteNits", "peakNits", "denoiser");
+        applyRenderSettings("", this, "reflectionSamples", "toneMapping", "vramBudget", "paperWhiteNits", "peakNits", "denoiser");
         if (this.upscalerName === "off") this.antialiasing = "none";
         this.qualityName = options.quality === undefined ? renderConfig.quality : options.quality;
         this.scale = this.computeScale();
@@ -850,6 +864,8 @@ export class Renderer {
             { name: "render.paperWhiteNits", get: () => this.paperWhiteNits, set: (v: number) => { this.paperWhiteNits = v; }, options: { min: 20, max: 1000, step: 1, description: "HDR output: luminance of diffuse white and the UI in nits (203 = BT.2408)" } },
             { name: "render.peakNits", get: () => this.peakNits, set: (v: number) => { this.peakNits = v; }, options: { min: 80, max: 10000, step: 10, description: "HDR output: peak luminance in nits the highlights roll off toward" } },
             { name: "render.exposure", get: () => this.toneMappingExposure, set: (v: number) => { this.toneMappingExposure = v; }, options: { min: 0, max: 64, step: 0.1, description: "exposure multiplier before tone mapping" } },
+            { name: "render.reflectionSamples", get: () => this.reflectionSamples, set: (v: number) => { this.reflectionSamples = v; },
+                options: { min: reflectionSampleRule.min, max: reflectionSampleRule.max, step: 1, description: "raster reflection paths per eligible opaque shading point" } },
             { name: "render.reflectionBounces", get: () => this.reflectionBounces, set: (v: number) => { this.reflectionBounces = Math.round(v); }, options: { min: 0, max: 16, step: 1, description: "segments of a traced reflection ray through smooth surfaces (mirror on mirror depth)" } },
             { name: "render.pt.bounces", get: () => this.pt.bounces, set: (v: number) => { this.pt.bounces = Math.round(v); }, options: { min: 1, max: 16, step: 1, description: "path tracer bounces after the first surface" } },
             { name: "render.lightCulling", get: () => this.lightCulling, set: (v: string) => {
@@ -1434,6 +1450,11 @@ export class Renderer {
             shadowMaps: Object.freeze([this.shadows.snapshot(), this.fullSunMaps?.snapshot()].filter(m => m != null)),
             /** Hybrid/pt camera transmission path, null in reference mode. */
             rayTracedTransmission: reference ? null : this.transmissionActive,
+            /** Project budget, independent of the active rendering path. */
+            reflectionSamplesRequested: this.reflectionSamples,
+            /** Bound raster path budget per eligible opaque shading point, null when inapplicable. */
+            reflectionSamples: this.modeName === "raster" && !this.lookData && this.reflectionsActive && this.hasGeometry
+                ? new Uint32Array(this.envData.buffer)[23] : null,
             rayTracedReflections: reference ? null : this.reflectionsActive, rayTracedGi: reference ? null : this.rtGiActive,
             restir: !reference && this.restirDI.ran, ssr: !reference && this.ssrActive,
             /** Previous exposed image bound for screen-space reflection queries. Zero exposure and missed rays yield no hit. */
@@ -2457,6 +2478,7 @@ export class Renderer {
         new Uint32Array(this.envData.buffer)[16] = this.decalIndex;
         new Uint32Array(this.envData.buffer)[19] = this.virtualGeometry.tableIndex;
         this.envData[21] = this.ao.radius;  // EnvData.aoRadius is float, unlike the adjacent descriptor indices.
+        new Uint32Array(this.envData.buffer)[23] = this.reflectionSamples;
         new Uint32Array(this.envData.buffer)[22] = Math.max(1, Math.floor(this.pt.bounces));
         new Uint32Array(this.envData.buffer)[26] = this.hybridLike ? this.radianceCache.tableIndex : 0xffffffff;
         new Uint32Array(this.envData.buffer)[30] = this.causticWanted ? this.caustics.tableIndex : 0xffffffff;
