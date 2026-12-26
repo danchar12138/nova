@@ -8,6 +8,7 @@
 //   // then:  nova ctl param.set key=player.speed value=8     nova ctl scene.query name=player     nova ctl state.hash
 
 import { time } from "./clock";
+import { GpuBuffer, GpuTexture, copyBuffer, copyTexture } from "./gpu";
 import { NovaError } from "./errors";
 import { controlledMathRandom, Random, random } from "./random";
 
@@ -327,16 +328,16 @@ function stateError(message: string): never {
 /**
  * Include a pure getter in state.hash and state.capture. To restore, provide a synchronous setter
  * for detached JSON data. Validate external values before assignment. Never perform I/O in setters.
- * Serialize typed arrays explicitly. Unregister with the returned function.
+ * Serialize typed arrays explicitly or pass views to {@link branchState} for a local trial. Unregister with the returned function.
  * @example const off = registerState("position", () => ({ x }), value => { x = value.x; });
  */
 export function registerState<T>(name: string, getter: () => T, setter?: (value: T) => void): () => void {
-    if (busy) stateError("cannot register during capture or restore");
+    if (busy) stateError("cannot register during capture, branch or restore");
     if (setter?.constructor.name === "AsyncFunction") stateError("setter must be synchronous");
     const entry: Registration = { get: getter, set: setter as Registration["set"] };
     states.set(name, entry);
     return () => {
-        if (busy) stateError("cannot unregister during capture or restore");
+        if (busy) stateError("cannot unregister during capture, branch or restore");
         if (states.get(name) === entry) states.delete(name);
     };
 }
@@ -393,7 +394,7 @@ function readState(): StateSnapshot {
 }
 
 function exclusive<T>(operation: () => T): T {
-    if (busy) stateError("nested capture or restore");
+    if (busy) stateError("nested capture or restore during a state operation");
     busy = true;
     try { return operation(); } finally { busy = false; }
 }
@@ -413,7 +414,7 @@ function differences(a: StateSnapshot, b: StateSnapshot): string[] {
     return result;
 }
 
-function applyState(target: StateSnapshot, rollback: boolean): string[] {
+function applyState(target: StateSnapshot, rollback: boolean, beforeReadback?: () => void): string[] {
     const errors: string[] = [];
     for (const [name, entry] of states) {
         if (!entry.set) continue;
@@ -425,6 +426,7 @@ function applyState(target: StateSnapshot, rollback: boolean): string[] {
             errors.push(`${name}: ${String(err)}`);
         }
     }
+    beforeReadback?.();
     random.restore(target.random);
     if (target.mathRandom) controlledMathRandom()?.restore(target.mathRandom);
     const diff = differences(target, readState());
@@ -461,6 +463,106 @@ export function restoreState(snapshot: StateSnapshot): {fromFrame: number; frame
         }
         return {fromFrame: target.frame, frame: time.frame, restored: [...states.keys()].filter(k => states.get(k)?.set),
                 mathRandom: target.mathRandom !== null};
+    });
+}
+
+type TrialResource = GpuBuffer | GpuTexture;
+
+// Readbacks snapshot the two copies at this command, even if the caller immediately continues rendering.
+// Native staging clears texture row padding. Report the first differing byte in the readback layout.
+async function verifyCopy(resource: TrialResource, backup: TrialResource) {
+    const [a,b] = await Promise.all([backup.read(),resource.read()]);
+    const expected = new Uint8Array(a instanceof ArrayBuffer ? a : a.data);
+    const actual = new Uint8Array(b instanceof ArrayBuffer ? b : b.data);
+    if (expected.length !== actual.length) stateError(`${resource.name}: readback length changed`);
+    for (let i=0; i<expected.length; i++) if (expected[i] !== actual[i])
+        stateError(`${resource.name}: restored byte ${i} is ${actual[i]}, expected ${expected[i]}`);
+    return {id:resource.id, name:resource.name, bytes:expected.length};
+}
+
+function saveResource(resource: TrialResource) {
+    const name = `branch: ${resource.name}`;
+    if (resource instanceof GpuBuffer) {
+        const sampled = [...resource.sampledTextures], storage = [...resource.storageTextures];
+        const backup = new GpuBuffer({size:resource.size, usage:resource.usage, stride:resource.stride, name});
+        return {resource, backup, capture:()=>copyBuffer(resource,backup,resource.size), restore:()=>{
+            copyBuffer(backup,resource,resource.size);
+            resource.sampledTextures = sampled;
+            resource.storageTextures = storage;
+            if (sampled.some(t=>t.disposed) || storage.some(t=>t.disposed)) stateError("original texture dependency was disposed");
+        }};
+    }
+    const {width,height,depth,arrayLayers,mipLevels,format,usage} = resource;
+    const backup = new GpuTexture({width,height,depth,arrayLayers,mipLevels,format,usage,name});
+    return {resource, backup, capture:()=>copyTexture(resource,backup), restore:()=>copyTexture(backup,resource)};
+}
+
+/** Run a synchronous local experiment and rewind in recording order (同帧分支、回滚、替换算法). Includes
+ * registered JSON and Nova RNGs as in {@link captureState}, plus only the specified binary views and GPU resources.
+ * Return independent data or wrap pending reads in an object, e.g. {image:output.read()}. The result passes through by reference.
+ * No nested state operations, async callbacks, detached views, disposed inputs or concurrent writes. Read-only
+ * registrations must match after restoration. A thrown trial still attempts rollback but skips GPU readback.
+ * GPU commands cost one temporary resource and two full copies per unique input. Buffer dependency lists are
+ * restored, referenced textures need separate inclusion. GPU restoration is queued, not proven until you await
+ * `verified` with verifyGpu:true (two full readbacks per input, 2D single-level textures only, keep ticking).
+ * Does not restore clocks, input, audio, physics, renderer internals, external I/O or other side effects.
+ * Use `bench branch=FRAME:PARAM=VALUE` for isolated replays of those paths.
+ * @example const trial = branchState(() => { step(); return score(); }, {views:[positions], gpu:[history], verifyGpu:true});
+ * await trial.verified;
+ */
+export function branchState<T>(run: () => T, options: {
+    views?: readonly ArrayBufferView[];
+    gpu?: readonly (GpuBuffer | GpuTexture)[];
+    verifyGpu?: boolean;
+} = {}) {
+    return exclusive(() => {
+        if (run.constructor.name === "AsyncFunction") stateError("branch callback must be synchronous");
+        const point = readState(), resources = [...new Set(options.gpu)], verify = options.verifyGpu ?? false;
+        if (typeof verify !== "boolean") stateError("verifyGpu must be boolean");
+        for (const item of resources) {
+            if (!(item instanceof GpuBuffer || item instanceof GpuTexture) || item.disposed) stateError("expected a live GPU buffer or texture");
+            if (verify && item instanceof GpuTexture && (item.depth !== 1 || item.arrayLayers !== 1 || item.mipLevels !== 1))
+                stateError(`${item.name}: verifyGpu requires a single-level 2D texture`);
+        }
+        const views = [...new Set(options.views)].map(v=>{
+            if (!ArrayBuffer.isView(v) || !(v.buffer instanceof ArrayBuffer)) stateError("expected a private binary view");
+            const bytes = new Uint8Array(v.buffer,v.byteOffset,v.byteLength);
+            return {bytes,original:bytes.slice()};
+        });
+        const copies: ReturnType<typeof saveResource>[] = [];
+        try {
+            for (const item of resources) copies.push(saveResource(item));
+            for (const item of copies) item.capture();
+            let result: T, after: StateSnapshot;
+            const errors: string[] = [];
+            let failure: unknown;
+            try {
+                result = run();
+                if (result instanceof Promise) stateError("branch callback must be synchronous");
+                after = readState();
+            } catch (err) {
+                failure = err;
+                throw err;
+            } finally {
+                // A setter can write into a view. Restore raw storage last, then check all getters
+                // against the final contents, including registered values derived from those bytes.
+                try {
+                    errors.push(...applyState(point,true,()=>{
+                        for (const [i,{bytes,original}] of views.entries()) {
+                            try { bytes.set(original); } catch (err) { errors.push(`view ${i}: ${String(err)}`); }
+                        }
+                    }));
+                } catch (err) { errors.push(String(err)); }
+                for (const copy of copies) {
+                    try { copy.restore(); } catch (err) { errors.push(`${copy.resource.name}: ${String(err)}`); }
+                }
+                if (errors.length) stateError(`${failure === undefined ? "" : String(failure) + ". "}branch rollback incomplete: ${errors.join(", ")}`);
+            }
+            const verified = verify ? Promise.all(copies.map(c=>verifyCopy(c.resource,c.backup))) : null;
+            return {result, after, verified, gpuResources:copies.length, viewBytes:views.reduce((n,v)=>n+v.original.length,0)};
+        } finally {
+            for (const {backup} of copies) backup.dispose();
+        }
     });
 }
 
