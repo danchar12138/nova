@@ -581,6 +581,30 @@ it("exact graphics > raster reflection samples reduce variance while preserving 
     } finally { r.dispose(); }
 });
 
+it("exact graphics > reflection masks reject invalid views and stay owned by the project", () => {
+    const r = view(), scene = new Scene(), camera = new PerspectiveCamera();
+    const borrowed = createTexture({width:1,height:1,format:"r8unorm"});
+    try {
+        for (const desc of [{format:"rgba8unorm"}, {format:"r8unorm",usage:TextureUsage.CopyDst},
+                            {format:"r8unorm",arrayLayers:2}, {format:"r8unorm",depth:2}]) {
+            const bad = createTexture({width:2,height:2,...desc});
+            try {
+                r.reflectionSampleMask = bad;
+                expect(() => r.render(scene,camera)).toThrow("reflectionSampleMask");
+            } finally { bad.dispose(); }
+        }
+        const stale = createTexture({width:1,height:1,format:"r8unorm"});
+        r.reflectionSampleMask = stale; stale.dispose();
+        expect(() => r.render(scene,camera)).toThrow("reflectionSampleMask");
+        r.reflectionSampleMask = borrowed; r.render(scene,camera);
+        expect(r.graphicsSnapshot()!.reflectionSampleMask?.bound).toBe(false);
+    } finally {
+        r.dispose();
+        expect(borrowed.disposed).toBe(false);
+        borrowed.dispose();
+    }
+});
+
 it("exact graphics > per-material reflection budgets match uniform controls, switch views and undo sparse edits", async () => {
     const local = view(), low = view(), high = view(), scene = new Scene(), camera = new PerspectiveCamera(45,1,.01,40);
     const a = new MeshStandardMaterial({color:0xffffff,metalness:1,roughness:.44}), b = a.clone();
@@ -640,6 +664,26 @@ it("exact graphics > per-material reflection budgets match uniform controls, swi
             {materialId:a.id,requested:8,bound:8},
         ]);
         expect(local.graphicsSnapshot()!.reflectionSampleOverrides).toEqual([]);
+        // Equal budgets on both materials. A non-divisible vertical resolution exercises screen coordinates.
+        const mask = createTexture({width:2,height:3,format:"r8unorm",usage:TextureUsage.CopyDst|TextureUsage.Sampled});
+        try {
+            local.reflectionSampleMask = mask;
+            mask.write(new Uint8Array([255,0,255,0,255,0]));
+            const mapped = await compare(8,true,false);
+            expect(mapped.reflectionSampleMask).toEqual({texture:String(mask.id),width:2,height:3,bound:true});
+            expect(mapped.reflectionSamples).toBe(8);
+            expect(mapped.packedInstances).toBe(0);
+            mask.write(new Uint8Array([0,128,0,128,0,128]));
+            await compare(5,false,true,true);
+            budgets.set(a,3); // right-hand material, half of its two extra paths
+            await compare(2,false,true);
+            budgets.clear();
+            local.reflectionSampleMask = null;
+            expect((await compare(8,true,true)).reflectionSampleMask).toBeNull();
+            local.reflectionSampleMask = mask;
+            local.rayTracedReflections = false; local.render(scene,camera);
+            expect(local.graphicsSnapshot()!.reflectionSampleMask?.bound).toBe(false);
+        } finally { local.reflectionSampleMask = null; mask.dispose(); }
         budgets.set(b,4); local.rayTracedReflections = false; local.render(scene,camera);
         expect(local.graphicsSnapshot()!.reflectionSampleOverrides[0]!.bound).toBeNull();
         local.rayTracedReflections = true;

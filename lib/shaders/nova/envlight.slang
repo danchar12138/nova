@@ -21,7 +21,7 @@ struct EnvData
     uint hybrid;            // srv index of the table of hybrid renderer targets (nova/hybrid), kInvalid in raster mode
     float aoRadius;         // ray traced ambient occlusion: ray length in meters (hybrid mode)
     uint ptBounces;         // mode=pt: scattering events per path after the first hit (>= 1)
-    uint reflectionSamples;  // Raster glossy reflection paths per surface sample.
+    uint reflectionSamples;  // Low byte: raster paths per surface sample. Upper 24 bits: screen mask SRV + 1, zero when absent.
     uint haze;              // srv index of the haze table (aerial perspective + fog volumes the forward pass applies to blended surfaces, see nova/forward), kInvalid when unused
     uint lightGrid;         // srv index of the clustered light lists (nova/lightgrid; the lighting loops only visit the lights that reach their cluster), kInvalid when unused
     uint rcache;            // srv index of the radiance cache table (nova/rcache), kInvalid when unused

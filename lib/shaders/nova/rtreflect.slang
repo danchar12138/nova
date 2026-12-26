@@ -179,7 +179,18 @@ float4 traceReflectionEx(RtScene sc, float3 position, float3 geometricNormal, fl
     return traceReflectionSample(sc, position, geometricNormal, normal, viewDir, roughness, importance, shift, rng, f, dd, rc, dfg, samp, hitDistance);
 #else
     // MaterialData.flags: bit 12 selects a view-local count minus one above the UV bits (16..25).
-    uint count = (materialFlags & (1u << 12)) != 0 ? 1u + (materialFlags >> 26) : clamp(sc.env[0].reflectionSamples, 1u, 64u);
+    uint budget = sc.env[0].reflectionSamples;
+    uint count = (materialFlags & (1u << 12)) != 0 ? 1u + (materialFlags >> 26) : clamp(budget & 255u, 1u, 64u);
+    uint mask = budget >> 8;
+    if (mask != 0 && count > 1)
+    {
+        Texture2D<float> weights = DescriptorHandle<Texture2D<float>>(uint2(mask - 1u, 0));
+        uint w, h;
+        weights.GetDimensions(w, h);
+        uint2 at = ((pixel * 2u + 1u) * uint2(w, h)) / (2u * uint2(f.screen.xy));
+        uint weight = uint(round(weights.Load(int3(at, 0)) * 255.0));
+        count = 1u + (weight * (count - 1u) + 127u) / 255u;
+    }
     // Partition the same point set as a single count * projections dispatch. A shared random
     // shift keeps each subset unbiased. Secondary rays use distinct streams even for mirrors.
     uint first = projection.x * count;

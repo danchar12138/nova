@@ -506,7 +506,8 @@ export class Renderer {
      * Full spatial samples and perSample materials share one shifted Hammersley set across projections
      * (空间采样、反射降噪). Shared coverage shades a centroid once. Cost scales with count, spatial shading and
      * {@link Renderer.reflectionBounces}. Hybrid, PT, hair paths and screen-space reflections are unaffected.
-     * Override per material with {@link Renderer.reflectionSamplesByMaterial}. See {@link GraphicsSnapshot.reflectionSamples}
+     * Override per material with {@link Renderer.reflectionSamplesByMaterial}, then scale extra paths with
+     * {@link Renderer.reflectionSampleMask}. See {@link GraphicsSnapshot.reflectionSamples}
      * for the submitted default budget. No per-pixel hit guarantee.
      * @example renderer.reflectionSamples = 4;
      */
@@ -527,6 +528,23 @@ export class Renderer {
      * renderer.reflectionSamplesByMaterial.delete(mesh.material);
      */
     readonly reflectionSamplesByMaterial = new Map<Material, number>();
+    /** Screen-space raster reflection sampling mask (局部光追反射采样、重点区域降噪). Borrowed sampled 2D r8unorm,
+     * any resolution, nearest mip-0 texel at each render pixel center from top left. A byte w selects
+     * 1 + round(w / 255 * (budget - 1)) paths after {@link Renderer.reflectionSamplesByMaterial} or the view default.
+     * Black keeps one path, white keeps the full budget. The mask scales sample count only.
+     * Update before render, set null to remove. Coherent regions can save time, scattered pixels may not.
+     * History can retain earlier samples. See {@link GraphicsSnapshot.reflectionSampleMask} for actual binding.
+     * @example
+     * const mask = createTexture({width:2,height:1,format:"r8unorm",usage:TextureUsage.Sampled|TextureUsage.CopyDst});
+     * mask.write(new Uint8Array([255,0])); // full budget on the left
+     * renderer.reflectionSamples = 4;
+     * renderer.reflectionSampleMask = mask;
+     * renderer.render(scene, camera);
+     * renderer.reflectionSampleMask = null;
+     * mask.dispose();
+     */
+    reflectionSampleMask: GpuTexture | null = null;
+    private reflectionMaskRequest: GpuTexture | null = null;
     private readonly reflectionRequests = new Map<number, number>();
     private readonly reflectionBindings = new Map<number, number>();
 
@@ -1129,6 +1147,11 @@ export class Renderer {
         this.sampleEffectsActive = this.sampleEffects.effects.some(e => e.enabled);
         if (this.sampleEffectsActive && (this.modeName === "reference" || this.lookData))
             throw new NovaError("NV-RENDER-0001", "sampleEffects needs raster, hybrid or pt without look data");
+        const mask = this.reflectionSampleMask;
+        if (mask !== null && (!(mask instanceof GpuTexture) || mask.disposed || mask.format !== "r8unorm" ||
+            mask.depth !== 1 || mask.arrayLayers !== 1 || !(mask.usage & TextureUsage.Sampled) || mask.srvIndex >= 0xffffff))
+            throw new NovaError("NV-RENDER-0001", "reflectionSampleMask needs a live sampled 2D r8unorm texture or null");
+        this.reflectionMaskRequest = mask;
         this.reflectionRequests.clear();
         for (const [material, count] of this.reflectionSamplesByMaterial) {
             if (!(material instanceof Material)) throw new NovaError("NV-RENDER-0001", "reflectionSamplesByMaterial key must be a Material");
@@ -1398,10 +1421,16 @@ export class Renderer {
             { kind:"mesh", objectId:range.meshId, geometryId:range.geometryId, ...hit };
     }
 
+    private get rasterReflections(): boolean {
+        return this.modeName === "raster" && !this.lookData && this.reflectionsActive && this.hasGeometry;
+    }
+
     private collectGraphics(geometryUploadBytes: number, positionHistoryVertices: number, geometryRangeUploadBytes: number) {
         const reference = this.modeName === "reference";
         const vendor = this.upscalerName === "dlss" || this.upscalerName === "fsr";
-        const rasterReflections = this.modeName === "raster" && !this.lookData && this.reflectionsActive && this.hasGeometry;
+        const rasterReflections = this.rasterReflections;
+        const reflectionBudget = new Uint32Array(this.envData.buffer)[23]!;
+        const mask = this.reflectionMaskRequest;
         const ao = reference ? null : this.rtaoActive ? "ray" : this.aoActive ? "screen" : null;
         return {
             ...this.info,
@@ -1507,7 +1536,11 @@ export class Renderer {
             /** Project budget, independent of the active rendering path. */
             reflectionSamplesRequested: this.reflectionSamples,
             /** Default raster paths per eligible opaque shading point, null when inapplicable. */
-            reflectionSamples: rasterReflections ? new Uint32Array(this.envData.buffer)[23] : null,
+            reflectionSamples: rasterReflections ? reflectionBudget & 255 : null,
+            /** {@link Renderer.reflectionSampleMask} resource ID and mip-0 dimensions. Bound reports a submitted
+             * descriptor, not sampled values, surviving pixels or paths actually traced. */
+            reflectionSampleMask: mask && Object.freeze({texture: String(mask.id), width: mask.width, height: mask.height,
+                bound: rasterReflections && (reflectionBudget >>> 8) === mask.srvIndex + 1}),
             /** {@link Renderer.reflectionSamplesByMaterial} by Material.id. Bound is the submitted budget before culling,
              * null outside the active raster reflection path or for absent, forward, unlit or ray-only inputs.
              * A binding cannot prove a pixel passed roughness, visibility or shader tests. */
@@ -1781,6 +1814,7 @@ export class Renderer {
         this.stopParams = null;
         this.lastDrawables = [];
         this.reflectionSamplesByMaterial.clear();
+        this.reflectionSampleMask = this.reflectionMaskRequest = null;
         this.previousSamples.length = this.previousEffects.length = 0;
         const host = globalThis as { __novaRenderer?: Renderer; __novaPresented?: Renderer; __novaGraphics?: unknown };
         if (host.__novaPresented === this) {
@@ -2549,13 +2583,16 @@ export class Renderer {
         new Uint32Array(this.envData.buffer)[16] = this.decalIndex;
         new Uint32Array(this.envData.buffer)[19] = this.virtualGeometry.tableIndex;
         this.envData[21] = this.ao.radius;  // EnvData.aoRadius is float, unlike the adjacent descriptor indices.
-        new Uint32Array(this.envData.buffer)[23] = this.reflectionSamples;
         new Uint32Array(this.envData.buffer)[22] = Math.max(1, Math.floor(this.pt.bounces));
         new Uint32Array(this.envData.buffer)[26] = this.hybridLike ? this.radianceCache.tableIndex : 0xffffffff;
         new Uint32Array(this.envData.buffer)[30] = this.causticWanted ? this.caustics.tableIndex : 0xffffffff;
         new Uint32Array(this.envData.buffer)[27] = Math.max(0, Math.min(16, Math.floor(this.reflectionBounces)));
         new Uint32Array(this.envData.buffer)[20] = this.hybridLike && this.hasGeometry ? (this.hybridTargets ??= new HybridTargets()).ensure(this.renderWidth, this.renderHeight) : 0xffffffff;
         this.prepareRayPasses(primary);
+        // EnvData.reflectionSamples carries the count and an optional SRV index plus one.
+        const mask = this.rasterReflections ? this.reflectionMaskRequest : null;
+        new Uint32Array(this.envData.buffer)[23] = this.reflectionSamples | (mask ? (mask.srvIndex + 1) << 8 : 0);
+        if ((this.envBuffer!.sampledTextures[0] ?? null) !== mask) this.envBuffer!.sampledTextures = mask ? [mask] : [];
         new Uint32Array(this.envData.buffer)[18] = this.ssrActive ? this.ssr.reserve() : 0xffffffff;
         if (this.shareShading && this.sssOn)
             throw new NovaError("NV-RENDER-0001", "coverage cannot share screen subsurface scattering. Set antialiasing to the shifts array for full per-sample shading");
