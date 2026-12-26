@@ -27,9 +27,9 @@ def inputs(project, destination=None):
     return inventory(project, destination=destination, excluded_roots=('.git', '.nova'))
 
 
-def signals(folder, result, frames):
+def signals(folder, result, frames, first_png):
     capture = result['display']['output']['capture']
-    if capture['frames'] != frames or capture['first_shifted_request'] is not None:
+    if capture['frames'] != frames - first_png + 1 or capture['first_shifted_request'] is not None:
         raise ValueError('missing or shifted frame readback')
     states = (folder / 'states.log').read_text(encoding='utf8').splitlines()
     if len(states) != frames:
@@ -39,9 +39,11 @@ def signals(folder, result, frames):
         number, _, state = line.partition(' ')
         if number != str(i) or not state or state == '-':
             raise ValueError(f'state hash unavailable at frame {i}')
-        rows.append(dict(state=state, png=file_digest(folder / f'frame-{i:04d}.png')))
+        rows.append(dict(state=state))
+        if i >= first_png:
+            rows[-1]['png'] = file_digest(folder / f'frame-{i:04d}.png')
     if record_audio.mixer_active(result['audio_usage'], folder, frames):
-        record_audio.measure(folder, folder, frames, [], result['replay']['results'])
+        record_audio.measure(folder, folder, frames, [], result['replay']['results'], range(first_png, frames + 1))
         with (folder / 'mix.f32').open('rb') as mix:
             for row in rows:
                 row['mix'] = digest(mix.read(record_audio.BLOCK.size))
@@ -66,14 +68,14 @@ def costs(result, start, frames):
     return stats
 
 
-def run_copy(source, folder, frames, args, start, change):
+def run_copy(source, folder, frames, args, start, change, first_png):
     folder.mkdir()
     log(f'bench branch: {folder.name} frames 1..{frames}')
     with tempfile.TemporaryDirectory(prefix='nova-branch-') as temp:
         project = Path(temp) / 'project'
         shutil.copytree(source, project)
         flags = ['headless=1', 'hot=0', 'ctl=0', 'speed=max', 'mix=1', f'frames={frames}',
-                 f'shots=1:{frames}:1:frame', f'shots-dir={folder}', 'state-log=' + str(folder / 'states.log'),
+                 f'shots={first_png}:{frames}:1:frame', f'shots-dir={folder}', 'state-log=' + str(folder / 'states.log'),
                  *default_seed(args), *args]
         if change:
             flags.append('set-at=' + change)
@@ -92,7 +94,7 @@ def run_copy(source, folder, frames, args, start, change):
     info = dict(seed=result['input']['startup_seed'], adapter=result['adapter'], events=replay['events_frame_ack'],
                 checks=replay['checks'], failed=replay['failed'], cost=stats, set_at=result.get('set_at'),
                 presented_sdr=result['display']['output']['capture']['sdr_blit_frames'])
-    return info, signals(folder, result, frames)
+    return info, signals(folder, result, frames, first_png)
 
 
 def differences(original, other, start):
@@ -148,6 +150,12 @@ def interventions(change):
             for i, value in enumerate(values, 1)}
 
 
+def exactness(item, key, observed, first_png):
+    # A measured difference disproves equality even with an incomplete prefix.
+    item[key + '_observed_exact'] = observed
+    item[key + '_exact'] = None if observed and first_png > 1 else observed
+
+
 def compare(project, args, root, report, changes):
     frame_text, _, assignment = args.pop('branch').partition(':')
     frame, key = int(frame_text), assignment.partition('=')[0]
@@ -156,6 +164,12 @@ def compare(project, args, root, report, changes):
         report['scope'] += ' All candidates share the same opening and closing baseline.'
         report['variants'] = {name: {'requested': json.loads(arg.partition('=')[2])} for name, arg in changes.items()}
     frames = int(args.pop('frames'))
+    first_png = max(1, frame - 1) if args.pop('prefix', 'full') == 'signals' else 1
+    report['observed'] = dict(state_from=1, mix_if_active_from=1, png_from=first_png, through=frames)
+    if first_png > 1:
+        report['scope'] += (f' PNG checks only cover frames {first_png}..{frames}. Earlier pixels unknown. '
+                            'Full-sequence exactness is null unless a measured mismatch disproves it.')
+
     replay = args.pop('input', None)
     flags = [f'{k}={v}' for k, v in args.items()]
     if replay:
@@ -179,22 +193,26 @@ def compare(project, args, root, report, changes):
             if runtime != runtime_identity(runtime_snapshot()):
                 raise ValueError('binary or library changed during comparison')
             try:
-                info, rows = run_copy(source, root / name, frames, flags, frame, changes.get(name))
+                info, rows = run_copy(source, root / name, frames, flags, frame, changes.get(name), first_png)
                 info['mixer'] = 'mix' in rows[0]
                 runs[name] = info
                 if name == 'baseline':
                     baseline = rows
                     continue
                 delta = differences(baseline, rows, frame)
+                if first_png > 1:
+                    delta['png']['unobserved_before'] = first_png - 1
                 if name == 'repeat':
                     report['repeat_delta'] = delta
                     png_evidence(root, name, delta, report)
-                    report['repeat_exact'] = (not any(d['count'] for d in delta.values()) and
-                                              all(runs['baseline'][k] == info[k] for k in info if k != 'cost'))
+                    same = (not any(d['count'] for d in delta.values()) and
+                            all(runs['baseline'][k] == info[k] for k in info if k != 'cost'))
+                    exactness(report, 'repeat', same, first_png)
                     continue
                 item = report['variants'][name] if multiple else report
                 item['change_delta'] = delta
-                item['prefix_exact'] = not any(d['before'] for d in delta.values()) if frame > 1 else None
+                same = not any(d['before'] for d in delta.values()) if frame > 1 else None
+                exactness(item, 'prefix', same, first_png)
                 png_evidence(root, name, delta, item)
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
                 errors[name] = str(exc)
@@ -208,11 +226,12 @@ def compare(project, args, root, report, changes):
         report['next'] = {'parameters': ['ctl', 'param.list'], 'help': ['bench', '-h', '--json']}
         return 'incomplete', EXIT_ERROR
     if multiple:
-        report['prefix_exact'] = all(row['prefix_exact'] for row in report['variants'].values()) if frame > 1 else None
+        same = all(row['prefix_observed_exact'] for row in report['variants'].values()) if frame > 1 else None
+        exactness(report, 'prefix', same, first_png)
     if not report['original_unchanged'] or not report['runtime_unchanged'] or any(
             runs['baseline'][k] != runs[name][k] for name in changes for k in ('adapter', 'seed', 'events', 'checks')):
         return 'inputs-changed', EXIT_CHECK_FAILED
-    if not report['repeat_exact'] or report['prefix_exact'] is False:
+    if report['repeat_exact'] is False or report['prefix_exact'] is False:
         return 'diverged', EXIT_CHECK_FAILED
     if any(r['failed'] for r in runs.values()):
         return 'replay-failed', EXIT_CHECK_FAILED
@@ -243,6 +262,8 @@ def branch(project, rest):
         if (not when.isascii() or not when.isdecimal() or not 1 <= int(when) <= int(args.get('frames', 0))
                 or '=' not in setting or setting.startswith('=')):
             raise UsageError('branch=FRAME:PARAM=VALUE needs frames=N, 1 <= FRAME <= N. Use ctl param.list for keys.')
+        if args.get('prefix', 'full') not in ('full', 'signals'):
+            raise UsageError('prefix expects full or signals')
         changes = interventions(args['branch'])
         if 'entry' in args:
             entry = (project / args['entry']).resolve()

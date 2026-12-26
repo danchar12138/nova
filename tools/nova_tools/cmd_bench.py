@@ -20,14 +20,18 @@ EXIT_BENCH = 3
 
 
 RESERVED = {'pixel', 'headless', 'hot', 'ctl', 'set-at'}
-EXTRA = {'branch': native_options()['set-at'], 'runs': 'uint:1..', 'windowed': '0|1|true|false|on|off'}
+EXTRA = {'branch': native_options()['set-at'], 'prefix': 'full|signals', 'runs': 'uint:1..', 'windowed': '0|1|true|false|on|off'}
 BINDINGS = {'branch': dict(
     description='同输入对照。Supply frames=N. Change one parameter before the specified tick. For multiple values '
                 '(多值试验) use a JSON array, e.g. branch=12:render.reflectionSamples=[2,4,8]. Values share the opening '
                 'and closing baselines. Each run starts at frame 1 in a fresh copy including saves, excluding .git and .nova. '
                 'Checks state hashes, SDR PNGs and available stereo mix in .nova/bench. Costs include capture '
-                'from the change frame onward. Use ctl param.list for keys.',
-    requires=['frames'], lookup_args=['run', 'set-at', '-h', '--json'])}
+                'from the change frame onward. For long runs see prefix=signals. Use ctl param.list for keys.',
+    requires=['frames'], lookup_args=['run', 'set-at', '-h', '--json']),
+    'prefix': dict(description='长序列对照。Default full captures every PNG. signals still runs every frame and checks '
+                   'state and available mix throughout, but captures PNGs only from the frame before the change. '
+                   'Success covers observed signals only. Earlier pixels and full exactness remain unknown.',
+                   requires=['branch'], lookup_args=['bench', 'branch', '-h', '--json'])}
 HELP = ('Defaults to three runs of 300 frames each. branch=' + EXTRA['branch'] + ' selects isolated replays. '
         'See nova bench branch -h before capturing one sequence per value plus two controls.')
 
@@ -41,6 +45,8 @@ def main(args):
     if any(a.startswith('branch=') for a in rest):
         from .bench_branch import branch
         return branch(project, rest)
+    if any(a.startswith('prefix=') for a in rest):
+        return summary('bench', 'usage-error', EXIT_USAGE, message='prefix requires branch')
     runs, frames, passthrough, windowed = 3, 300, [], False
     for a in rest:
         if a.startswith(("runs=", "frames=")):

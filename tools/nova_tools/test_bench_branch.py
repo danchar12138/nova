@@ -51,6 +51,13 @@ class BranchTests(unittest.TestCase):
             self.assertEqual(scaled['result'], 'ok')
             self.assertNotIn('rgba8', scaled)
 
+    def test_unobserved_prefix_never_hides_measured_drift(self):
+        item = {}
+        for observed, first, exact in [(True, 1, True), (True, 2, None), (False, 2, False), (None, 1, None)]:
+            bench_branch.exactness(item, 'prefix', observed, first)
+            self.assertIs(item['prefix_exact'], exact)
+            self.assertIs(item['prefix_observed_exact'], observed)
+
     def test_timing_uses_measured_packets_not_readback_positions_or_missing_zeros(self):
         result = dict(perf=dict(vram_mb=9), timings=dict(
             simulation_order_packet_ms=[[1, 10], [3, 2], [4, 1]], gpu_by_packet_ms=[[4, 4], [1, 11]]))
@@ -64,6 +71,7 @@ class BranchTests(unittest.TestCase):
             root = Path(folder)
             (root / 'nova.json').write_text('{}')
             for args in (['branch=1:x=2'], ['branch=3:x=2', 'frames=2'], ['branch=2:x=2', 'frames=2', 'runs=2'],
+                         ['branch=2:x=2', 'frames=2', 'prefix=skip'],
                          ['branch=2:x=1', 'frames=2', 'state-log=../bad'], ['branch=2:x=1', 'frames=2', 'entry=../bad']):
                 with redirect_stdout(StringIO()):
                     self.assertEqual(bench_branch.branch(root, args), 5)
@@ -145,6 +153,23 @@ onFrame(()=>{
                 self.assertEqual((run['events'], run['checks'], run['seed']['value']), (2, 3, 49))
             self.assertEqual(result['runs']['changed']['set_at'], dict(before=0, key='gain', readback=1, requested=1, frame=3))
             self.assertTrue((Path(result['dir']) / 'changed/review.html').is_file())
+            with redirect_stdout(StringIO()) as out:
+                rc = bench_branch.branch(root, ['frames=6', 'branch=3:gain=1', 'res=64x64', 'input=test.json', 'prefix=signals'])
+            window = json.loads(out.getvalue())
+            self.assertEqual(rc, 0, window)
+            self.assertTrue(window['repeat_observed_exact'] and window['prefix_observed_exact'])
+            self.assertIsNone(window['prefix_exact'])
+            self.assertIsNone(window['repeat_exact'])
+            self.assertEqual(window['change_delta']['png']['unobserved_before'], 1)
+            self.assertEqual(window['observed']['png_from'], 2)
+            for name in window['runs']:
+                current = Path(window['dir']) / name
+                self.assertFalse((current / 'frame-0001.png').exists())
+                rows = json.loads((current / 'signals.json').read_bytes())
+                full = json.loads((Path(result['dir']) / name / 'signals.json').read_bytes())
+                del full[0]['png']
+                self.assertEqual(rows, full)
+                self.assertIn('"held": 0', (current / 'review.html').read_text(encoding='utf8'))
             rc, response, _ = run_engine(root, ['res=64x64', 'headless=1','ctl=0','frames=2','set-at=1:missing=2'])
             self.assertNotEqual(rc, 0)
             self.assertIn('missing', response['message'])
