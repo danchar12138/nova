@@ -2,7 +2,7 @@ import { Mesh, MeshBasicMaterial, OrthographicCamera, PerspectiveCamera, PlaneGe
 import { expect, it } from "nova/test";
 import { linearSceneRgb } from "./linear-scene-rgb";
 
-it("graphics variants > isolates project vertex and pixel macros in color and motion pipelines", async () => {
+it("graphics variants > isolates project vertex and pixel macros in the combined color and motion draw", async () => {
     const renderer = new Renderer({ width: 16, height: 16, present: false }); renderer.autoExposure = false; renderer.antialiasing = "none";
     const scene = new Scene(), camera = new PerspectiveCamera(40, 1, 0.01, 10); camera.position.z = 1;
     const file = "graphics-variant.slang", macros = ["LEVEL=2"];

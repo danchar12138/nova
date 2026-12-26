@@ -198,8 +198,6 @@ function growBuffer(current: GpuBuffer | null, bytes: number, name: string, stri
 const INSTANCE_CHUNK = 32;
 /** Top bit of the forward draw's instance index: the draw is a blended one that applies fog and aerial perspective itself (nova/forward `kHazeFlag`). */
 const HAZE_FLAG = 0x80000000;
-/** Second-from-top bit of the forward draw's instance index: the draw writes the object's motion vector instead of shading (nova/forward `kMotionFlag`). */
-const MOTION_FLAG = 0x40000000;
 
 /** Submitted opaque visibility result from {@link Renderer.inspectPixel}. A slot may change on a refill.
  * Match (objectId, instanceKey) across frames. Triangle is local to the geometry or virtual cluster. */
@@ -3002,20 +3000,21 @@ export class Renderer {
         this.hybridReset = false;
     }
 
-    /** The pipeline of a forward object: shading into the HDR target, or (`motion`) writing its motion vector into the motion target (same shader, `kMotionFlag`). */
-    private forwardPipeline(material: Material, motion = false): GraphicsPipeline {
+    private forwardPipeline(material: Material, motion: boolean): GraphicsPipeline {
         const slang = material instanceof SlangMaterial;
         const file = slang ? material.file : "nova/forward_standard.slang";
+        const adapt = slang && material.motion === "auto";
         const blend = material.transparent || this.refractsInForward(material) ? "alpha" : "none";
         const depthWrite = slang ? material.depthWrite && !material.transparent : false;
         const defines = slang ? material.defines : BUILTIN_MATERIAL_DEFINES;
-        const key = JSON.stringify([file, blend, depthWrite, motion, defines]);
+        const key = JSON.stringify([file, adapt, blend, depthWrite, motion, defines]);
         let p = this.forwardPipelines.get(key);
         if (!p) {
             p = createGraphicsPipeline({
-                file, vertexEntry: "vsMain", pixelEntry: "psMain", colorFormats: [motion ? "rg16float" : "rgba16float"], depthFormat: "depth32float", cull: "none",
-                defines: [...defines],
-                blend, depthTest: true, depthWrite: motion ? false : depthWrite, depthCompare: "greaterequal", name: `forward ${motion ? "motion " : ""}${file}`,
+                file: adapt ? "nova/forward/entry.slang" : file, vertexEntry: "vsMain", pixelEntry: adapt ? "novaForwardPixel" : "psMain",
+                colorFormats: motion ? ["rgba16float", "rg16float"] : ["rgba16float"], depthFormat: "depth32float", cull: "none",
+                defines: adapt ? [...defines, `NOVA_FORWARD_SOURCE="${file.replaceAll("\\", "/")}"`] : [...defines],
+                blend, depthTest: true, depthWrite, depthCompare: "greaterequal", name: `forward ${file}`,
             });
             this.forwardPipelines.set(key, p);
         }
@@ -3089,14 +3088,8 @@ export class Renderer {
         const blended = (m: Material): boolean => m.transparent || this.refractsInForward(m);
         const list = this.forwardList.slice().sort((a, b) => Number(blended(a.material)) - Number(blended(b.material)) || (blended(a.material) ? b.distance - a.distance : a.distance - b.distance));
         let captured = false, hazed = false;
-        const paramsOf = (item: { params?: Record<string, unknown>; material: Material }, instanceIndex: number): Record<string, unknown> => {
-            const params: Record<string, unknown> = { engine: { ...engine, instanceIndex: instanceIndex >>> 0 } };
-            if (item.material instanceof SlangMaterial) {
-                const mp = item.params ??= typeof item.material.params === "function" ? item.material.params() : item.material.params;
-                if (Object.keys(mp).length > 0) params.material = mp;
-            }
-            return params;
-        };
+        const motion = depth === this.depth ? this.motion : this.layers?.motion[i];
+        const targets = motion ? [target, motion] : [target];
         const engine = {
             frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer, env: this.envBuffer,
             shadow: this.receiverMaps.dataBuffer, dfg: this.dfg, linearClamp: this.linearClamp, exposureState: this.exposureState,
@@ -3114,13 +3107,13 @@ export class Renderer {
                 this.refraction.capture(target, this.linearClamp);
                 captured = true;
             }
-            this.forwardPipeline(m).draw(paramsOf(item, item.index | hazeBit), { targets: [target], depth, vertexCount: item.indexCount });
+            const params: Record<string, unknown> = { engine: { ...engine, instanceIndex: (item.index | hazeBit) >>> 0 } };
+            if (m instanceof SlangMaterial) {
+                const mp = item.params ??= typeof m.params === "function" ? m.params() : m.params;
+                if (Object.keys(mp).length > 0) params.material = mp;
+            }
+            this.forwardPipeline(m, !!motion).draw(params, { targets, depth, vertexCount: item.indexCount });
         }
-        // Motion vectors of the forward objects (TAA, DLSS, FSR and the denoiser reproject by them): the same draws in the same order into the
-        // motion target, where a blended surface takes the vector over in proportion to how much of the pixel it covers (see nova/forward).
-        const motion = depth === this.depth ? this.motion : this.layers?.motion[i];
-        if (!motion) return;
-        for (const item of list) this.forwardPipeline(item.material, true).draw(paramsOf(item, item.index | MOTION_FLAG), { targets: [motion], depth, vertexCount: item.indexCount });
     }
 
     /** Camera constants of this frame in the layout of the native "streamline.frame" pass (see engine/app/include/nova/app/upscaling.h). */

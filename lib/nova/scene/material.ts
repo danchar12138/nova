@@ -444,14 +444,15 @@ function bindRaySurface({ module, entry, params = [0, 0, 0, 0] }: RaySurfaceOpti
 
 /** Parameters of the shader entry points of a SlangMaterial. */
 export interface SlangMaterialOptions {
-    /** Relative to shaders/. Supply vsMain and psMain. The latter also runs for motion. Import nova.forward
-     * and return forwardColor(p.engine, v, rgba) for raw colors, or forwardPixel for IMaterial. */
+    /** Relative to shaders/. Supply vsMain and psMain. Import nova.forward for VsOut and forwardVertex. */
     file: string;
+    /** Auto accepts RGBA or ForwardOutput. Use shader for arbitrary stage interfaces writing both targets directly. */
+    motion?: "auto" | "shader";
     /** Omit for forward only (no ray hits). Required for reference rendering or explicitly traced meshes. */
     raySurface?: RaySurfaceOptions;
     /** Parameter values for the shader's `MaterialParams` block (up to 64 bytes), re-read every frame when a function. */
     params?: ParamValues | (() => ParamValues);
-    /** Unitless NAME or NAME=value macros for the project forward variants. No engine material macros are injected. */
+    /** Project NAME or NAME=value macros. Auto reserves NOVA_FORWARD_SOURCE and treats shader(stage) annotations as inline functions. */
     defines?: readonly string[];
     /** Maximum forward vertex displacement in world metres. Default 0 uses geometry bounds, null bypasses camera culling. */
     maxDisplacement?: number | null;
@@ -463,10 +464,10 @@ export interface SlangMaterialOptions {
 
 /**
  * A material written in Slang, drawn in the forward pass with your pixel shader.
- * psMain runs for both color and UV motion (运动矢量). A bare RGBA return writes red/green as motion.
- * Use forwardColor(p.engine, v, rgba) or forwardPixel from nova.forward. To handle motion separately,
- * test (p.engine.instanceIndex & kMotionFlag) after discard and return forwardMotion(p.engine, v, share)
- * or your own float4(previousUv - currentUv, 0, weight). For vertex displacement also update v.prevClip.
+ * In one draw psMain(VsOut v[, bool front : SV_IsFrontFace]) returns linear float4 RGBA or ForwardOutput.
+ * For RGBA the engine derives UV motion (运动矢量) from forwardVertex, with transparent weight smoothstep(.4,.6,alpha).
+ * For vertex displacement also update v.prevClip (previous unjittered clip position). For custom motion return
+ * ForwardOutput with color and float4(previousUv - currentUv, 0, weight). forwardPixel returns both for IMaterial.
  * Supply raySurface to derive opaque BSDF inputs at ray hits (including reference primary rays).
  * Without it, Mesh.traced defaults to false. Reference, rayOnly and explicit traced=true require raySurface.
  */
@@ -483,11 +484,15 @@ export class SlangMaterial extends Material {
             throw new NovaError("NV-RENDER-0001", "SlangMaterial.maxDisplacement needs nonnegative finite world metres or null to bypass camera culling");
         this.#maxDisplacement = value;
     }
-    /** Write depth in the opaque forward color pass. Transparent and motion passes never write depth. */
+    /** Default auto uses nova/forward/entry.slang. With shader the project supplies any vertex/pixel interface
+     * and writes SV_Target0 (color) and SV_Target1 (UV motion, alpha weights transparent motion) directly.
+     * @example new SlangMaterial({ file: "surface.slang", motion: "shader" }); */
+    readonly motion: "auto" | "shader";
+    /** Write depth in the opaque forward pass. Transparent surfaces never write depth. */
     depthWrite = true;
     file: string;
     params: ParamValues | (() => ParamValues);
-    /** Immutable compile-time macros for both color and motion passes. Unitless.
+    /** Immutable compile-time macros for the forward draw. Unitless.
      * @example
      * const material = new SlangMaterial({ file: "graphics-variant.slang", defines: ["LEVEL=2"] });
      */
@@ -514,6 +519,10 @@ export class SlangMaterial extends Material {
         if (options.maxDisplacement !== undefined) this.maxDisplacement = options.maxDisplacement;
         if (options.raySurface !== undefined) this.#rayBinding = bindRaySurface(options.raySurface);
         this.file = options.file;
+        this.motion = options.motion ?? "auto";
+        if (this.motion !== "auto" && this.motion !== "shader") throw new NovaError("NV-RENDER-0001", "SlangMaterial.motion requires auto or shader");
+        if (this.motion === "auto" && (!this.file || /["\r\n\0]/.test(this.file) || options.defines?.some(d => /^(NOVA_FORWARD_SOURCE|shader)(=|$)/.test(d))))
+            throw new NovaError("NV-RENDER-0001", "SlangMaterial needs a shader path without quotes or line breaks and reserves NOVA_FORWARD_SOURCE and shader");
         this.params = options.params ?? {};
         this.defines = Object.freeze([...(options.defines ?? [])]);
         this.depthWrite = options.depthWrite ?? true;

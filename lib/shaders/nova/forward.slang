@@ -1,5 +1,5 @@
 // Forward pass module: draws one instance with vertex pulling and shades it with the same lighting as the opaque resolve.
-// Raw pixel colors: return forwardColor(p.engine, i, rgba) to also handle the motion draw.
+// SlangMaterial accepts raw float4 color (automatic motion) or ForwardOutput (explicit motion) from psMain.
 // Used for transparent objects (sorted back to front) and for SlangMaterial. A material is a type implementing IMaterial:
 //
 //   import nova.forward;
@@ -8,7 +8,7 @@
 //   ConstantBuffer<Params> p : register(b0);
 //   struct MyMaterial : IMaterial { Surface evaluate(MaterialInput i) { Surface s = defaultSurface(); /* fill it */ return s; } }
 //   [shader("vertex")] VsOut vsMain(uint id : SV_VertexID) { return forwardVertex(p.engine, id); }
-//   [shader("pixel")] float4 psMain(VsOut i, bool front : SV_IsFrontFace) : SV_Target { MyMaterial m; return forwardPixel(p.engine, m, i, front); }
+//   [shader("pixel")] ForwardOutput psMain(VsOut i, bool front : SV_IsFrontFace) { MyMaterial m; return forwardPixel(p.engine, m, i, front); }
 //
 __exported import nova.common;
 import nova.vtex;
@@ -30,17 +30,14 @@ struct ForwardParams
     DescriptorHandle<Texture2D<float4>> dfg;
     DescriptorHandle<SamplerState> linearClamp;
     DescriptorHandle<StructuredBuffer<float4>> exposureState;
-    uint instanceIndex;   // the top bit (kHazeFlag) is set by the engine on blended draws that apply fog and aerial perspective, the next one (kMotionFlag) on the draws of the motion vector pass; read the index with forwardInstance()
+    uint instanceIndex;   // the top bit (kHazeFlag) is set by the engine on blended draws that apply fog and aerial perspective; read the index with forwardInstance()
 };
 
 static const uint kHazeFlag = 0x80000000u;
-/// Set by the engine on the second draw of every forward object, which writes its motion vector (see forwardPixel) into the motion target instead of shading.
-static const uint kMotionFlag = 0x40000000u;
-
 /// Index of the drawn instance in `ForwardParams.instances`.
 uint forwardInstance(ForwardParams fp)
 {
-    return fp.instanceIndex & ~(kHazeFlag | kMotionFlag);
+    return fp.instanceIndex & ~kHazeFlag;
 }
 
 Texture3D<float4> texture3D(uint index) { return DescriptorHandle<Texture3D<float4>>(uint2(NonUniformResourceIndex(index), 0)); }
@@ -99,26 +96,24 @@ struct VsOut
     float vertexAlpha : TEXCOORD8;
 #endif
     float4 tangent1 : TEXCOORD7;  // UV1 triangle frame, interpolated with the normal
+    nointerpolation float4 viewport : TEXCOORD9;  // reciprocal dimensions and jitter in pixels
     float4 prevClip : TEXCOORD6;   // the point's clip position in the previous frame (unjittered): the motion vector
 };
 
-/// Motion pass for a custom surface after the same discard tests as its color pass.
+/// Both targets share coverage, clipping and depth. Motion.xy is previous UV minus current UV.
+struct ForwardOutput
+{
+    float4 color : SV_Target0;
+    float4 motion : SV_Target1; // alpha weights motion on blended draws independently of color alpha
+};
+
 /// Update prevClip along with position when deforming vertices. For alpha blending the
 /// motion takes over as the visible surface contribution rises from 40% to 60%.
-float4 forwardMotion(ForwardParams fp, VsOut v, float share = 1.0)
+float4 forwardMotion(VsOut v, float share = 1.0)
 {
-    FrameData f = fp.frame[0];
-    float2 pixelNdc = v.position.xy * f.screen.zw * float2(2, -2) + float2(-1, 1);
-    float2 motion = v.prevClip.w > 1e-4 ? motionVector(f, pixelNdc, v.prevClip) : float2(0, 0);
+    float2 currentUv = (v.position.xy - v.viewport.zw) * v.viewport.xy;
+    float2 motion = motionVector(currentUv * float2(2, -2) + float2(-1, 1), v.prevClip);
     return float4(motion, 0.0, smoothstep(0.4, 0.6, share));
-}
-
-/// For a project psMain returning final linear RGBA instead of calling forwardPixel.
-/// A bare RGBA return would also write red and green into the UV motion target.
-float4 forwardColor(ForwardParams fp, VsOut v, float4 rgba)
-{
-    if ((fp.instanceIndex & kMotionFlag) != 0) return forwardMotion(fp, v, rgba.a);
-    return rgba;
 }
 
 /// What a material sees at the shaded pixel.
@@ -158,6 +153,7 @@ VsOut forwardVertex(ForwardParams fp, uint vertexId)
     float3x3 normalMatrix = float3x3(inst.normalRow0.xyz, inst.normalRow1.xyz, inst.normalRow2.xyz);
     float4 world = mul(inst.world, float4(v.position, 1.0));
     VsOut o;
+    o.viewport = float4(f.screen.zw, f.jitter.xy);
     o.position = mul(f.viewProj, world);
     o.world = world.xyz;
     o.normal = all(v.normal == 0.0) ? float3(0, 0, 0) : normalize(mul(normalMatrix, v.normal));
@@ -354,7 +350,7 @@ float3 refractedLight(ForwardParams fp, EnvData env, FrameData f, MaterialData m
     return transmitted * (1.0 - fresnel);
 }
 
-float4 forwardPixel<M : IMaterial>(ForwardParams fp, M material, VsOut v, bool frontFace)
+ForwardOutput forwardPixel<M : IMaterial>(ForwardParams fp, M material, VsOut v, bool frontFace)
 {
     InstanceData inst = fp.instances[forwardInstance(fp)];
     bool doubleSided = (inst.flags & kInstanceDoubleSided) != 0;
@@ -392,13 +388,6 @@ float4 forwardPixel<M : IMaterial>(ForwardParams fp, M material, VsOut v, bool f
     s.geometricNormal = n;
     if (md.alphaCutoff > 0.0 && s.opacity < md.alphaCutoff)
         discard;
-    if ((fp.instanceIndex & kMotionFlag) != 0)
-    {
-        float share = s.opacity;
-        if (s.transmission > 0.0 && fp.env[0].sceneColor != kInvalid)
-            share *= 1.0 - s.transmission;   // the transmitted share is the scene behind the glass
-        return forwardMotion(fp, v, share);
-    }
     float exposure = sceneExposure(f, fp.exposureState);
     bool haze = (fp.instanceIndex & kHazeFlag) != 0;
     if ((md.flags & 2u) != 0)
@@ -406,7 +395,7 @@ float4 forwardPixel<M : IMaterial>(ForwardParams fp, M material, VsOut v, bool f
         float3 unlit = s.emission * exposure;
         if (haze)
             unlit = applyHaze(fp.env[0], f, fp.linearClamp, unlit, v.world, v.position.xy, exposure);
-        return float4(unlit, s.opacity);
+        return {float4(unlit, s.opacity), forwardMotion(v, s.opacity)};
     }
     LightingResources res;
     res.lights = fp.lights; res.env = fp.env; res.shadow = fp.shadow; res.dfg = fp.dfg; res.linearClamp = fp.linearClamp;
@@ -425,5 +414,5 @@ float4 forwardPixel<M : IMaterial>(ForwardParams fp, M material, VsOut v, bool f
         result = applyHaze(env, f, fp.linearClamp, result, v.world, v.position.xy, exposure);
     if (transmission > 0.0)
         result += transmission * refractedLight(fp, env, f, md, s, tint, mi.viewDir, v.world);
-    return float4(result, s.opacity);
+    return {float4(result, s.opacity), forwardMotion(v, s.opacity * (1.0 - transmission))};
 }

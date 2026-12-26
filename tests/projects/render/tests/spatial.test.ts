@@ -1,5 +1,5 @@
 import { BufferUsage, Color, createBuffer, createComputePipeline, createTexture, Mesh, MeshBasicMaterial, OrthographicCamera, PerspectiveCamera, PlaneGeometry,
-    PostEffect, Renderer, Scene, SlangMaterial, SpatialResolve, TextureUsage, type GpuTexture, type PostContext } from "nova";
+    PostEffect, Renderer, Scene, shaderSources, SlangMaterial, SpatialResolve, TextureUsage, type GpuTexture, type PostContext } from "nova";
 import { expect, it } from "nova/test";
 import { linearSceneRgb } from "./linear-scene-rgb";
 
@@ -253,6 +253,51 @@ it("exact graphics > projection effects pair moving coverage with its depth, mot
         expect(r.sampleEffects.remove(effect.name)).toBe(true);
     } finally { r.dispose(); }
     expect(disposed).toBe(1);
+});
+
+it("exact graphics > forward motion follows coverage, displacement and independent transparent weights in one draw", async () => {
+    const r = raster(), scene = new Scene(), camera = new OrthographicCamera(-1,1,1,-1,.01,10);
+    camera.position.z = 2; scene.background = new Color(0);
+    const file = "graphics-variant.slang", mesh = new Mesh(new PlaneGeometry(1.5,1.5),new SlangMaterial({file}));
+    scene.add(mesh); r.antialiasing = "none";
+    let motion!: GpuTexture;
+    r.effects.add(new class extends PostEffect {
+        readonly name = "submitted motion";
+        apply(c: PostContext, input: GpuTexture) { motion = c.motion; return input; }
+    }());
+    try {
+        for (const [defines,alpha,dx,dy] of [
+            [["CLIP","ALPHA=0.25"],.25,0,0],
+            [["CLIP","ALPHA=0.5","SHIFT_X=0.125"],.5,-.03125,0],
+            [["CLIP","ALPHA=0.75"],.75,-.0625,0],
+            [["EXPLICIT"],.25,-.09375,.046875],
+        ] as const) for (const mode of (defines[0] === "EXPLICIT" ? ["auto","shader"] as const : ["auto"] as const)) {
+            const material = new SlangMaterial({file,defines,transparent:true,motion:mode,maxDisplacement:.125}).clone();
+            expect(material.motion).toBe(mode);
+            mesh.material = material;
+            mesh.position.x = 0; r.render(scene,camera);
+            mesh.position.x = .125; r.render(scene,camera);
+            const rgb = await linearSceneRgb(r), data = (await motion.readFloats()).pixels;
+            for (const x of [14,18]) {
+                const i = 16*32+x, clipped = x < 16 && defines[0] === "CLIP";
+                expect(rgb[3*i]).toBe(clipped ? 0 : alpha);
+                expect(Math.abs(data[2*i]!-(clipped ? 0 : dx))).toBeLessThan(.0001);
+                expect(Math.abs(data[2*i+1]!-(clipped ? 0 : dy))).toBeLessThan(.0001);
+            }
+        }
+        const calls = createBuffer({ size:4, stride:4, usage:BufferUsage.Storage | BufferUsage.CopySrc | BufferUsage.CopyDst });
+        try {
+            mesh.material = new SlangMaterial({file,defines:["COUNT_CALLS"],params:{calls:calls.uav}});
+            for (const samples of [1,4]) {
+                r.antialiasing = samples === 1 ? "none" : {coverage:SpatialResolve.rotated4()};
+                calls.write(new Uint32Array(1)); r.render(scene,camera);
+                expect(new Uint32Array(await calls.read())[0]).toBe(samples);
+            }
+            expect(shaderSources(file).some(p => p.defines.includes("COUNT_CALLS") && p.sources?.includes(`shaders/${file}`))).toBe(true);
+        } finally { calls.dispose(); }
+        expect(() => new SlangMaterial({file,defines:["NOVA_FORWARD_SOURCE=x"]})).toThrow("NV-RENDER-0001");
+        expect(() => new SlangMaterial({file,motion:"manual" as "auto"})).toThrow("NV-RENDER-0001");
+    } finally { r.dispose(); }
 });
 
 it("exact graphics > toggling projection effects keeps the coverage pipeline and invalidates incompatible history", () => {

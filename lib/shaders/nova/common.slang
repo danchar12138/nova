@@ -369,10 +369,17 @@ struct LightData
 };
 
 // Motion in uv units (shared by the resolve pass and the forward pass) (where this pixel was in the previous frame = uv + motion). Both frames are compared without jitter.
+float2 motionVector(float2 currentNdc, float4 prevClip)
+{
+    // Directions at infinity under orthographic projection and points behind the previous camera
+    // have no previous pixel. Keep their motion finite even under subsequent alpha blending.
+    if (prevClip.w <= 1e-4) return float2(0, 0);
+    return (prevClip.xy / prevClip.w - currentNdc) * float2(0.5, -0.5);
+}
+
 float2 motionVector(FrameData f, float2 pixelNdc, float4 prevClip)
 {
-    float2 currentNdc = pixelNdc - f.jitter.xy * f.screen.zw * float2(2, -2);
-    return (prevClip.xy / prevClip.w - currentNdc) * float2(0.5, -0.5);
+    return motionVector(pixelNdc - f.jitter.xy * f.screen.zw * float2(2, -2), prevClip);
 }
 
 // ---- helpers ---------------------------------------------------------------------------------------------------------

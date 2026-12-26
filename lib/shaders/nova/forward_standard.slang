@@ -14,7 +14,7 @@ VsOut vsMain(uint vertexId : SV_VertexID)
 }
 
 [shader("pixel")]
-float4 psMain(VsOut i, bool frontFace : SV_IsFrontFace) : SV_Target
+ForwardOutput psMain(VsOut i, bool frontFace : SV_IsFrontFace)
 {
     StandardMaterial m;
     return forwardPixel(p.engine, m, i, frontFace);

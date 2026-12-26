@@ -815,7 +815,7 @@ export interface ComputePipelineDesc {
     defines?: string[];
 }
 
-/** 着色器来源、模块覆盖与热重载。Inspect installed GPU pipelines, optionally by exact request file.
+/** 着色器来源、模块覆盖与热重载。Inspect installed GPU pipelines, by requested file or installed source (including imports).
  * `sources` starts with the actual entry, followed by compiler dependencies. `shaders/` belongs to the
  * project, `lib/shaders/` to the engine. Packaged bytecode omits source paths and reports null.
  * A failed reload leaves the previous version and files active. This reports installed code, not draws.
@@ -827,7 +827,9 @@ export function shaderSources(file?: string): {
     origin: "compiled" | "cache" | "engine-cache" | "prebuilt" | "package"; sources: string[] | null;
 }[] {
     const rows = nativeService("gpu.shaders", {}).pipelines as ReturnType<typeof shaderSources>;
-    return file === undefined ? rows : rows.filter(row => row.file === file);
+    if (file === undefined) return rows;
+    const path = file.replaceAll("\\", "/");
+    return rows.filter(row => row.file === file || row.sources?.some(s => s === path || s === `shaders/${path}` || s === `lib/shaders/${path}`));
 }
 
 /** Tracks a pipeline's parameter layout, which a shader hot reload may change. */
