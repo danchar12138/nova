@@ -488,7 +488,7 @@ export class Renderer {
      */
     reflectionBounces = (renderConfig.extra.reflectionBounces as number | undefined) ?? 8;
     private reflectionCount = 1;
-    /** Raster specular reflection samples (??????) per eligible opaque shading point, integer 1..64, default 1.
+    /** Raster specular reflection samples (光追反射采样) per eligible opaque shading point, integer 1..64, default 1.
      * A randomly shifted Hammersley set reduces glossy noise. Cost scales with count, spatial shading and
      * {@link Renderer.reflectionBounces}. Hybrid, PT, hair paths and screen-space reflections are unaffected.
      * See {@link GraphicsSnapshot.reflectionSamples} for the submitted budget. No per-pixel hit guarantee.

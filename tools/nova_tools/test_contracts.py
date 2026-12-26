@@ -317,6 +317,9 @@ print(json.dumps(list(root['commands'])))
             member = symbol['matches'][0]
             self.assertEqual(member['next']['config'], ['api', row['query']])
             self.assertEqual(member['doc'], row['binding']['doc'])
+        reflection = self.invoke('api', 'search', '光追反射采样')['matches'][:2]
+        self.assertCountEqual([m['lookup_args'] for m in reflection],
+                              [['api', 'Renderer.reflectionSamples'], ['api', prefix + 'reflectionSamples']])
         routes = self.invoke('api', '同帧反射')['matches']
         self.assertIn(['api', paths[0]], [r['lookup_args'] for r in routes])
         self.assertEqual(self.invoke('api', prefix + 'ao.raduis')['next']['section'], ['api', prefix + 'ao'])

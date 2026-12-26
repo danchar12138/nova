@@ -97,6 +97,21 @@ def check_current_docs(root, findings):
                 findings.append(("doc-link", f"{rel}: unresolved local link {match[1]}"))
 
 
+def check_api_text(root, findings):
+    # These comments become compiler hints and retrieval documents. Limit to engine
+    # contracts: punctuation and placeholder text in creative projects remain unrestricted.
+    for path in repo_files(root):
+        rel = path.relative_to(root).as_posix()
+        if not (rel.startswith(('lib/nova/', 'types/')) and rel.endswith('.ts') and path.is_file()):
+            continue
+        data = path.read_bytes()
+        for block in re.finditer(rb'/\*\*.*?\*/', data, re.DOTALL):
+            bad = re.search(rb'\?{3,}|\xef\xbf\xbd', block[0])
+            if bad:
+                line = data.count(b'\n', 0, block.start() + bad.start()) + 1
+                findings.append(('api-text', f'{rel}:{line}: possible character loss in API description'))
+
+
 def check_hygiene(root, findings):
     """UTF-8 without BOM; LF line endings except .cmd/.bat."""
     for path in repo_files(root):
@@ -258,6 +273,7 @@ def lint(root=None, report=None, **options):
     """Returns (findings, skipped). findings is a list of (rule, message)."""
     root = root or REPO
     cpp = check_cpp(root, report if report is not None else {}, **options)
+    check_api_text(root, cpp)
     if options.get("staged"):
         check_current_docs(root, cpp)
         check_content_boundary(root, cpp)  # working tree; acceptance checks a clean snapshot
