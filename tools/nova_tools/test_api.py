@@ -193,6 +193,30 @@ class ApiLookupTests(unittest.TestCase):
         self.assertEqual(rows[-1]['semantic']['suggestions'], [])
         self.assertNotIn('semantic', lookup('Renderer.fog'))
 
+    def test_full_names_and_visible_terms_limit_unrelated_vector_suggestions(self):
+        queries = {'rigid body': 'RigidBody', 'scene background': 'Scene.background',
+                   'moving occluder': 'Renderer.taaDepthRejection', 'mesh 倒角': 'EditableMesh.bevelFace',
+                   'temporal ghosting': 'Renderer.taaDepthRejection'}
+        for model in ('off', ''):
+            with patch.dict(os.environ, NOVA_API_MODEL=model):
+                results = lookup(['search ' + q for q in queries])['results']
+            for q, result in zip(queries, results):
+                self.assertEqual(result['matches'][0]['name'], queries[q], q)
+                self.assertFalse(result['semantic'].get('suggestions'), q)
+
+    def test_background_audio_and_disocclusion_are_distinct_even_without_vectors(self):
+        queries = {'背景色怎么改': 'Scene.background', '背景颜色': 'Scene.background',
+                   '背景音乐音量': 'AudioBus.volume', '物体移开后背景有残影': 'Renderer.taaDepthRejection',
+                   '移动有残影': 'Renderer.taaDepthRejection', '按键松开之后': 'input.wasReleased'}
+        for model in ('off', ''):
+            with patch.dict(os.environ, NOVA_API_MODEL=model):
+                results = lookup(['search ' + q for q in queries])['results']
+            for q, result in zip(queries, results):
+                self.assertEqual(result['matches'][0]['name'], queries[q], q)
+                if queries[q] != 'AudioBus.volume':
+                    candidates = result['matches'] + result['semantic'].get('suggestions', [])
+                    self.assertNotIn('AudioBus.volume', [c['name'] for c in candidates], q)
+
     def test_whole_term_precedes_longer_compound_with_or_without_vectors(self):
         terms = {'光追反射': ('rtReflections', 'rayTracedReflections'),
                  '光追反射采样': ('reflectionSamples', 'reflectionSamples')}

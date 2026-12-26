@@ -322,9 +322,9 @@ export class Renderer {
     antialiasing: "taa" | "none" | { jitter: "halton" | readonly [number, number]; temporalBlend?: number }
         | ProjectionShifts | { coverage: ProjectionShifts; perSample?: readonly Material[]; temporalBlend?: number }
         | { samples: ProjectionShifts; temporalBlend: number } = "taa";
-    /** Reject old point TAA samples behind moving occluders (遮挡解除、运动拖影). Off by default.
+    /** Reduce temporal ghosting during disocclusion behind moving occluders (遮挡解除、运动拖影、残影) in point TAA. Off by default.
      * Rotates one extra depth32float attachment (4 bytes/render pixel) without an extra pass.
-     * Reduces trails over detailed backgrounds. Can increase shimmer on foliage, angled surfaces or rapid
+     * Depth comparisons can increase shimmer on foliage, angled surfaces or rapid
      * camera motion. Does not apply to spatial averages, vendor upscalers or reference tracing.
      * Inspect taaDepthBound and taaDepthBytes in {@link Renderer.graphicsSnapshot}. Compare live via
      * `render.taaDepthRejection`. See {@link TemporalInputs.depthHistory} for custom resolves.

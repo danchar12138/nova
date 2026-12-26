@@ -183,10 +183,20 @@ function partialHits(q, pool) {
     return candidates.filter(({matched, weak}) => !weak || (!supported.has(matched[0]) &&
         (!supported.size || [...matched[0]].length > 2)));
 }
+const headline = row => (row.doc || row.summary || "").split(/\r?\n|(?<=[.!?])\s/)[0];
+const nameWords = row => row.name.replace(/([a-z])([A-Z])/g, "$1 $2").replaceAll(".", " ").toLowerCase();
+
+// When the visible declaration already covers the entire query, avoid suggestions
+// driven by just one generic word. Keep semantic fallback on partial matches.
+function coversQuery(row, tokens, terms) {
+    const summary = headline(row).slice(0, 180).toLowerCase();
+    const words = (nameWords(row) + " " + summary).match(/[\p{L}\p{N}_$]+/gu) || [];
+    return tokens.every(t => terms.has(t) ? summary.includes(t) : words.includes(t) || words.includes(t + "s"));
+}
 // Keep vector suggestions separate from literal evidence. A similarity score
 // cannot establish that an API exists, satisfies a constraint or was executed.
 let vectors;
-function semantic(text, scored, base, limit) {
+function semantic(text, scored, base, limit, covered) {
     try {
         if (!vectors) vectors = require('./api_vectors.cjs').create(rootPath,
             [...rows.filter(r => r.module !== 'nova-native' || r.type_users), ...(input.discovery || []).filter(r => !r.qualified_only && (r.kind !== "option" || r.summary))]);
@@ -198,7 +208,7 @@ function semantic(text, scored, base, limit) {
         const matches = new Map(scored.map(m => [m.row, m]));
         info.suggestions = [];
         const cutoff = Math.max(0.45, (ranked[0]?.score ?? 0) - 0.1);
-        const suggestions = !scored.length || base.partial || /\s/.test(text);
+        const suggestions = !covered && (!scored.length || base.partial || /\s/.test(text));
         for (const {row, score, via} of ranked) {
             const match = matches.get(row);
             if (match) {
@@ -218,7 +228,7 @@ function semantic(text, scored, base, limit) {
         function add(row, via, score) {
             info.suggestions.push({name:row.name, via, similarity:Number(score.toFixed(3)),
                 lookup_args:row.lookup_args || ['api', row.name], source:row.source, line:row.line,
-                summary:(row.doc || row.summary || '').split(/\r?\n|(?<=[.!?])\s/)[0].slice(0, 150)});
+                summary:headline(row).slice(0, 150)});
         }
     } catch (error) {
         base.semantic = {status:'unavailable', reason:error.message.slice(0, 220)};
@@ -303,16 +313,27 @@ function query(text) {
         if (scored.length) base.partial = true;
     }
     const offset = input.offset ?? 0, limit = input.limit ?? 20;
-    if (search && tokens.length && !direct.length && !input.module && !input.members) semantic(phrase, scored, base, limit);
-    // Never let term frequency or a similar embedding outrank an exact qualified name.
-    const exact = row => row.name.toLowerCase() === q || (row.kind === "control" && row.name.slice(4) === q);
-    scored.sort((a,b) => Number(exact(b.row)) - Number(exact(a.row)) || b.score - a.score || (b.similarity || 0) - (a.similarity || 0) || a.row.name.localeCompare(b.row.name));
+    // Preserve exact qualified names. Also recognize a complete spaced spelling ("rigid body").
+    // Use a visible phrase as a tie-breaker before similarity, even when vectors are disabled.
+    const multi = search && tokens.length > 1 && !base.partial;
+    for (const hit of scored) {
+        const row = hit.row;
+        hit.exact = row.name.toLowerCase() === q || (row.kind === "control" && row.name.slice(4) === q) ? 2 :
+            multi && nameWords(row) === q ? 1 : 0;
+        hit.phrase = Number(multi && headline(row).slice(0, 180).toLowerCase().includes(q));
+    }
+    if (search && tokens.length && !direct.length && !input.module && !input.members) {
+        const covered = multi && scored.some(({row}) => coversQuery(row, tokens, terms));
+        semantic(phrase, scored, base, limit, covered);
+    }
+    scored.sort((a,b) => b.exact - a.exact || b.score - a.score || b.phrase - a.phrase ||
+        (b.similarity || 0) - (a.similarity || 0) || a.row.name.localeCompare(b.row.name));
     matches = scored.slice(offset, offset + limit).map(({row,matched,similarity}) => row.lookup_args ? {...row,qualified_only:undefined,matched,similarity} : ({
         matched, similarity, type_users:row.type_users?.slice(0,3),
         lookup_args: ["api", row.name], name: row.name, kind: row.kind, module: row.module, source: row.source, line: row.line,
         signature: row.signature.length > 400 ? row.signature.slice(0,397) + "..." : row.signature,
         signature_truncated: row.signature.length > 400,
-        summary: row.doc.split(/\r?\n|(?<=[.!?])\s/)[0].slice(0,180)
+        summary: headline(row).slice(0,180)
     }));
     const next_offset = offset + limit < scored.length ? offset + limit : null;
     const next = {catalog:["api"]};

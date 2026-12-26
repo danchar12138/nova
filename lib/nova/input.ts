@@ -157,7 +157,7 @@ export const input = {
     wasPressed(key: string): boolean {
         return keyState(pressed, key);
     },
-    /** True on the key release edge (按键抬起). For Shift/Ctrl/Control/Alt, true only when the last held side is released. */
+    /** True on the key release edge (按键抬起、按键松开). For Shift/Ctrl/Control/Alt, true only when the last held side is released. */
     wasReleased(key: string): boolean {
         return keyState(released, key);
     },

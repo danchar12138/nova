@@ -258,7 +258,7 @@ export class Group extends Object3D {
 /** The root of a scene graph, plus scene-wide environment settings. */
 export class Scene extends Object3D {
     readonly isScene = true;
-    /** Background: a Color, or null to show the environment (or black). */
+    /** Scene background color (背景色、背景颜色). Null uses the environment if enabled, otherwise black. See {@link Scene.backgroundEnvironment}. */
     background: import("../math").Color | null = null;
     /** Image-based lighting source, set from an equirectangular HDR `Texture`. */
     environment: import("./texture").Texture | null = null;
@@ -266,7 +266,7 @@ export class Scene extends Object3D {
     environmentIntensity = 1;
     /** Rotation of the environment around +Y, radians. */
     environmentRotation = 0;
-    /** Show the environment map as the background. */
+    /** Show the environment map as the background (环境贴图背景), overriding {@link Scene.background} when a map is bound. */
     backgroundEnvironment = false;
     constructor() {
         super();
