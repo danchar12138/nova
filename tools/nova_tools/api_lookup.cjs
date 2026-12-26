@@ -250,6 +250,11 @@ function query(text) {
         return {...base, mode:"search", total:0, matches:[], next:{members:["api", "--members", ownerOf(phrase)]}};
     }
     const tokens = (q.match(/[\p{L}\p{N}_$]+/gu) || []).map(t => Object.hasOwn(hints,t) ? hints[t] : t);
+    // A standalone Han term in a contract is more specific than the same
+    // characters inside a longer compound. Use the same weight on both surfaces.
+    const terms = new Map(tokens.filter(t => /^\p{Script=Han}+$/u.test(t))
+        .map(t => [t, new RegExp(`(?:^|[^\\p{Script=Han}])${t}(?!\\p{Script=Han})`, 'u')]));
+    const docScore = (doc, t, weight) => !doc.includes(t) ? 0 : terms.get(t)?.test(doc) ? 7 : weight;
     const scored = [], locations = new Set();
     for (const row of pool) {
         if (row.module === "nova-native" && input.module !== "nova-native" && !input.members) continue;
@@ -257,7 +262,7 @@ function query(text) {
         const name = row.name.toLowerCase(), leaf = name.split(".").at(-1);
         const signature = row.signature.toLowerCase(), doc = row.doc.toLowerCase();
         const scores = tokens.map(t => leaf === t ? 32 : leaf.startsWith(t) ? 14 : leaf.includes(t) ? 10 :
-            name.includes(t) ? 7 : signature.includes(t) ? 4 : doc.includes(t) ? 1 : 0);
+            name.includes(t) ? 7 : signature.includes(t) ? 4 : docScore(doc, t, 1));
         if (scores.includes(0)) continue;
         const location = `${row.source}:${row.line}:${leaf}`;
         if (search && locations.has(location)) continue;
@@ -271,7 +276,7 @@ function query(text) {
         for (const row of input.discovery) {
             const name = row.name.toLowerCase(), doc = row.summary.toLowerCase(), signature = (row.signature || "").toLowerCase();
             const scores = tokens.map(t => name === t ? 36 : name.split(".").includes(t) ? 15 : name.includes(t) ? 8 :
-                doc.includes(t) ? 6 : signature.includes(t) ? 4 : 0);
+                docScore(doc, t, 6) || (signature.includes(t) ? 4 : 0));
             if (!scores.includes(0)) scored.push({row, score:scores.reduce((a,b) => a+b,0)});
         }
     }

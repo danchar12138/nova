@@ -166,6 +166,16 @@ class ApiLookupTests(unittest.TestCase):
         self.assertEqual(rows[-1]['semantic']['suggestions'], [])
         self.assertNotIn('semantic', lookup('Renderer.fog'))
 
+    def test_whole_term_precedes_longer_compound_with_or_without_vectors(self):
+        terms = {'光追反射': ('rtReflections', 'rayTracedReflections'),
+                 '光追反射采样': ('reflectionSamples', 'reflectionSamples')}
+        for model in ('off', ''):
+            with patch.dict(os.environ, NOVA_API_MODEL=model):
+                rows = lookup(['search ' + term for term in terms])['results']
+            for result, (setting, member) in zip(rows, terms.values()):
+                self.assertCountEqual([r['name'] for r in result['matches'][:2]],
+                                      ['nova.json.render.' + setting, 'Renderer.' + member], (model, result['query']))
+
     def test_bilingual_retrieval_ablation_on_fixed_questions(self):
         # First five visible candidates, literal hits first. This measures discovery
         # only, not successful use or the separate unseen-task acceptance target.
