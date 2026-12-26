@@ -1,29 +1,15 @@
 """nova doctor: environment and hardware self-check.
 
-Reports OS, required toolchain versions, required and optional GPU features, HDR displays, storage type and the state of vendor SDK downloads.
+Reports OS, bundled execution tools, required and optional GPU features, HDR displays, storage type and the state of vendor SDK downloads.
 Exit code 4 when a required item is missing on the primary adapter or in the toolchain.
 """
 import json
 import platform
-import re
-import shutil
 import subprocess
 import sys
 
-from .common import LOCAL_TOOLS, EXIT_ENV, EXIT_OK, REPO, log, msvc_env, run, summary, tool_version, version_tuple
+from .common import LOCAL_TOOLS, EXIT_ENV, EXIT_OK, REPO, log, msvc_env, run, summary
 from .engine_run import exe_path
-
-# (name, minimum version, required, version arguments)
-TOOLS = [
-    ("cmake", "3.28", True, ("--version",)),
-    ("ninja", "1.11", True, ("--version",)),
-    ("python", "3.11", True, ("--version",)),
-    ("git", "2.40", True, ("--version",)),
-    ("node", "20", False, ("--version",)),
-    ("ffmpeg", None, False, ("-version",)),
-    ("clang-format", None, True, ("--version",)),
-    ("clang-tidy", None, True, ("--version",)),
-]
 
 FL_12_2 = 0xC200
 SM_6_6 = 0x66
@@ -93,28 +79,11 @@ def os_info():
 
 
 def tools_info():
-    if (REPO / 'third_party/bootstrap.json').is_file():
-        from .cmd_check import node_exe, tsc_js
-        from .cmd_package import find_esbuild
-        return [{"name": name, "version": "local", "minimum": None, "required": True, "ok": bool(path)}
-                for name, path in (("node", node_exe()), ("tsc", tsc_js()), ("esbuild", find_esbuild()))]
-    from .clang_checks import locate
-    items = []
-    msvc = msvc_env()
-    cl_version = None
-    if msvc:
-        rc, out = run([shutil.which("cl", path=msvc.get("PATH")) or "cl"], env=msvc)
-        match = re.search(r"Version (\d+)\.(\d+)\.(\d+)", out)
-        if match:
-            cl_version = f"14.{match.group(2)}"  # cl 19.4x corresponds to MSVC toolset 14.4x
-    items.append({"name": "msvc", "version": cl_version, "minimum": "14.40", "required": True,
-                  "ok": bool(cl_version) and version_tuple(cl_version) >= (14, 40)})
-    for name, minimum, required, args in TOOLS:
-        exe = locate(name) if name.startswith("clang-") else name
-        version = tool_version(exe, args) if exe else None
-        ok = version is not None and (minimum is None or version_tuple(version) >= version_tuple(minimum))
-        items.append({"name": name, "version": version, "minimum": minimum, "required": required, "ok": ok})
-    return items
+    from .cmd_check import node_exe, tsc_js
+    from .cmd_package import find_esbuild
+    return [{"name": name, "version": "bundled", "path": str(path) if path else None,
+             "minimum": None, "required": True, "ok": bool(path)}
+            for name, path in (("node", node_exe()), ("tsc", tsc_js()), ("esbuild", find_esbuild()))]
 
 
 def storage_info():
@@ -182,7 +151,7 @@ def collect():
         problems.append("Windows 10 22H2 (build 19045) or newer is required")
     for tool in report["tools"]:
         if tool["required"] and not tool["ok"]:
-            problems.append(f"{tool['name']}: need >= {tool['minimum']}, found {tool['version']}")
+            problems.append(f"missing bundled {tool['name']}")
     if probe is None:
         problems.append(f"GPU probe failed: {probe_error}")
     elif primary is None:

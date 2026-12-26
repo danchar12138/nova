@@ -314,7 +314,7 @@ def command_parser():
     parser.add_argument("--replay", type=Path, help="project-relative input replay with assertions, required for execution")
     parser.add_argument("--status", action="store_true", help="inspect recorded attempts without running the engine, optionally filter by --replay")
     parser.add_argument("--archive", action="store_true", help="with --audit, read a copied request directory instead of a project")
-    parser.add_argument("--audit", action="store_true", help="compare the retained first candidate, deliveries, checks and declared usage without launching the engine")
+    parser.add_argument("--audit", action="store_true", help="compare the retained first candidate, deliveries, checks and declared usage without launching the engine (核对候选版本与交付证据)")
     review = parser.add_mutually_exclusive_group()
     review.add_argument("--playtest", type=Path, metavar="RELEASE", help="with --audit, verify a --trial-delivery package and identify the playable build")
     parser.add_argument("--ratings", type=Path, metavar="DIR", help="with --playtest, summarize submitted gameplay ratings")

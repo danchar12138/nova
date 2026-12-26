@@ -83,6 +83,8 @@ def _sha256(path):
 
 def main(args):
     entries = json.loads(MANIFEST.read_bytes())["downloads"]
+    if getattr(args, 'seal', False):
+        return summary('fetch', 'ok', EXIT_OK, sealed=seal(REPO))
     if args.vendor:
         return summary('fetch', 'ok', EXIT_OK, vendored=vendor_all(entries))
     installed = restore(REPO)
@@ -138,6 +140,10 @@ def restore(root, *, binaries=True):
         deps.mkdir(exist_ok=True)
         if deps.resolve() != deps or dest.parent != deps:
             raise ValueError('invalid download destination: ' + str(dest))
+        if len(parts) == 1:
+            _extract(parts[0], deps, {'.': dest})
+            installs.append(name)
+            continue
         with tempfile.TemporaryFile() as joined:
             for part in parts:
                 with part.open('rb') as f:
@@ -149,7 +155,7 @@ def restore(root, *, binaries=True):
         if not (deps / key).exists():
             _extract(_archive(third, locks, key), deps, {'.': deps / key})
             installs.append(key)
-    if binaries and 'windows-x64' in locks:
+    if binaries:
         installs.extend(restore_release(root, locks))
     return installs
 
@@ -183,3 +189,49 @@ def restore_release(root, locks):
             (directory / '.release').write_text(locks['windows-x64']['sha256'], encoding='ascii')
             directory.rename(build / config)
     return needed
+
+
+def seal(root):
+    """Only package verified executable outputs. DLLs are restored from separate SDK locks."""
+    from .common import WORKSPACE_CONFIGS
+    from .provenance import inspect_build, _git, ORIGIN
+    third = root / 'third_party'
+    meta = third / 'bootstrap.json'
+    locks = json.loads(meta.read_bytes())
+    name = 'windows-x64'
+    target = _archive(third, locks, name) if name in locks else third / 'vendor/windows-x64.zip'
+    state = _git(root)
+    if not state['git_head'] or state['git_dirty'] is not False:
+        raise ValueError('sealing requires a clean committed checkout')
+    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+        staged = Path(tmp) / target.name
+        with zipfile.ZipFile(staged, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as out:
+            for config in WORKSPACE_CONFIGS:
+                result = inspect_build(root, config)
+                if not result['complete']:
+                    raise ValueError(f'{config}: ' + ', '.join(result['errors'] + result['rebuild_blockers']))
+                if any(link != state for link in result['links'].values()):
+                    raise ValueError(f'{config}: all targets must have been linked on the clean current commit')
+                directory = root / 'build' / config
+                out.write(directory / ORIGIN, config + '/' + ORIGIN)
+                for filename, digest in result['artifacts'].items():
+                    if filename.endswith(('.exe', '.pdb')):
+                        file = directory / 'bin' / filename
+                        if _sha256(file) != digest:
+                            raise ValueError('changed during seal: ' + filename)
+                        out.write(file, config + '/bin/' + filename)
+            out.write(third / 'nrd/LICENSE.txt', 'NRD.license.txt')
+        locks[name] = dict(bytes=staged.stat().st_size, sha256=_sha256(staged))
+        lock = Path(tmp) / meta.name
+        lock.write_text(json.dumps(locks, indent=2) + '\n', encoding='utf8', newline='\n')
+        backup = Path(tmp) / 'previous.zip'
+        if target.exists():
+            target.replace(backup)
+        try:
+            staged.replace(target)
+            lock.replace(meta)
+        except OSError:
+            if backup.exists():
+                backup.replace(target)
+            raise
+    return dict(commit=state['git_head'], **locks[name])

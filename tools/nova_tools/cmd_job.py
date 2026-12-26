@@ -24,7 +24,7 @@ USAGE = 'nova job PROJECT ID <' + '|'.join(COMMANDS) + '> [ARGS...] | status | w
 
 
 def list_parser():
-    p = Parser(prog='nova job list', description='Find recent local jobs without polling or marking them observed. '
+    p = Parser(prog='nova job list', description='Find recent local background jobs and identifiers without polling or marking them observed. '
                'Use status_args to confirm an unfinished job.')
     p.add_argument('project', nargs='?', default='.')
     p.add_argument('--limit', type=int, default=10, help='number of recent jobs, 1..100')

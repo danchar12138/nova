@@ -22,9 +22,9 @@ TOOLS = {
     'record': 'Capture replay video (录制视频、录屏), include mixer audio when active (有声录像、音画合并) or sample frames',
     'shots': 'Capture project-defined views',
     'cinema': 'Render at fixed times',
-    'look': 'Measure images or recorded frames',
+    'look': 'Measure images or recorded frames against a reference (参考图像统计对比，表格)',
     'bench': 'Benchmark performance or compare a parameter change with isolated replays',
-    'sim': 'Run deterministic simulations',
+    'sim': 'Run deterministic simulations with successive seeds (多局确定性模拟，种子递增)',
     'test': 'Run TypeScript or golden image tests',
     'review': 'Measure project diagnostics',
     'trial': 'Record and audit project evidence; brief manages optional task input',
@@ -67,7 +67,9 @@ def build_parser():
 
     if not LOCAL_TOOLS:
         p = register("fetch", help="restore pinned repository dependencies offline")
-        p.add_argument("--vendor", action="store_true", help="write third_party/vendor/*.zip from third_party/_downloads (maintainers)")
+        mode = p.add_mutually_exclusive_group()
+        mode.add_argument('--seal', action='store_true', help='pin both clean, verified Dev and Shipping builds as one offline input')
+        mode.add_argument("--vendor", action="store_true", help="write third_party/vendor/*.zip from third_party/_downloads (maintainers)")
 
         p = register("lint", help="engineering contracts, incremental clang-format and clang-tidy")
         p.add_argument("--fix", action="store_true", help="apply formatting to changed C++ lines")
@@ -84,7 +86,7 @@ def build_parser():
     p.add_argument("--config", default="dev", help="dev | shipping (default dev); checkout also supports debug, profile, asan")
     p.add_argument("--target", help="CMake target (default all; shipping builds runtime and tools, --target all includes native tests)")
 
-    p = register("doctor", help="environment and hardware self-check")
+    p = register("doctor", help="environment and hardware self-check (环境和硬件自检)")
     p.add_argument("--json", action="store_true", help="print the full report as JSON")
 
     for name, purpose in TOOLS.items():
@@ -171,6 +173,8 @@ def contract(command, rest, parser):
                 path.append(key)
                 parser = children(parser)[key]
             branches.update({key: help_args(*path, key) for key in children(parser)})
+    if parser.description and (len(path) > 1 or (name == 'job' and words)):
+        data.setdefault('description', parser.description)
     data['parameters'] = parameters(parser)
     if name == 'package':
         data['config_args'] = ['api', 'nova.json.package']
@@ -179,9 +183,9 @@ def contract(command, rest, parser):
         data.setdefault('outputs', module.RESULT_FIELDS)
     if name in PROJECT:
         if not machine:
-            lines.append('PROJECT defaults to the working directory containing nova.json. Explicit PROJECT comes first.')
+            lines.append('Explicit PROJECT comes first, then cwd with nova.json' + (', then the paired project.' if LOCAL_TOOLS else '.'))
         if 'project' in data['parameters']:
-            data['parameters']['project'].update(required=False, default='cwd with nova.json')
+            data['parameters']['project'].update(required=False, default='cwd with nova.json, else paired project' if LOCAL_TOOLS else 'cwd with nova.json')
     if name in BACKGROUND and not (name == 'record' and 'options' not in data):
         data['parameters']['--async'] = dict(type='flag', required=False, default=False)
         lines.append('--async returns status_args and wait_args. Recover lost IDs with nova job list.')

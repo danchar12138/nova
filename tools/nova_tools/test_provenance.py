@@ -214,3 +214,23 @@ class BuildProvenance(unittest.TestCase):
         self.assertFalse((self.root / 'build/dev/CMakeCache.txt').exists())
         self.assertEqual(user.read_bytes(), b'x')
         self.inspect()
+
+    def test_seal_rejects_mixed_origins_and_excludes_local_files(self):
+        from .cmd_fetch import seal, restore_release
+        self.put('third_party/vendor/.keep')
+        self.put('third_party/nrd/LICENSE.txt', b'notice')
+        self.put('build/dev/bin/private.exe')
+        with patch.object(p, '_git', side_effect=lambda root: self.git):
+            with self.assertRaisesRegex(ValueError, 'clean committed'):
+                seal(self.root)
+            self.git = dict(git_head='b' * 40, git_dirty=False, git_status={})
+            self.run_build('shipping')
+            with self.assertRaisesRegex(ValueError, 'all targets'):
+                seal(self.root)
+            self.run_build('dev')
+            self.assertEqual(seal(self.root)['commit'], self.git['git_head'])
+        (self.root / 'build').rename(self.root / 'prior')
+        restore_release(self.root, json.loads((self.root / 'third_party/bootstrap.json').read_bytes()))
+        self.assertFalse((self.root / 'build/dev/bin/private.exe').exists())
+        self.inspect()
+        self.inspect(config='shipping')

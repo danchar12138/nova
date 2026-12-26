@@ -79,22 +79,26 @@ def introduction(root, *, initial=True):
             import sys
             engine = root / 'runtime'
             program = ("import sys,json;sys.path.insert(0,sys.argv[1]);"
-                       "from nova_tools.cmd_api import discover_task;print(json.dumps(discover_task(sys.argv[2])))")
+                       "from nova_tools.cmd_api import discover_task;print(json.dumps(discover_task(sys.argv[2],preview=True)))")
             data = json.loads(subprocess.check_output([sys.executable, '-X', 'utf8', '-B', '-c', program,
                               str(engine / 'tools'), str(first)], cwd=engine, timeout=45, stderr=subprocess.PIPE))
         else:
-            data = discover_task(first)
+            data = discover_task(first, preview=True)
+        if data.get('truncated'):
+            item['task']['preview_segments'] = 32
         hints = []
         for row in data['items']:
-            if not row.get('goal') or not row.get('implementation'):
+            if not row.get('implementation') or not row.get('verification') or not row.get('constraints'):
                 continue
-            hints.append(dict(line=row['line'], goal=row['goal'], status=row['status'], matched=row['matched'],
+            if not row.get('goal') and row['status'] != 'exact':
+                continue
+            hints.append(dict(line=row['line'], goal=row.get('goal',row['implementation'][0]['name']), status=row['status'], matched=row.get('matched',[]),
                               try_args=row['implementation'][0]['lookup_args'], verify_args=row['verification'][0]['lookup_args'],
                               constraint=row['constraints'][0]))
             if len(hints) == 3:
                 break
         item.update(hints=hints, status=data['status'])
-        if not initial and state.resolve()==state:
+        if state.resolve()==state:
             state.parent.mkdir(exist_ok=True)
             state.write_text(key,encoding='ascii')
     except (OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError) as exc:
@@ -123,9 +127,10 @@ def enrich(payload, args=()):
     if LOCAL_TOOLS and os.environ.get('NOVA_HINTS') != 'off':
         payload['start'] = introduction(REPO.parent, initial=False)
     if args and os.environ.get('NOVA_HINTS') != 'off':
-        failure = gpu_limit(json.dumps(payload,ensure_ascii=False)) if payload.get('exit') or (payload.get('script') or {}).get('faulted') else None
+        callback = payload.get('lastCallbackFailure') or {}
+        failure = gpu_limit(str(callback.get('code')) + ' ' + str(callback.get('message')))
         if failure:
-            failure['location'] = (payload.get('lastCallbackFailure') or {}).get('location')
+            failure['location'] = callback.get('location')
             payload['guidance'] = failure
         elif any(a.startswith('autoshot=') for a in args) and not any(a.startswith('shots=') for a in args):
             links['sequence'] = ['record','probe','-h','--json']

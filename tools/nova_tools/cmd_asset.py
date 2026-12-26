@@ -268,7 +268,7 @@ def command_parser():
     inspect = actions.add_parser('inspect')
     inspect.add_argument('file')
     inspect.add_argument('--report')
-    check = actions.add_parser('validate')
+    check = actions.add_parser('validate', description='Validate asset files in batches (美术资源批量检查，合法性报告)')
     check.add_argument('paths', nargs='+')
     check.add_argument('--doctor', action='store_true')
     check.add_argument('--report')

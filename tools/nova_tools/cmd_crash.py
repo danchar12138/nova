@@ -147,7 +147,7 @@ def symbolize(report_text, pdb_spec):
 def command_parser():
     from .contracts import Parser
     p = Parser(prog='nova package crash')
-    sub = p.add_subparsers(required=True).add_parser('symbolize')
+    sub = p.add_subparsers(required=True).add_parser('symbolize', description='Resolve crash stack addresses with matching PDB symbols (崩溃栈地址还原函数名)')
     sub.add_argument('report')
     sub.add_argument('--pdb', required=True, metavar='FILE_OR_DIR')
     sub.add_argument('--out')

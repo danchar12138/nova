@@ -285,7 +285,8 @@ export class Animator {
         return this;
     }
 
-    /** Adds, updates or (with null) removes a two-bone IK constraint (双骨骼逆向运动学、手脚贴地) applied after the clips. */
+    /** Adds, updates or (with null) removes a two-bone IK constraint (双骨骼逆向运动学、手脚贴地) applied after the clips.
+     * Solve a shoulder and elbow chain for a wrist target in model space, or a hip and knee for the ankle. */
     setIk(name: string, ik: IkOptions | null): this {
         if (ik) this.ik.set(name, ik); else this.ik.delete(name);
         return this;

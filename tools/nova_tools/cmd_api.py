@@ -64,15 +64,46 @@ def config_lookup(query, script=None):
     return data
 
 
+def command_rows():
+    """Traverse the help tree. Exclude methods and run bindings, indexed separately below."""
+    from .cli import RUNTIME, build_parser, contract
+    from .contracts import children, help_args
+    registry = children(build_parser())
+    for name, parser in registry.items():
+        args = help_args(name)
+        source = 'tools/nova_tools/cli.py'
+        yield dict(name=name, kind='command', summary=parser.description, source=source, lookup_args=args)
+        if name in RUNTIME or name == 'ctl':
+            continue
+        queue, visited = [args], set()
+        for route in queue:
+            if route[0] != name or tuple(route) in visited:
+                continue
+            visited.add(tuple(route))
+            info = contract(name, route[1:], parser)
+            queue.extend(next_args for next_args in info.get('help_args', {}).values()
+                         if next_args[:len(route)-2] == route[:-2])
+            path = '.'.join(route[:-2])
+            parameters = info.get('parameters', {})
+            origin = info.get('source', source)
+            if len(route) > 3:
+                yield dict(name=path, kind='command', summary=info.get('description') or parser.description,
+                           signature=' '.join(parameters), source=origin, lookup_args=route)
+            for key, rule in parameters.items():
+                if not key.startswith('--') or not rule.get('description') or key in ('--async', '--config'):
+                    continue
+                yield dict(name=path + '.' + key[2:], kind='option', summary=rule['description'],
+                           signature=key, source=origin, lookup_args=route)
+
+
 def discovery_rows():
-    from .cli import TOOLS, RUNTIME, handler, runtime_binding, runtime_options
+    from .cli import RUNTIME, handler, runtime_binding, runtime_options
     from .contracts import CONTROL, RUN, help_args, native_fields, project_fields, project_source
     from .cmd_docs import error_catalog
     for code, entry in error_catalog(REPO).items():
         yield dict(name=code, kind='error', summary=entry['message'], hint=entry['hint'],
                    source=entry['source'], line=entry['line'], lookup_args=['api', code])
-    for key, purpose in TOOLS.items():
-        yield dict(name=key, kind='command', summary=purpose, source='tools/nova_tools/cli.py', lookup_args=help_args(key))
+    yield from command_rows()
     for command in sorted(RUNTIME):
         module = handler(command)
         for key, domain in runtime_options(command).items():
@@ -145,9 +176,9 @@ def capability_map():
     return build_map(typescript_lookup, discovery_rows)
 
 
-def discover_task(path):
+def discover_task(path, *, preview=False):
     from .api_discovery import discover
-    return discover(Path(path), typescript_lookup)
+    return discover(Path(path), typescript_lookup, preview=preview)
 
 
 MODES = {'map': 'Show goals and local entry points. Runtime prerequisites are not execution evidence.',

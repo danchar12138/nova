@@ -20,9 +20,12 @@ OWNED = ('runtime', 'project', 'workspace.json', 'nova.cmd', 'AGENTS.md', '.git'
 LAUNCHER = '@"%~dp0runtime\\nova.cmd" %*\n'
 
 
+def git_env():
+    return {k: v for k, v in os.environ.items() if not k.startswith(('GIT_DIR', 'GIT_INDEX_', 'GIT_WORK_TREE', 'GIT_OBJECT_', 'GIT_ALTERNATE_'))}
+
+
 def git(root, *args):
-    env = {k: v for k, v in os.environ.items() if not k.startswith(('GIT_DIR', 'GIT_INDEX_', 'GIT_WORK_TREE', 'GIT_OBJECT_', 'GIT_ALTERNATE_'))}
-    proc = subprocess.run(['git', '--no-optional-locks', *args], cwd=root, env=env, capture_output=True, timeout=180)
+    proc = subprocess.run(['git', '--no-optional-locks', *args], cwd=root, env=git_env(), capture_output=True, timeout=180)
     if proc.returncode:
         raise ValueError(proc.stderr.decode('utf8', 'replace')[-600:] or 'git failed')
     return proc.stdout.decode('utf8').strip()
@@ -53,6 +56,7 @@ def export_source(root, head, tools):
     nrd = root / 'third_party/nrd'
     if 'nrd' in links and (nrd / '.git').exists():
         export(nrd, links['nrd'], tools / 'third_party/nrd')
+    log('Restore pinned dependencies and binaries offline.')
     restore(tools)
     return links
 
@@ -123,12 +127,38 @@ def baseline(stage):
     git(stage, 'init', '-q', '--initial-branch=main')
     git(stage, 'config', 'core.autocrlf', 'false')
     git(stage, 'config', 'core.longpaths', 'true')
-    git(stage, 'add', '--', *(n for n in OWNED if n != '.git'))
-    # Upstream ignore rules may hide required build inputs on case-insensitive filesystems.
-    pins = json.loads((stage / 'runtime/third_party/bootstrap.json').read_bytes())['sources']['pins']
-    git(stage, 'add', '-f', '--', *('runtime/third_party/' + key for key in pins))
-    git(stage, '-c', 'user.name=Nova', '-c', 'user.email=nova@users.noreply.github.com', '-c', 'commit.gpgsign=false',
-        'commit', '--quiet', '--no-verify', '-m', 'Editable engine and empty project')
+    # Stream the staged files directly into a self-contained pack. No alternate object
+    # store, thousands of loose objects, inherited ignore rules or clean filters.
+    with tempfile.TemporaryFile() as errors, subprocess.Popen(
+            ['git', '-c', 'core.compression=1', 'fast-import', '--quiet', '--done'], cwd=stage,
+            env=git_env(), stdin=subprocess.PIPE, stderr=errors) as proc:
+        with proc.stdin as stream:
+            stream.write(b'commit refs/heads/main\ncommitter Nova <nova@users.noreply.github.com> ' +
+                         str(int(time.time())).encode() + b' +0000\ndata <<END\nEditable engine and empty project\nEND\n')
+            for folder, dirs, files in os.walk(stage):
+                directory = Path(folder)
+                rel = directory.relative_to(stage).as_posix()
+                skip = {'.git', '__pycache__', '.nova'}
+                if rel == 'runtime':
+                    skip.add('build')
+                if rel == 'runtime/third_party':
+                    skip.update(('_downloads', 'nrd'))
+                dirs[:] = sorted(set(dirs) - skip)
+                for filename in sorted(files):
+                    file = directory / filename
+                    path = file.relative_to(stage).as_posix()
+                    if '\n' in path or '\r' in path or path.startswith('"'):
+                        raise ValueError('invalid baseline path')
+                    stream.write(f'M 100644 inline {path}\ndata {file.stat().st_size}\n'.encode('utf8'))
+                    with file.open('rb') as src:
+                        shutil.copyfileobj(src, stream)
+                    stream.write(b'\n')
+            stream.write(b'\ndone\n')
+        if proc.wait():
+            errors.seek(0)
+            raise ValueError(errors.read().decode('utf8','replace')[-800:])
+    git(stage, 'read-tree', 'HEAD')
+    git(stage, 'update-index', '--refresh')
     return git(stage, 'rev-parse', 'HEAD')
 
 
@@ -143,7 +173,7 @@ def migration(source, target, revision):
     manifest = source / 'workspace.json'
     if not revision and manifest.is_file():
         revision = json.loads(manifest.read_bytes()).get('source_commit')
-    if not revision:
+    if not revision or not isinstance(revision, str):
         raise ValueError('legacy copy lacks a source commit. Supply --from-commit with its known original revision')
     base = git(REPO, 'rev-parse','--verify','--end-of-options',revision+'^{commit}')
     if git(REPO, 'show', base+':VERSION') != (runtime / 'VERSION').read_text(encoding='utf8').strip():
@@ -171,7 +201,7 @@ def port(source, base, stage):
             dest = stage / 'runtime' / rel
             if current == ids.get(rel):
                 continue
-            if dest.exists() and digest(dest) not in (current,ids.get(rel)):
+            if (not dest.exists() and rel in ids) or (dest.exists() and digest(dest) not in (current,ids.get(rel))):
                 conflicts.append(rel)
                 continue
             changes.append(rel)
@@ -196,6 +226,7 @@ def port(source, base, stage):
 
 def prepare(target, name, *, previous=None, revision=None, preview=False):
     from .onboarding import introduction, native_summary, guide_entry
+    started = time.monotonic()
     target = destination(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     previous = migration(previous, target, revision) if previous else None
@@ -209,7 +240,9 @@ def prepare(target, name, *, previous=None, revision=None, preview=False):
         tools = stage / 'runtime'
         log(f'Export {head[:12]} from Git. Local edits excluded.')
         links = export_source(REPO, head, tools)
+        exported = time.monotonic()
         version = source_version(tools)
+        log('Verify native inputs, binaries and public contracts.')
         builds = {}
         for config in WORKSPACE_CONFIGS:
             checked = inspect_build(tools, config)
@@ -228,13 +261,17 @@ def prepare(target, name, *, previous=None, revision=None, preview=False):
         (stage / 'AGENTS.md').write_text(guide_entry(stage), encoding='utf8', newline='\n')
         (stage / '.gitignore').write_text('.nova/\n/runtime/third_party/nrd/\n', encoding='utf8', newline='\n')
         (stage / '.gitattributes').write_text('* -text\n', encoding='utf8', newline='\n')
+        verified = time.monotonic()
+        log('Prepare independent working tree.')
         base = baseline(stage) if not preview else None
         if previous:
             info['migration'] = port(*previous, stage)
         if preview:
             return {**info, 'preview':True, 'destination':str(target)}
         publish_into(stage, target)
-    return {**info, 'baseline': base, 'project': str(target / 'project'), 'launcher': str(target / 'nova.cmd'),
+    duration = dict(export_restore=round(exported-started, 2), verify=round(verified-exported, 2),
+                    publish=round(time.monotonic()-verified, 2))
+    return {**info, 'seconds': duration, 'baseline': base, 'project': str(target / 'project'), 'launcher': str(target / 'nova.cmd'),
             'guide': str(target / 'project/ENGINE-GUIDE.md'), 'discover': ['api','map'],
             'start': introduction(target), 'next': {'check':['check'], 'run':['run','headless=1','frames=1']}}
 

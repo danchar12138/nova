@@ -9,7 +9,8 @@ import { Random } from "../random";
 /** A point set sample from {@link poissonDisk}. */
 export type Point2 = [number, number];
 
-/** Bridson's Poisson disk sampling in the rectangle [0, width] x [0, height]: no two points closer than `minDistance`.
+/** Bridson's Poisson disk sampling (泊松盘采样) places irregular points in a rectangle (矩形内随机采样，任意两点保留最小间距) [0, width] x [0, height].
+ * A repeatable seed controls placement. The minimum gap between points is `minDistance`.
  * @example const points = poissonDisk(2, 2, 0.1);
  */
 export function poissonDisk(width: number, height: number, minDistance: number, seed = 1, maxPoints = 200000, attempts = 24): Point2[] {

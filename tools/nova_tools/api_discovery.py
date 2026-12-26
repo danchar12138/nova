@@ -180,14 +180,18 @@ def segments(content):
                     yield line, text[start:start + 1024]
 
 
-def discover(path, lookup):
+def discover(path, lookup, *, preview=False):
     # Never pass task text as command line options, paths to resolve, or project code.
     with path.open('rb') as file:
         data = file.read(1024 * 1024 + 1)
     if len(data) > 1024 * 1024 or b'\0' in data:
         raise ValueError('expected a UTF-8 text task of at most 1 MiB')
-    pieces = list(segments(data.decode('utf-8-sig')))
+    from itertools import islice
+    pieces = list(islice(segments(data.decode('utf-8-sig')), 33 if preview else None))
     result = dict(mode='discover', task=str(path), items=[], next={'map': ['api', 'map']})
+    if preview and len(pieces) > 32:
+        result['truncated'] = True
+        pieces = pieces[:32]
     if not pieces:
         return dict(result, status='no-match')
     merged = {}

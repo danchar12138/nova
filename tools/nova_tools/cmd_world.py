@@ -9,7 +9,7 @@ def command_parser():
     parser = Parser(prog="nova world")
     sub = parser.add_subparsers(dest="verb", required=True)
     for verb in ("stats", "bake"):
-        command = sub.add_parser(verb)
+        command = sub.add_parser(verb, description='Bake elevation TIFF or NPY terrain with grid spacing and optional road mask (地形烘焙)' if verb == 'bake' else 'Measure terrain elevation statistics')
         command.add_argument("source", type=Path, help="2-D .npy or single-band TIFF elevation in meters")
         command.add_argument("--cell", type=float, required=True, help="grid spacing in meters")
         if verb == "bake":

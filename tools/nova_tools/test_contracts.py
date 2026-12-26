@@ -24,6 +24,19 @@ class Discovery(unittest.TestCase):
         self.assertEqual(result['exit'], expected)
         return result
 
+    def test_project_relative_replay_and_capture_conflicts_offer_concrete_replacements(self):
+        from . import cmd_run
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory(dir=Path.cwd() / 'build') as folder:
+            project = Path(folder).resolve()
+            path = project / 'replay.json'
+            path.touch()
+            for args, replacement in [(['input=' + path.relative_to(Path.cwd()).as_posix()], 'input=replay.json'),
+                                      (['autoshot=15','shots-dir=proof'], 'shots=15:15:1:frame')]:
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(cmd_run.main(SimpleNamespace(rest=[str(project), *args])), 5)
+                self.assertEqual(json.loads(out.getvalue())['replace'], {args[0]: replacement})
+
     def test_every_disclosed_help_path_is_executable_without_dispatch(self):
         with patch.object(cli, 'dispatch', side_effect=AssertionError('help dispatched')):
             root = self.invoke('--help', '--json')
@@ -273,7 +286,17 @@ print(json.dumps(list(root['commands'])))
     def test_all_runtime_options_share_their_executable_contract(self):
         options = {f'{cmd}.{key}': (cmd, key, domain) for cmd in sorted(cli.RUNTIME)
                    for key, domain in cli.runtime_options(cmd).items()}
-        indexed = {r['name']:r for r in cmd_api.discovery_rows() if r['kind'] == 'option'}
+        indexed = {}
+        for row in cmd_api.discovery_rows():
+            if row['kind'] != 'option':
+                continue
+            command, _, option = row['name'].partition('.')
+            if command in cli.RUNTIME:
+                indexed[row['name']] = row
+            else:
+                topic = self.invoke(*row['lookup_args'])
+                self.assertIn(row['signature'], topic['parameters'], row)
+                self.assertEqual(topic['parameters'][row['signature']]['description'], row['summary'])
         self.assertEqual(options.keys(), indexed.keys())
         contracts_by_cmd = {cmd:self.invoke(cmd, '-h', '--json')['bindings'] for cmd in cli.RUNTIME}
         for name, (cmd, key, domain) in options.items():

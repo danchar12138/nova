@@ -183,6 +183,17 @@ class SourceEvidenceTests(unittest.TestCase):
 
 
 class TaskDiscoveryTests(unittest.TestCase):
+    def test_commands_come_from_the_help_registry(self):
+        from .cli import build_parser
+        from .contracts import children
+        rows = list(cmd_api.command_rows())
+        names = {row['name']: row['lookup_args'] for row in rows}
+        self.assertEqual(len(rows), len(names))
+        self.assertTrue(children(build_parser()).keys() <= names.keys())
+        for path in ('asset.validate','package.crash.symbolize','world.bake','job.list','doctor'):
+            self.assertEqual(names[path], [*path.split('.'), '-h', '--json'])
+        self.assertEqual(names['cinema.resume'], ['cinema', '-h', '--json'])
+
     def test_map_resolves_exports_and_degrades_without_compiler(self):
         catalog = cmd_api.capability_map()
         self.assertEqual(catalog['mode'], 'map')
@@ -330,6 +341,28 @@ class ApiLookupTests(unittest.TestCase):
             self.assertIn(source, hit['signature'])
             self.assertIn(term, self.exact(source)[0]['doc'])
         self.assertEqual(mesh['matches'][0]['matched_forms'], {'openings':'opening'})
+
+    def test_prose_uses_independent_terms_across_sentences_and_rejects_unrelated_actions(self):
+        cases = [('大型地图里需要分格加载地形。相机移动时，怎么设置卸载半径和每帧预算？', 'WorldPartition'),
+                 ('The default startup script must stay intact. Can I launch a different script for testing?', 'run.entry'),
+                 ('How can I run several simulations in parallel with multiple workers?', 'sim.jobs')]
+        unrelated = ['How do I update my credit card number and billing address after a move?',
+                     'How do I remove the reflection in my living room window without buying new curtains?',
+                     '我已经有视频和混音音频，怎样自动识别演员说的每一句话并翻译为英文字幕？',
+                     '我想用文字描述自动生成一段带混响的音频，怎么选听者的位置？']
+        for model in ('off', ''):
+            with patch.dict(os.environ, NOVA_API_MODEL=model):
+                queries = [q for q, _ in cases] + unrelated
+                results = lookup(['search ' + q for q in queries])['results']
+            for (q, expected), result in zip(cases, results):
+                hits = {m['name']: m for m in result['matches'][:5]}
+                self.assertIn(expected, hits, q)
+                hit = hits[expected]
+                self.assertGreaterEqual(len(set(hit['matched'])), 2)
+                self.assertTrue(all(t in q.lower() for t in hit['matched']))
+                self.assertTrue(set(hit.get('matched_forms', {})) <= set(hit['matched']))
+            for result in results[len(cases):]:
+                self.assertFalse(result['matches'] or result['semantic'].get('suggestions'), result['query'])
 
     def test_long_semantic_suggestions_explain_local_and_owner_evidence(self):
         queries = ['怎么把布帘最上面一排点固定在弯曲的帘杆上？', '选角界面里怎么用 await 读入一个 glb 模型？',

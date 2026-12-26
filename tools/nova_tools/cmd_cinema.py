@@ -96,7 +96,7 @@ def command_parser():
     parser.add_argument("--res", default="1280x720")
     parser.add_argument("--hdr", choices=("scrgb", "off"), default="scrgb", help="preserve scRGB display-linear EXR alongside PNG, default scrgb")
     parser.add_argument("--timeout", type=float, default=0, help="per-frame wall-clock timeout in seconds, 0 means unlimited")
-    parser.add_argument("--resume", action="store_true", help="verify inputs and existing captures before continuing this exact job")
+    parser.add_argument("--resume", action="store_true", help="verify inputs and existing captures before continuing this exact job (核实已有帧，断点续渲，接着出图)")
     parser.add_argument("--video", action="store_true")
     return parser
 

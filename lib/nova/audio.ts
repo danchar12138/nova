@@ -278,7 +278,7 @@ export class AudioSystem {
     private resolveBus(bus: string | AudioBus): AudioBus { return typeof bus === "string" ? this.bus(bus) : bus; }
 
     /**
-     * Duck a bus while another plays (自动压低音量，如旁白让背景乐减弱). `when` triggers `bus` to drop to `gain` over `attack` seconds and recover over `release` seconds. Evaluated in `update()`.
+     * Duck a bus while another plays (自动压低音量). Background music can dip during voice playback and recover on release. `when` triggers `bus` to drop to `gain` over `attack` seconds and recover over `release` seconds. Evaluated in `update()`.
      * @returns a function that removes the rule.
      *
      * @example
@@ -303,7 +303,7 @@ export class AudioSystem {
     }
 
     /**
-     * A reverb zone: while the listener is inside the sphere (`radius`) or box (`size`) around `center`, the bus (default "sfx") gets a reverb of `wet`/`room`/`damping`
+     * A spatial reverb zone (声场区域，进出时混响渐变). While the listener is inside the sphere (`radius`) or box (`size`) around `center`, the bus (default "sfx") gets a reverb of `wet`/`room`/`damping`
      * that fades in over `blend` metres at the border. Evaluated in `update()` from the listener position. A cave, a hall or a tunnel is one zone.
      *
      * @example

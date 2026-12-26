@@ -109,3 +109,18 @@ class WorkspaceTests(unittest.TestCase):
                     cmd_workspace.destination(existing)
                 with self.assertRaises(ValueError):
                     cmd_workspace.destination(Path(root) / "nova" / "workspace")
+
+    def test_independent_pack_keeps_ignored_source_and_excludes_rebuild_outputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            for name in ('runtime/third_party/jolt/Build/中文 file.cpp', 'runtime/build/dev/bin/nova.exe',
+                         'runtime/third_party/nrd/a', 'runtime/third_party/_downloads/x', 'project/main.ts'):
+                file = root / name
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(b'raw\0bytes\r\n')
+            (root/'.gitignore').write_bytes(b'*.cpp\n')
+            self.assertEqual(len(cmd_workspace.baseline(root)),40)
+            names = cmd_workspace.git(root,'ls-files','-z').strip('\0').split('\0')
+            self.assertEqual(names, ['.gitignore','project/main.ts','runtime/third_party/jolt/Build/中文 file.cpp'])
+            self.assertEqual(cmd_workspace.git(root,'diff','--name-only','HEAD'), '')
+            self.assertFalse((root/'.git/objects/info/alternates').exists())

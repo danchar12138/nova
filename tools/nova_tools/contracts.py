@@ -224,5 +224,5 @@ def replay_help():
         dict(frame=first, type='key', key='Space', down=True),
         dict(frame=first + 1, type='key', key='Space', down=False)], checks=[])
     return dict(schema=schema, example=sample, source=REPLAY,
-                note='Use simulation frames. Mouse x/y are paired client pixels. Supply both client dimensions or neither. '
+                note='input and record-input resolve from the project root. Use input=replay.json for project/replay.json. Use simulation frames. Mouse x/y are paired client pixels. Supply both client dimensions or neither. '
                      'Live input.send takes the events without frame. Replay checks execute trusted project expressions.')

@@ -115,7 +115,7 @@ export class NavMesh {
     }
 
     /**
-     * Carve a dynamic obstacle (临时封路、绕行). Affected tiles rebake immediately with agent clearance. Paths and `Crowd` agents avoid it from the next frame.
+     * Carve a temporary or persistent obstacle for route planning (动态障碍、临时封路、绕行). Affected tiles rebake immediately with agent clearance. Paths and `Crowd` agents avoid it from the next frame.
      * A box is axis aligned unless `yaw` (radians around y) is set; `center` is the middle of the shape. Obstacles keep their ids until removed and are part of the deterministic bake.
      * @returns the obstacle id for {@link NavMesh.removeObstacle}.
      *
@@ -145,7 +145,7 @@ export class NavMesh {
         return { found: p.found ?? false, partial: p.partial ?? false, points, length: p.length ?? 0 };
     }
 
-    /** The closest point on the mesh within `extents` of `point`, or null. */
+    /** Snap to the nearest walkable point on the navigation mesh (吸附到最近的可行走地面). Return null if nothing lies within `extents` of `point`. */
     nearest(point: Vec3, extents: Vec3 = [2, 4, 2]): Vec3 | null {
         const r = native.navNearestPoint(this.id, point, extents);
         return r.found ? (r.point as Vec3) : null;

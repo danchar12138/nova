@@ -345,7 +345,9 @@ function rankOperations(ranked, matches, evidence, text, similarity) {
         const mixed = anchors.length && /\p{Script=Han}/u.test(text) && one >= 0.6;
         const local = one >= 0.65 && two >= 0.45 && Math.max(score,name) >= 0.35 && (support.length || three);
         const context = terms.length && anchors.some(w=>!terms.includes(w)) && one >= 0.6 && Math.max(score,name) >= 0.2;
-        if (!(literal || mixed || local || context)) continue;
+        const bilingual = terms.some(t=>/\p{Script=Han}/u.test(t)) && score >= 0.35 &&
+            pairs.some(p => !terms.some(t=>t.includes(p.part)) && p.gain >= 0.42);
+        if (!(literal || mixed || local || context || bilingual)) continue;
         const weight = score + name * 0.5 + Math.min(2,support.length)*0.2 + pairs.reduce((s,p)=>s+p.gain,0)*0.4;
         candidates.push({row,score,name,weight,terms,anchors,pairs});
     }
@@ -478,11 +480,14 @@ function unsupported(phrase, scored, base) {
     if (base.intents || base.clarify || scored.some(hit => hit.via === 'identifier') || (scored.length && !base.partial)) return false;
     const weak = base.partial && !/移动|旋转|缩放|放大|平移|调整/.test(phrase) && scored.every(hit => hit.matched?.every(term => broad.has(term)));
     if (weak) scored.length = 0;
-    const action = phrase.match(/生成|识别|翻译|转成|转换为|合成|提取|预测|\b(?:generat\w+|recogni\w+|translat\w+|convert\w+|predict\w+)\b/i)?.[0];
+    const action = phrase.match(/生成|识别|翻译|转成|转换为|合成|提取|预测|\b(?:generat(?:e[ds]?|ing|ion)|recogni\w+|translat\w+|convert\w+|predict\w+)\b/i)?.[0];
     // An unrecognised final word is not a veto on evidence elsewhere in the request.
     // Preserve a coherent group of terms even if the request also contains an unsupported verb.
     const strong = scored.some(hit => hit.matched?.length >= 3 || (operation(hit.row) &&
         hit.matched?.length >= 2 && hit.matched.every(term => /^[a-z]+$/i.test(term))));
+    if (action && /^(生成|generat)/i.test(action) && !scored.some(hit =>
+        (!hit.via && operation(hit.row) && hit.matched?.length >= 2) ||
+        /生成|\bgenerat(?:e[ds]?|ing|ion)\b/i.test(nameWords(hit.row) + ' ' + headline(hit.row)))) return true;
     if (action && !(strong && /^(?:生成|generat|convert)/i.test(action)) && !scored.some(hit => hit.matched?.includes(action.toLowerCase()))) return true;
     if (weak && [...phrase].length >= 6) return true;
     if (scored.some(hit => hit.matched?.length >= 3 || hit.via === 'concepts')) return false;
@@ -492,6 +497,8 @@ function unsupported(phrase, scored, base) {
     if (target && unknown(target.toLowerCase())) return true;
     const words = wordsOf(phrase);
     const missing = words.filter(unknown);
+    if (words.length >= 5 && scored.length && scored.every(hit =>
+        hit.matched?.every(w => contextWords.has(w)))) return true;
     if (words.length < 3 || !missing.length) return false;
     const coherent = scored.some(({row,matched}) => {
         if (!matched?.length) return false;
@@ -512,30 +519,150 @@ const vocabulary = {
     rectangle:'矩形 长方形', point:'两点 点集 采样点', distance:'间距 距离 间隔',
     compute:'calculate recalculate recompute', resume:'continue',
     scene:'场景', tree:'树形 层级 父子 成树 hierarchy', registered:'登记 注册 exposed', object:'物体 对象',
-    time:'时间 毫秒 milliseconds', paused:'暂停 停住', advance:'前进 往前 单步', frame:'帧',
+    time:'时间 耗时 毫秒 milliseconds', paused:'暂停 停住', advance:'前进 往前 单步', frame:'帧',
     recent:'最近 近期 latest', error:'错误 报错 异常 出错 写错', runtime:'运行 running',
     configuration:'配置 config', project:'工程 项目', typescript:'脚本类型 类型检查 ts',
     adapter:'显卡 适配器', select:'选择 指定 切换', height:'高度 高程 地形 heightmap', bake:'烘焙',
     audio:'音频 混音 soundtrack', checks:'断言 校验 fail', parameter:'参数 knob',
-    package:'打包 发布 release', exclude:'忽略 排除 omit skip', job:'任务 task',
+    package:'打包 发布 release', exclude:'忽略 排除 omit skip', job:'任务 task worker',
     background:'后台 异步', blank:'empty 空白', simulation:'模拟 仿真', hash:'哈希 指纹 fingerprint', state:'状态',
+};
+const proseVocabulary = {
+    version:'版本 版号', migrate:'迁移 migration 迁移到 升级', read:'读取 读入', write:'写入 写回',
+    navigation:'导航 寻路', mesh:'网格', tile:'瓦片 地块', affected:'受影响', walk:'walkable walking 行走',
+    target:'目标 destination', agent:'代理 智能体', avoidance:'避让 避开 avoid',
+    animation:'动画 motion', joint:'关节', override:'覆盖 接管', layer:'图层 分层',
+    hold:'held holding 按住', press:'pressed pressing 按下', released:'松开 抬起',
+    ribbon:'strip 飘带 丝带', new:'fresh', drag:'dragging 拖动 拖拽', scroll:'scrolling 滚动',
+    camera:'摄像机 相机 镜头 lens', orbit:'环绕 环视', rotate:'旋转 turn', mouse:'鼠标',
+    reverb:'混响', listener:'听者 听众', zone:'区域 范围', fade:'淡出 淡入 淡掉',
+    velocity:'速度 速率', step:'步进 一步', damping:'阻尼 damped', position:'位置 坐标',
+    grid:'网格化 分格 格子', cell:'单元格 分区', load:'加载 载入', unload:'卸载 卸掉',
+    budget:'预算 限额', instance:'实例 instanced', transform:'变换', matrix:'矩阵 matrices',
+    update:'更新 刷新', index:'编号 索引', material:'材质', share:'共用 共享',
+    gpu:'图形处理器', memory:'内存', vram:'显存', pass:'阶段 遍次', performance:'性能 perf',
+    benchmark:'基准 baseline bench', seed:'种子', parallel:'并行 并发',
+    run:'启动 运行起来 launch', script:'脚本', entry:'入口 startup', icon:'图标',
+    distribution:'发行版 shipping', application:'应用程序 executable', debug:'调试 开发版 debugging',
+    snapshot:'快照', restore:'恢复 还原', capture:'采集 捕获', shot:'截图 截屏 screenshot',
+    video:'视频 movie', once:'一次 单次', before:'之前 以前', change:'更改 修改 改动',
 };
 const aliases = new Map();
 for (const [term,forms] of Object.entries(vocabulary)) {
     for (const form of forms.split(' ')) aliases.set(form,term);
 }
-function concepts(text) {
+const proseAliases = new Map(aliases);
+for (const [term,forms] of Object.entries(proseVocabulary)) {
+    for (const form of forms.split(' ')) proseAliases.set(form,term);
+}
+function concepts(text, dictionary=aliases) {
     const found = new Map();
-    for (const [form,term] of aliases) if (/\p{Script=Han}/u.test(form) && text.includes(form)) found.set(term,form);
+    for (const [form,term] of dictionary) if (/\p{Script=Han}/u.test(form) && text.includes(form)) found.set(term,form);
     const omit = text.match(/\b(?:leave|keep|filter) out\b/i);
     if (omit) found.set('exclude',omit[0]);
     for (const word of wordsOf(text)) {
-        const term = aliases.get(word) || aliases.get(word.replace(/s$/, ''));
+        const term = dictionary.get(word) || dictionary.get(word.replace(/s$/, ''));
         if (term) found.set(term,word);
     }
     return found;
 }
+// Canonicalize both sides. Keep the actual token for the evidence card and
+// count inflections and aliases only once, even across sentence boundaries.
+function canonical(word) {
+    const singular = word.replace(/ies$/, 'y').replace(/(ss|ch|sh|x|z)es$/, '$1').replace(/([^sui])s$/, '$1');
+    return proseAliases.get(word) || proseAliases.get(singular) || singular;
+}
+function normalized(text) {
+    const result = new Map();
+    for (const word of wordsOf(text)) {
+        if (/^\d+$/.test(word)) continue;
+        const key = canonical(word);
+        if (!result.has(key) || word === key) result.set(key,word);
+    }
+    for (const [key,word] of concepts(text, proseAliases)) if (!result.has(key)) result.set(key,word);
+    for (const [pattern,key] of [[/\btak(?:e|es|ing) over\b/i,'override'],[/\b(?:turn|rotate|revolve)(?: \w+){0,3} around\b/i,'orbit'],
+        [/\b(?:steer|navigate|go) around\b/i,'avoidance'],
+        [/\bput (?:\w+ ){0,3}back\b/i,'restore'],[/截(?:取|一张|个)?[^，。！？]{0,12}图/u,'shot']]) {
+        const phrase = text.match(pattern)?.[0];
+        if (phrase) result.set(key,phrase);
+    }
+    return result;
+}
+const contextWords = new Set(('first last next second still new current same keep given used each other ' +
+    'change update remove move moving old copy track room open start end before after around back down once time frame game file value data position object scene ' +
+    'number result name type true false call return per within different separate part').split(' '));
 let conceptIndex;
+function indexConcepts() {
+    const locations = new Set(), postings = new Map();
+    for (const row of publicRows.values()) {
+        if (row.qualified_only || row.kind === 'error' || row.name.endsWith('.constructor') ||
+            (row.module === 'nova-native' && !row.type_users)) continue;
+        const location = locationOf(row);
+        if (locations.has(location)) continue;
+        locations.add(location);
+        const name = normalized(nameWords(row));
+        const description = (row.doc || row.summary || '').split('@example')[0].slice(0,480);
+        const signature = operation(row) || row.kind === 'option' ? row.signature || '' : '';
+        const terms = normalized(splitName((description + ' ' + signature.slice(0,160)).replace(/\b([A-Z]{2,})s\b/g,'$1')));
+        for (const [key,word] of name) terms.set(key,word);
+        for (const [key,word] of terms) {
+            if (!postings.has(key)) postings.set(key,[]);
+            postings.get(key).push({row,word,named:name.has(key)});
+        }
+    }
+    return postings;
+}
+// For prose, combine independent evidence from the whole request on the
+// same declaration. Common contextual words may refine an anchored match.
+function proseHits(text, scored, routes) {
+    const query = normalized(text);
+    if (query.size < 2) return;
+    conceptIndex ??= indexConcepts();
+    const hits = new Map();
+    for (const [key,part] of query) {
+        const postings = conceptIndex.get(key);
+        if (!postings) continue;
+        const specific = !contextWords.has(key), rare = postings.length < rows.length / 100;
+        for (const {row,word,named} of postings) {
+            if (!hits.has(row)) hits.set(row,{row,pairs:[],score:0,anchors:0,names:0,rare:0});
+            const hit = hits.get(row);
+            hit.pairs.push([part,word]);
+            hit.anchors += Number(specific);
+            hit.names += Number(specific && named);
+            hit.rare += Number(specific && rare);
+            hit.score += Math.log1p(rows.length / postings.length) * (named ? 1.6 : 1) * (specific ? 1 : 0.55);
+        }
+    }
+    const routed = new Set((routes || []).flatMap(r=>r.matched.map(t=>t.toLowerCase())));
+    const candidates = [];
+    for (const hit of hits.values()) {
+        const {row,pairs,anchors,names,rare} = hit;
+        if (!rare || anchors < 2) continue;
+        if (!names && pairs.length < 3 && rare < 2) continue;
+        // Raw word coincidences must still pass the ordinary unknown-word guard.
+        if (anchors < 3 && !pairs.some(([part,word])=>part !== word && !contextWords.has(canonical(part)))) continue;
+        if (routes) {
+            // Preserve the planned entries. Spend remaining slots on evidence outside the route.
+            if (!row.lookup_args || scored.some(h=>h.row===row && h.via)) continue;
+            const extra = pairs.filter(([part])=>!routed.has(part)).length;
+            if (!extra) continue;
+            hit.score *= extra / pairs.length;
+        }
+        if (row.lookup_args && /命令|调试|启动|\b(?:cli|command|console|launch|debugging)\b/i.test(text)) hit.score *= 1.4;
+        if (operation(row) || row.lookup_args) hit.score *= 1.25;
+        candidates.push(hit);
+    }
+    candidates.sort((a,b)=>b.score-a.score);
+    for (const {row,pairs,score} of candidates.slice(0,3)) {
+        const hit = scored.find(h=>h.row===row);
+        if ((hit?.via && hit.via !== 'concepts') || hit?.score >= score) continue;
+        const matched = [...new Set([...(hit?.matched || []), ...pairs.map(([word])=>word)])];
+        const matched_forms = Object.fromEntries(pairs.filter(([word,term])=>word!==term));
+        if (hit) Object.assign(hit,{score,matched,matched_forms:{...hit.matched_forms,...matched_forms},via:'concepts'});
+        else scored.push({row,matched,matched_forms,score,via:'concepts'});
+    }
+}
+let shortIndex;
 function conceptHits(text, scored) {
     const extra = concepts(text);
     if (!extra.size) return;
@@ -545,8 +672,8 @@ function conceptHits(text, scored) {
         inputWords.set(term,word);
     }
     if (inputWords.size < 2) return;
-    if (!conceptIndex) {
-        conceptIndex = [];
+    if (!shortIndex) {
+        shortIndex = [];
         const locations = new Set();
         for (const row of [...rows,...input.discovery]) {
             if ((!operation(row) && !row.lookup_args) || row.qualified_only || row.kind === 'error') continue;
@@ -556,11 +683,11 @@ function conceptHits(text, scored) {
             const names = new Set(wordsOf(nameWords(row)));
             const terms = new Set(wordsOf(headline(row).slice(0,180) + ' ' +
                 (operation(row) ? splitName(row.signature.slice(0,120)) : '')));
-            conceptIndex.push({row,names,terms});
+            shortIndex.push({row,names,terms});
         }
     }
     const hits = [];
-    for (const {row,names,terms} of conceptIndex) {
+    for (const {row,names,terms} of shortIndex) {
         const pairs = [];
         let strength = 0;
         for (const [term,word] of inputWords) {
@@ -673,8 +800,11 @@ function query(text, index=0) {
     }
     const joint = search && !input.module && !input.members && input.discovery;
     if (joint && !direct.length) applyPlan(phrase, input.plans?.[index], scored, base);
-    if (joint && !direct.length && !base.unresolved && !base.intents && !base.clarify && (base.partial || !scored.length)) {
-        conceptHits(phrase,scored);
+    if (joint && !direct.length && !base.unresolved && !base.clarify && (base.partial || !scored.length)) {
+        if (!base.intents) conceptHits(phrase,scored);
+        const prose = wordsOf(q).length >= 7 || (q.match(/\p{Script=Han}/gu) || []).length >= 18;
+        if (prose && !scored.some(h=>h.via === 'identifier'))
+            proseHits(phrase,scored,base.intents);
         if (scored.length) base.partial = true;
     }
     if (joint && !direct.length && !base.unresolved && unsupported(phrase,scored,base)) {
