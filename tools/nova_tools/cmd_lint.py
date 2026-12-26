@@ -2,10 +2,14 @@
 import json
 import re
 import sys
+import zipfile
 from urllib.parse import unquote, urlsplit
 
 from .clang_checks import check_cpp
+from .cmd_audit import source_components, source_inventory
+from .cmd_fetch import _joined_sha256
 from .common import EXIT_CHECK_FAILED, EXIT_OK, REPO, log, repo_files, run, summary
+from .project_inputs import file_digest
 
 INCLUDE_RE = re.compile(r'^\s*#\s*include\s*[<"]nova/(\w+)/', re.MULTILINE)
 LINK_TARGET_RE = re.compile(r"\bnova_(\w+)\b")
@@ -137,6 +141,100 @@ def check_hygiene(root, findings):
             findings.append(("hygiene", f"{rel}: expected CRLF line endings"))
 
 
+def check_source_layout(root, reject):
+    # Check the index even if the worktree no longer contains the staged paths.
+    directories = tuple(sorted(f"third_party/{name}/" for name in source_components().values()))
+    if (root / ".gitmodules").exists() or (root / ".gitmodules").is_symlink():
+        reject(".gitmodules: nested repositories are forbidden")
+    for directory in directories:
+        for marker in (".git", ".gitmodules"):
+            path = root / directory / marker
+            if path.exists() or path.is_symlink():
+                reject(f"{directory}{marker}: nested repositories are forbidden")
+    rc, output = run(["git", "ls-files", "--stage", "-z"], cwd=root)
+    if rc:
+        reject(f"cannot inspect Git index: {output.strip()}")
+        return
+    for record in output.split("\0"):
+        header, _, rel = record.partition("\t")
+        if header.startswith("160000 "):
+            reject(f"{rel}: gitlink forbidden")
+        elif rel.casefold().startswith(directories):
+            reject(f"{rel}: expanded sources must remain untracked")
+    rc, output = run(["git", "check-ignore", "--no-index", "-z", "--stdin"], cwd=root,
+                     input_text="".join(d + "\0" for d in directories))
+    if rc not in (0, 1):
+        reject(f"cannot verify ignored source directories: {output.strip()}")
+    else:
+        for directory in sorted(set(directories).difference(output.split("\0"))):
+            reject(f"{directory}: expanded sources must be ignored")
+
+
+BOOTSTRAP_ARCHIVES = {"sources", "kit", "python", "analysis", "windows-x64", "git", "msvc", "clang", "crt"}
+
+
+def read_manifest(path, reject, expected=dict):
+    try:
+        data = json.loads(path.read_bytes())
+        if not isinstance(data, expected):
+            raise ValueError(f"expected {expected.__name__}")
+        return data
+    except (OSError, ValueError) as exc:
+        reject(f"third_party/{path.name}: {exc}")
+        return expected()
+
+
+def read_downloads(third, reject):
+    data = read_manifest(third / "downloads.json", reject)
+    entries = data.get("downloads")
+    if not isinstance(entries, list):
+        entries = []
+    downloads = {e["name"]: e for e in entries if isinstance(e, dict) and isinstance(e.get("name"), str)}
+    if set(data) - {"downloads", "_comment"} or downloads.keys() != DOWNLOADS or len(entries) != len(DOWNLOADS):
+        reject("third_party/downloads.json: only pinned toolchain/runtime dependencies are allowed")
+    return downloads
+
+
+def check_archives(root, reject):
+    third = root / "third_party"
+    vendor = third / "vendor"
+    locks = read_manifest(third / "bootstrap.json", reject)
+    if locks.keys() != BOOTSTRAP_ARCHIVES:
+        reject(f"third_party/bootstrap.json: missing or unexpected archives {sorted(BOOTSTRAP_ARCHIVES ^ locks.keys())}")
+    try:
+        source_inventory(third, locks.get("sources"))
+    except (OSError, ValueError, zipfile.BadZipFile) as exc:
+        reject(f"third_party/vendor/sources.zip: {exc}")
+
+    downloads = read_downloads(third, reject)
+    # The joined digest covers every byte, including the final part. Enumerate the
+    # actual directory as well as Git paths so ignored extras cannot shadow a ZIP.
+    listed = {"sources.zip"}
+    for name in sorted((BOOTSTRAP_ARCHIVES - {"sources"}) | DOWNLOADS):
+        entry = downloads.get(name) if name in DOWNLOADS else locks.get(name)
+        if not isinstance(entry, dict):
+            reject(f"third_party/vendor/{name}.zip: missing archive lock")
+            continue
+        digest = entry.get("vendor_sha256" if name in DOWNLOADS else "sha256")
+        archive = vendor / f"{name}.zip"
+        parts = sorted(vendor.glob(f"{name}.zip.part*"))
+        if parts:
+            if name in {"windows-x64", "python"} or len(parts) < 2 or any(p.name != f"{name}.zip.part{i:03d}" for i, p in enumerate(parts)):
+                reject(f"{archive.name}: expected consecutive parts starting at part000")
+                continue
+        else:
+            parts = [archive]
+        listed.update(p.name for p in parts)
+        try:
+            if (any(not p.is_file() or p.resolve() != p.absolute() or not p.stat().st_size for p in parts)
+                    or (name not in DOWNLOADS and sum(p.stat().st_size for p in parts) != entry.get("bytes"))
+                    or _joined_sha256(parts) != digest):
+                reject(f"third_party/vendor/{archive.name}: missing or differs from pinned offline input")
+        except OSError as exc:
+            reject(f"{archive.name}: {exc}")
+    return listed
+
+
 def check_content_boundary(root, findings):
     """Enforce structure here; semantic review still applies to code and instructions."""
     def reject(item):
@@ -149,31 +247,20 @@ def check_content_boundary(root, findings):
     # Test vectors are individually reviewed; a new source asset requires an explicit decision.
     vectors = {"tests/projects/lib-tests/" + name for name in ("tone48k.ogg", "assets/ext-textures.gltf", "assets/transmission.gltf")}
     media = set(".png .tga .jpg .jpeg .gif .bmp .webp .exr .dds .hdr .ktx .ktx2 .svg .glb .gltf .fbx .obj .blend .nwm .nvg .nvt .ogg .flac .wav .mp3 .mp4 .mov .webm .zip .pak".split())
-    allowed = {name for names in BINARY_ROWS.values() for name in names}
-    archives = {f"third_party/vendor/{name}.zip" for name in allowed if name != "streamline"}
-    sealed = root / "third_party/bootstrap.json"
-    if sealed.is_file():
-        import hashlib
-        locks = json.loads(sealed.read_bytes())
-        for key in ('sources', 'kit', 'python', 'analysis', 'windows-x64'):
-            name = f'third_party/vendor/{key}.zip'
-            archives.add(name)
-            if not (root / name).is_file() or hashlib.sha256((root / name).read_bytes()).hexdigest() != locks.get(key, {}).get('sha256'):
-                reject(f'{name}: missing or differs from pinned offline input')
-    archives.update({"third_party/vendor/streamline.zip.part000", "third_party/vendor/streamline.zip.part001"})
+    check_source_layout(root, reject)
+    archives = check_archives(root, reject)
+    vendor = root / "third_party/vendor"
+    present = {p.name for p in vendor.iterdir()} if vendor.is_dir() else set()
     for path in repo_files(root):
         rel = path.relative_to(root).as_posix()
         if rel.startswith("third_party/vendor/"):
-            if rel not in archives:
-                reject(f"{rel}: unlisted dependency archive")
-        elif path.suffix.lower() in media and rel not in vectors:
+            present.add(rel.removeprefix("third_party/vendor/"))
+        elif path.name.casefold() == ".gitmodules" and (rel != ".gitmodules" or not path.exists()):
+            reject(f"{rel}: nested repositories are forbidden")
+        elif (path.suffix.lower() in media or ".zip.part" in path.name.lower()) and rel not in vectors:
             reject(f"{rel}: project media does not belong in the engine")
-    manifest = root / "third_party/downloads.json"
-    if manifest.is_file():
-        data = json.loads(manifest.read_text(encoding="utf-8"))
-        names = [entry.get("name") for entry in data["downloads"]]
-        if set(data) - {"downloads", "_comment"} or set(names) != allowed or len(names) != len(allowed):
-            reject("third_party/downloads.json: only pinned toolchain/runtime dependencies are allowed")
+    for extra in sorted(present - archives):
+        reject(f"third_party/vendor/{extra}: unlisted dependency archive")
     allowed_suffixes = CPP_SUFFIXES | {".ts", ".js", ".slang", ".hlsl", ".txt", ".md", ".json", ".manifest", ".def"}
     retired = re.compile(r"\b(loadDefaultFonts|withDefaultStyle|starField|starBrightness|suggestedExposure|MoonLightOptions|CustomToneMapping|detectQuality|applyQuality|qualityPresets|causticsScale|shoreFoamDepth|applyWeather|surfaceWeather|weatherfx|applyAutomaticDetail|surfaceDetail|applyInstanceTint|instanceVariationSeed|densityLayer|procBricks|procWear|createHumanoid|createCape|createSkyTexture|createIrisTexture|createEyeballGeometry|createTearMeniscus|wearMask|synthPresets|vgBakeProcedural|vgRaySource|vgProxyMesh|vtProceduralImage|residentMaterial|makeProceduralMesh|generateProceduralMaterial)\b")
     external = re.compile(r'''(?:from\s*|import\s*\(?\s*|require\s*\(\s*|#include\s*)["'<](?:\.\.?/)*(?:examples|demos|bench|templates|tests|tools)/''')
@@ -245,14 +332,21 @@ BINARY_ROWS = {
     "Node.js（便携）": ("node",), "TypeScript": ("typescript",), "DirectStorage": ("directstorage",),
     "D3D12 Agility SDK": ("agility",), "NVIDIA Streamline": ("streamline",), "AMD FidelityFX ffx-api": ("fidelityfx",),
 }
+DOWNLOADS = {name for names in BINARY_ROWS.values() for name in names}
 
 
 def check_components(root, findings):
     third = root / "third_party"
-    rows = json.loads((third / "components.json").read_text(encoding="utf-8"))
-    from .cmd_package import LICENSE_DIRS
+    def reject(message):
+        findings.append(("components", message))
+
+    rows = read_manifest(third / "components.json", reject, list)
+    manifest = read_downloads(third, reject)
+    locks = read_manifest(third / "bootstrap.json", reject)
+    sources = locks.get("sources")
+    pins = sources.get("pins") if isinstance(sources, dict) else None
+    components = source_components()
     seen = set()
-    manifest = json.loads((third / "downloads.json").read_text(encoding="utf-8"))["downloads"]
     for row in rows:
         if not isinstance(row, dict) or not all(isinstance(row.get(k), str) and row[k].strip()
                                                 for k in ("name", "version", "license", "pin", "source")):
@@ -262,19 +356,22 @@ def check_components(root, findings):
             findings.append(("components", f"duplicate dependency: {row['name']}"))
         seen.add(row["name"])
         name, pinned = row["name"], row["version"]
+        if name in components:
+            key = components[name]
+            if not isinstance(pins, dict) or row["pin"] != pins.get(key):
+                reject(f"{name} disagrees with bootstrap.json sources.pins.{key}")
         entries = BINARY_ROWS.get(name)
         if not entries:
             continue
         token = pinned.replace("提交 ", "").split("（")[0].split(" ")[0].lstrip("v")
         for entry in entries:
-            if not any(e["name"] == entry and token in json.dumps(e) for e in manifest):
+            if entry not in manifest or token not in json.dumps(manifest[entry]):
                 findings.append(("components", f"{name} {pinned} disagrees with downloads.json: {entry}"))
-    from hashlib import sha256
     model = third / "potion/zh-en.nvec"
-    if not model.is_file() or not any(row.get("file") == "third_party/potion/zh-en.nvec" and
-                                      row["pin"] == sha256(model.read_bytes()).hexdigest() for row in rows):
+    if not model.is_file() or not any(isinstance(row, dict) and row.get("file") == "third_party/potion/zh-en.nvec"
+                                      and row.get("pin") == file_digest(model) for row in rows):
         findings.append(("components", "bundled API embedding model missing or differs from its pin"))
-    for missing in sorted((BINARY_ROWS.keys() | LICENSE_DIRS.keys()) - seen):
+    for missing in sorted((BINARY_ROWS.keys() | components.keys()) - seen):
         findings.append(("components", f"missing dependency: {missing}"))
 
 
@@ -284,6 +381,7 @@ def lint(root=None, report=None, **options):
     cpp = check_cpp(root, report if report is not None else {}, **options)
     check_api_text(root, cpp)
     if options.get("staged"):
+        check_components(root, cpp)
         check_current_docs(root, cpp)
         check_content_boundary(root, cpp)  # working tree; acceptance checks a clean snapshot
         return cpp, []

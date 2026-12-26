@@ -14,7 +14,6 @@ from .project_inputs import file_digest
 from .version import source_version
 
 ORIGIN = 'nova-origin.json'
-NRD_BLOCKER = 'native rebuild requires the locked NVIDIA NRD sources under third_party/nrd'
 TARGETS = ('nova', 'nova_flip', 'nova_mp4', 'nova_gpu_probe')
 TOOLS = dict(zip(('flip', 'mp4', 'probe'), TARGETS[1:]))
 ROOT_FILES = ('VERSION', 'CMakeLists.txt', 'CMakePresets.json', 'engine/modules.json',
@@ -32,6 +31,7 @@ LIBS = ('v8/lib/Release/v8.dll.lib', 'v8/lib/Release/v8_libbase.dll.lib',
 SLANG = 'slang-standard-module-2026.23.1'
 # Match the post-build copies in third_party and engine/app. Never export arbitrary bin/ contents.
 COPIES = {
+    'crt': 'msvcp140.dll msvcp140_atomic_wait.dll vcruntime140.dll vcruntime140_1.dll',
     'v8-redist/lib/Release': 'v8.dll v8_libbase.dll v8_libplatform.dll icuuc.dll third_party_icu_icui18n.dll '
                              'third_party_abseil-cpp_absl.dll third_party_zlib.dll icudtl.dat',
     'slang/bin': 'slang-compiler.dll slang-rt.dll slang.dll slang-glsl-module.dll slang-glslang.dll',
@@ -88,7 +88,7 @@ def _copies(root, config):
 
 
 def _text_digest(path):
-    # Git archives contain LF even when a submodule was checked out with autocrlf.
+    # Normalize text inputs across Git checkouts.
     with open(path, 'rb') as stream:
         return hashlib.sha256(stream.read().replace(b'\r\n', b'\n')).hexdigest()
 
@@ -125,7 +125,7 @@ def _inputs(root, copies):
     if bootstrap.exists():
         # Deployment metadata can reference this very build. Only hash native source and kit locks.
         locks = json.loads(bootstrap.read_text(encoding='utf-8'))
-        hashes['third_party/bootstrap.json'] = _digest({key: locks[key] for key in ('sources', 'kit') if key in locks})
+        hashes['third_party/bootstrap.json'] = _digest({key: locks[key] for key in ('sources', 'kit', 'msvc', 'crt') if key in locks})
     return hashes
 
 
@@ -183,11 +183,6 @@ def _read(directory, config):
 _INVALID = (OSError, ValueError, TypeError, KeyError, RecursionError)
 
 
-def nrd_missing(root):
-    nrd = root / 'third_party/nrd'
-    return not nrd.exists() or not any(nrd.iterdir())
-
-
 def inspect_build(root, config):
     """Check local evidence against a complete source export. No Git, build tree cache or installed SDK needed."""
     root = Path(root).resolve()
@@ -200,8 +195,6 @@ def inspect_build(root, config):
         if config not in ALL_CONFIGS:
             raise ValueError('unknown build configuration')
         directory = root / 'build' / config
-        if nrd_missing(root):
-            result['rebuild_blockers'].append(NRD_BLOCKER)
         record = _read(directory, config)
         result.update(version=record['version'], git_head=record['git_head'], git_dirty=record['git_dirty'],
                       input_sha256=record['input_sha256'], exe_sha256=record['artifacts']['nova.exe'],
@@ -212,12 +205,9 @@ def inspect_build(root, config):
         with ThreadPoolExecutor(max_workers=1) as pool:
             outputs = pool.submit(_outputs, directory, config, copies)
             inputs = _inputs(root, copies)
-        if result['rebuild_blockers']:
-            missing = [name for name in record['inputs'] if name.startswith('third_party/nrd/')]
-            if not missing:
-                raise ValueError('build has no recorded NRD inputs')
-            result['missing_inputs'] = missing
-            inputs.update((name, record['inputs'][name]) for name in missing)
+        result['missing_inputs'] = sorted(record['inputs'].keys() - inputs.keys())
+        if result['missing_inputs']:
+            result['rebuild_blockers'].append('missing native inputs: ' + ', '.join(result['missing_inputs'][:8]))
         changes = _changed(record['inputs'], inputs)
         modules, targets = _affected(changes)
         result.update(changed_inputs=changes, modules=modules)
@@ -249,7 +239,7 @@ def _git(root):
     head = None
     try:
         head = git('rev-parse', '--verify', 'HEAD').decode('ascii').strip()
-        rows = git('status', '--porcelain=v1', '-z', '--untracked-files=normal', '--ignore-submodules=none')
+        rows = git('status', '--porcelain=v1', '-z', '--untracked-files=normal')
         entries = iter(rows.split(b'\0'))
         statuses = []
         for entry in entries:
@@ -278,10 +268,12 @@ def prepare_directory(root, config):
     directory = root / 'build' / config
     if directory.resolve() != directory or (directory / 'bin').resolve() != directory / 'bin':
         raise ValueError('linked build directory: ' + str(directory))
-    if nrd_missing(root):
-        raise ValueError(NRD_BLOCKER)
+    if not (root / 'third_party/nrd/CMakeLists.txt').is_file():
+        raise ValueError('missing NRD source, run nova fetch')
     cache = _cache(directory)
-    if cache and (Path(cache.get('CMAKE_HOME_DIRECTORY', '')) == root and
+    compiler = cache.get('CMAKE_CXX_COMPILER')
+    if cache and (not compiler or Path(compiler).is_relative_to(root / SDK / 'msvc')) and (
+                  Path(cache.get('CMAKE_HOME_DIRECTORY', '')) == root and
                   Path(cache.get('CMAKE_CACHEFILE_DIR', '')) == directory):
         return None
     state = [directory / name for name in ('CMakeCache.txt', 'CMakeFiles', 'build.ninja', '.ninja_log', '.ninja_deps')]
@@ -317,6 +309,9 @@ def _toolchain(directory, config, env):
     tools['CXX_COMPILER'] = compiler['COMPILER']
     kit = directory.parents[1] / SDK / 'kit/bin'
     bundled = [key for key, exe in KIT.items() if Path(tools[key]).resolve() == kit / exe]
+    if len(bundled) != len(KIT) or any(not Path(exe).resolve().is_relative_to(directory.parents[1] / SDK / 'msvc')
+                                      for key, exe in tools.items() if key not in KIT):
+        raise ValueError('native build selected tools outside the bundled kit')
     flags = {key: val for key, val in cache.items() if re.fullmatch(r'CMAKE_\w+_FLAGS(?:_' + config.upper() + ')?', key)}
     options = {key.upper(): val for key, val in env.items() if key.upper() in ('CL', '_CL_', 'LINK', '_LINK_')}
     return dict(platform='Windows-x64', generator='Ninja', cmake=version, msvc=compiler['COMPILER_VERSION'],

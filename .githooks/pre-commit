@@ -1,2 +1,2 @@
 #!/bin/sh
-exec python tools/nova.py lint --staged --fix
+exec ./nova.cmd lint --staged --fix

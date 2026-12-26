@@ -22,18 +22,16 @@ def build(config="dev", target=None, root=None, quiet=False):
 def _build(root, config, target, quiet):
     env = msvc_env()
     if env is None:
-        return EXIT_ENV, {"error": "no MSVC found: set NOVA_MSVC_SETUP to a setup_x64.bat / vcvars64.bat, "
-                                   "or install Visual Studio Build Tools"}
+        return EXIT_ENV, {"error": "incomplete bundled MSVC, Windows SDK or CMake kit under third_party/_downloads"}
     started = time.time()
     build_dir = root / "build" / config
     # Shipping's LTCG test binary costs more than the runtime. Build it on demand for the full test command.
     targets = [target] if target else (list(TARGETS) if config == "shipping" else ["all"])
     # On Windows CreateProcess can resolve the executable before applying the child PATH.
     kit = root / 'third_party/_downloads/kit/bin'
-    cmake = str(kit / 'cmake.exe') if (kit / 'cmake.exe').is_file() else 'cmake'
-    configure = [cmake, '--preset', config]
-    if (kit / 'ninja.exe').is_file():
-        configure.append('-DCMAKE_MAKE_PROGRAM:FILEPATH=' + (kit / 'ninja.exe').as_posix())
+    cmake = str(kit / 'cmake.exe')
+    configure = [cmake, '--preset', config,
+                 '-DCMAKE_MAKE_PROGRAM:FILEPATH=' + (kit / 'ninja.exe').as_posix()]
     steps = [configure, [cmake, '--build', str(build_dir), '--target', *targets]]
     warnings = 0
     retry = {}

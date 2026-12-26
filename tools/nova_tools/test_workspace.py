@@ -122,7 +122,7 @@ class WorkspaceTests(unittest.TestCase):
             (root/'.gitattributes').write_bytes(b'* -text\n')
             self.assertEqual(len(cmd_workspace.baseline(root)),40)
             names = cmd_workspace.git(root,'ls-files','-z').strip('\0').split('\0')
-            self.assertEqual(names, ['.gitattributes','.gitignore','project/main.ts','runtime/third_party/jolt/Build/中文 file.cpp'])
+            self.assertEqual(names, ['.gitattributes','.gitignore','project/main.ts','runtime/third_party/jolt/Build/中文 file.cpp','runtime/third_party/nrd/a'])
             self.assertEqual(cmd_workspace.git(root,'diff','--name-only','HEAD'), '')
             self.assertFalse((root/'.git/objects/info/alternates').exists())
             self.assertIn('i/crlf', cmd_workspace.git(root,'ls-files','--eol','*.cpp'))

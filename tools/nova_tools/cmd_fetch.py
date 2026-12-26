@@ -1,4 +1,5 @@
 """Restore pinned repository inputs offline. Never fetch or update source checkouts implicitly."""
+import os
 import tempfile
 from pathlib import Path
 import hashlib
@@ -87,8 +88,8 @@ def main(args):
         return summary('fetch', 'ok', EXIT_OK, sealed=seal(REPO))
     if args.vendor:
         return summary('fetch', 'ok', EXIT_OK, vendored=vendor_all(entries))
-    installed = restore(REPO)
-    return summary('fetch', 'ok', EXIT_OK, installed=installed, network=False)
+    installed = restore_tools(REPO, ('msvc', 'clang')) + restore(REPO)
+    return summary('fetch', 'ok', EXIT_OK, installed=installed, network=False, git=str(DEST_ROOT / 'git/cmd/git.exe'))
 
 
 def _extract(bundle, parent, destinations):
@@ -107,7 +108,7 @@ def _extract(bundle, parent, destinations):
             if destination.exists():
                 if destination.resolve() != destination or not destination.is_dir() or any(destination.iterdir()):
                     raise ValueError('refusing to replace ' + str(destination))
-                destination.rmdir()  # empty gitlink left by an ordinary clone
+                destination.rmdir()
             source.rename(destination)
 
 
@@ -118,8 +119,55 @@ def _archive(third, locks, name):
     return archive
 
 
+def _unpack(third, name, digest, dest):
+    vendor = third / 'vendor'
+    parts = sorted(vendor.glob(name + '.zip.part*')) or [vendor / (name + '.zip')]
+    if any(p.resolve() != p for p in parts) or _joined_sha256(parts) != digest:
+        raise ValueError('offline SHA256 mismatch: ' + name)
+    deps = third / '_downloads'
+    if deps.resolve() != deps or dest.parent != deps:
+        raise ValueError('invalid download destination: ' + str(dest))
+    if len(parts) == 1:
+        return _extract(parts[0], deps, {'.': dest})
+    with tempfile.TemporaryFile() as joined:
+        for part in parts:
+            with part.open('rb') as f:
+                shutil.copyfileobj(f, joined)
+        joined.seek(0)
+        _extract(joined, deps, {'.': dest})
+
+
+def restore_tools(root, names):
+    third = root / 'third_party'
+    locks = json.loads((third / 'bootstrap.json').read_bytes())
+    installed = []
+    for name in names:
+        dest = third / '_downloads' / name
+        if dest.resolve() != dest:
+            raise ValueError('linked tool directory: ' + str(dest))
+        if not dest.is_dir():
+            _unpack(third, name, locks[name]['sha256'], dest)
+            installed.append(name)
+    return installed
+
+
+def activate(root, command):
+    # Prepend before CreateProcess resolves bare executable names, including in child test runners.
+    deps = root / 'third_party/_downloads'
+    names = ['git', 'crt']
+    if command in ('build', 'accept', 'doctor', 'lint', 'test'):
+        names.append('msvc')
+    if command in ('accept', 'lint'):
+        names.append('clang')
+    restore_tools(root, names)
+    paths = [deps/'git/cmd', deps/'crt', deps/'kit/bin']
+    if not (paths[0] / 'git.exe').is_file():
+        raise ValueError('missing bundled Git executable')
+    os.environ['PATH'] = os.pathsep.join([*map(str, paths), os.environ.get('PATH', '')])
+
+
 def restore(root, *, binaries=True):
-    """No implicit network, repairs of edited files, shared links or dependency on the parent checkout."""
+    """Restore missing trees offline without replacing local edits."""
     third = root / 'third_party'
     locks = json.loads((third / 'bootstrap.json').read_bytes())
     deps = third / '_downloads'
@@ -134,27 +182,9 @@ def restore(root, *, binaries=True):
         dest = deps / entry['dest']
         if dest.is_dir():
             continue
-        parts = sorted((third / 'vendor').glob(name + '.zip.part*')) or [third / 'vendor' / (name + '.zip')]
-        if _joined_sha256(parts) != entry['vendor_sha256']:
-            raise ValueError('offline SHA256 mismatch: ' + name)
-        deps.mkdir(exist_ok=True)
-        if deps.resolve() != deps or dest.parent != deps:
-            raise ValueError('invalid download destination: ' + str(dest))
-        if len(parts) == 1:
-            _extract(parts[0], deps, {'.': dest})
-            installs.append(name)
-            continue
-        with tempfile.TemporaryFile() as joined:
-            for part in parts:
-                with part.open('rb') as f:
-                    shutil.copyfileobj(f, joined)
-            joined.seek(0)
-            _extract(joined, deps, {'.': dest})
+        _unpack(third, name, entry['vendor_sha256'], dest)
         installs.append(name)
-    for key in ('kit', 'analysis'):
-        if not (deps / key).exists():
-            _extract(_archive(third, locks, key), deps, {'.': deps / key})
-            installs.append(key)
+    installs.extend(restore_tools(root, ('kit', 'analysis', 'crt', 'git')))
     if binaries:
         installs.extend(restore_release(root, locks))
     return installs

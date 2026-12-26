@@ -12,10 +12,14 @@ from nova_tools import cli
 
 if __name__ == "__main__":
     from nova_tools.common import REPO, EXIT_ENV, summary
-    if (REPO / 'third_party/bootstrap.json').is_file() and sys.argv[1:2] not in (['fetch'], ['new'], ['--version']):
-        from nova_tools.cmd_fetch import restore
+    command = sys.argv[1] if len(sys.argv) > 1 else ''
+    if (REPO / 'third_party/bootstrap.json').is_file() and command != '--version':
+        from nova_tools.cmd_fetch import activate, restore
         try:
-            restore(REPO, binaries=sys.argv[1:2] != ['build'])
+            if command != 'fetch' or '--seal' in sys.argv:
+                activate(REPO, command)
+            if command not in ('new', 'fetch'):
+                restore(REPO, binaries=command != 'build')
         except (OSError, ValueError, KeyError, zipfile.BadZipFile) as exc:
             sys.exit(summary('bootstrap', 'error', EXIT_ENV, message=str(exc)))
     if sys.version_info[:2] == (3, 13):

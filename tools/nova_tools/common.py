@@ -88,57 +88,35 @@ def run(cmd, cwd=None, env=None, timeout=None, input_text=None):
         return 124, f"timeout after {timeout}s: {exc}"
 
 
-_msvc_cache = None
-
-
 def msvc_env():
-    """Environment with the MSVC compiler on PATH, or None when no compiler can be found.
-
-    Lookup order: cl already on PATH, %NOVA_MSVC_SETUP% (a setup_x64.bat / vcvars64.bat), the portable MSVC in
-    %USERPROFILE%/tools/msvc, then a Visual Studio installation found with vswhere.
-    """
-    global _msvc_cache
-    if _msvc_cache is not None:
-        return _msvc_cache or None
+    """Build only with the checkout's x64 compiler, headers, libraries and SDK utilities."""
+    third = REPO / 'third_party'
+    deps = third / '_downloads'
+    versions = json.loads((third / 'bootstrap.json').read_bytes())['msvc']['tools']
+    vc = deps / 'msvc/VC/Tools/MSVC' / versions['MSVC']
+    sdk = deps / 'msvc/Windows Kits/10'
+    version = versions['WindowsSDK']
+    compiler = vc / 'bin/Hostx64/x64'
+    win = sdk / 'bin' / version / 'x64'
+    kit = deps / 'kit/bin'
+    include = [vc / 'include', *(sdk / 'Include' / version / n for n in ('ucrt', 'shared', 'um', 'winrt', 'cppwinrt'))]
+    libs = [vc / 'lib/x64', *(sdk / 'Lib' / version / n / 'x64' for n in ('ucrt', 'um'))]
+    files = [compiler / n for n in ('cl.exe', 'link.exe', 'lib.exe')]
+    files += [win / 'mt.exe', win / 'rc.exe', kit / 'cmake.exe', kit / 'ninja.exe', vc / 'include/vector',
+              include[1] / 'stdio.h', include[3] / 'Windows.h', libs[0] / 'libcmt.lib', libs[2] / 'kernel32.lib']
+    if not all(p.is_file() for p in files):
+        return None
     env = dict(os.environ)
-    kit = REPO / 'third_party/_downloads/kit/bin'
-    if kit.is_dir():
-        env['PATH'] = str(kit) + os.pathsep + env.get('PATH', '')
-    # A stray _CL_ (for example /WX-) would silently defeat the engine's zero-warning rule.
-    env.pop("_CL_", None)
-    if shutil.which("cl", path=env.get("PATH")):
-        _msvc_cache = env
-        return env
-    candidates = []
-    if os.environ.get("NOVA_MSVC_SETUP"):
-        candidates.append(Path(os.environ["NOVA_MSVC_SETUP"]))
-    candidates.append(Path.home() / "tools" / "msvc" / "msvc" / "setup_x64.bat")
-    pf86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
-    vswhere = Path(pf86) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
-    if vswhere.exists():
-        rc, out = run([str(vswhere), "-latest", "-property", "installationPath"])
-        if rc == 0 and out.strip():
-            candidates.append(Path(out.strip()) / "VC" / "Auxiliary" / "Build" / "vcvars64.bat")
-    for bat in candidates:
-        if not bat.exists():
-            continue
-        # One command string: list quoting would escape the inner quotes and cmd.exe would not understand them.
-        rc, out = run(f'cmd /c call "{bat}" >nul && set')
-        if rc != 0:
-            continue
-        loaded = {}
-        for line in out.splitlines():
-            if "=" in line and not line.startswith("="):
-                key, _, value = line.partition("=")
-                loaded[key] = value
-        if kit.is_dir():
-            loaded['PATH'] = str(kit) + os.pathsep + loaded.get('PATH', '')
-        loaded.pop("_CL_", None)
-        if shutil.which("cl", path=loaded.get("PATH")):
-            _msvc_cache = loaded
-            return loaded
-    _msvc_cache = False
-    return None
+    for name in ('CL', '_CL_', 'LINK', '_LINK_', 'CC', 'CXX', 'CMAKE_TOOLCHAIN_FILE', 'CMAKE_PREFIX_PATH', 'LIBPATH'):
+        env.pop(name, None)
+    paths = [compiler, win, win / 'ucrt', kit, deps / 'crt', deps / 'git/cmd', Path(sys.executable).parent,
+             Path(os.environ['SystemRoot']) / 'System32', Path(os.environ['SystemRoot'])]
+    env.update(PATH=os.pathsep.join(map(str, paths)), INCLUDE=os.pathsep.join(map(str, include)),
+               LIB=os.pathsep.join(map(str, libs)), VSCMD_ARG_HOST_ARCH='x64', VSCMD_ARG_TGT_ARCH='x64',
+               VCToolsVersion=versions['MSVC'], VCToolsInstallDir=str(vc) + os.sep,
+               WindowsSdkDir=str(sdk) + os.sep, WindowsSdkBinPath=str(sdk / 'bin') + os.sep,
+               WindowsSDKVersion=version + os.sep)
+    return env
 
 
 def tool_version(exe, args=("--version",), env=None):

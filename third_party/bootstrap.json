@@ -13,8 +13,8 @@
     }
   },
   "sources": {
-    "bytes": 13849554,
-    "sha256": "151d607d805838237bbda9a0c59185d801bdd001f92bcc1c7e0fb05fc7841557",
+    "bytes": 14111490,
+    "sha256": "686c95b3997aef0e12a701fb58a9d40fcc8d08ba58c19db629ee0598952ad1a0",
     "pins": {
       "directx-headers": "d873b344dc540898868697245f100c2a67fe68d9",
       "doctest": "2d0a9359a60c51affe2a9bebb1be1dca47868151",
@@ -27,6 +27,7 @@
       "mathlib": "f8a21ea27028f34864f725f65b260a9384d75acb",
       "meshoptimizer": "a225a5772c29aef9fc8c182791dcaba048817cf9",
       "miniaudio": "877ea4a7c2601c7b0f2a44e83dfac42e6470fea6",
+      "nrd": "8f12a22fc90e6a3c7f5da4c9c3103633c842963a",
       "nvrhi": "648f745142a929a1a61c91799a3be1f6969bbcf8",
       "recast": "6dc1667f580357e8a2154c28b7867bea7e8ad3a7",
       "rmlui": "ba95ffe8bfb6370efb2cdcca927eaad4710c5413",
@@ -104,7 +105,35 @@
       "stb": [],
       "tracy": [
         "public"
+      ],
+      "nrd": [
+        "Include",
+        "Integration",
+        "Resources",
+        "Shaders",
+        "Source"
       ]
+    },
+    "urls": {
+      "directx-headers": "https://github.com/microsoft/DirectX-Headers.git",
+      "doctest": "https://github.com/doctest/doctest.git",
+      "efsw": "https://github.com/SpartanJ/efsw.git",
+      "enkits": "https://github.com/dougbinks/enkiTS.git",
+      "freetype": "https://github.com/freetype/freetype.git",
+      "jolt": "https://github.com/jrouwe/JoltPhysics.git",
+      "json": "https://github.com/nlohmann/json.git",
+      "manifold": "https://github.com/elalish/manifold.git",
+      "mathlib": "https://github.com/NVIDIA-RTX/MathLib.git",
+      "meshoptimizer": "https://github.com/zeux/meshoptimizer.git",
+      "miniaudio": "https://github.com/mackron/miniaudio.git",
+      "nrd": "https://github.com/NVIDIA-RTX/NRD.git",
+      "nvrhi": "https://github.com/NVIDIA-RTX/nvrhi.git",
+      "recast": "https://github.com/recastnavigation/recastnavigation.git",
+      "rmlui": "https://github.com/mikke89/RmlUi.git",
+      "sdl": "https://github.com/libsdl-org/SDL.git",
+      "shadermake": "https://github.com/NVIDIA-RTX/ShaderMake.git",
+      "stb": "https://github.com/nothings/stb.git",
+      "tracy": "https://github.com/wolfpld/tracy.git"
     }
   },
   "analysis": {
@@ -128,5 +157,28 @@
   "windows-x64": {
     "bytes": 43035902,
     "sha256": "fe2ca0e4631fab101af74930d2ba29d8cfcd4153a78299d6ee2a0b49ab438fca"
+  },
+  "msvc": {
+    "bytes": 321668596,
+    "sha256": "59a4bb46b025854d74fc3f22860b79c6a7caff3910d7522c0ffecf0435b3f0c2",
+    "tools": {
+      "MSVC": "14.52.37025",
+      "WindowsSDK": "10.0.28000.0"
+    }
+  },
+  "clang": {
+    "bytes": 28385991,
+    "sha256": "ee8e11201335e53f88d701d456cf17a09601b9dbfd217769e11fb6ab8fc25217",
+    "version": "22.1.8"
+  },
+  "git": {
+    "version": "2.56.1.windows.2",
+    "sha256": "e9a9cad9be796c049d2bf709aadb728d85615011675b8e0c67548bda66f30d28",
+    "bytes": 52686313
+  },
+  "crt": {
+    "version": "14.52.37029.0",
+    "bytes": 341637,
+    "sha256": "bd5fbfe85937617d34c48a260d08d6b5005f1d0572f597aef50305f9a5618bd8"
   }
 }

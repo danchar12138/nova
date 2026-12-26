@@ -199,10 +199,8 @@ def print_human(report):
 
 def main(args):
     from .onboarding import native_status
-    from .provenance import nrd_missing
     native = {c:native_status(c) for c in ('dev', 'shipping')}
-    blockers = [name for name, available in [('MSVC x64 + Windows SDK', bool(msvc_env())),
-                ('licensed NRD', not nrd_missing(REPO))] if not available]
+    blockers = [] if msvc_env() else ['incomplete bundled MSVC, Windows SDK or CMake kit']
     if not all(s['ok'] for s in native.values()):
         return summary('doctor','stale-build',EXIT_ENV,native=native,rebuild_blockers=blockers)
     report = collect()

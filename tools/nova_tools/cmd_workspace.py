@@ -13,7 +13,7 @@ from .cmd_new import instantiate
 from .common import EXIT_ERROR, REPO, WORKSPACE_CONFIGS, log, summary
 from .version import source_version
 from .cmd_fetch import restore
-from .provenance import inspect_build, nrd_missing
+from .provenance import inspect_build
 
 
 OWNED = ('runtime', 'project', 'workspace.json', 'nova.cmd', 'AGENTS.md', '.git', '.gitignore', '.gitattributes')
@@ -47,19 +47,11 @@ def export(root, head, output, exclude=()):
 
 
 def export_source(root, head, tools):
-    export(root, head, tools, {'AGENTS.md', 'DEVELOPMENT-ROADMAP.md', '.gitmodules', '.gitattributes', '.githooks/pre-commit'})
+    export(root, head, tools, {'AGENTS.md', 'DEVELOPMENT-ROADMAP.md', '.gitattributes', '.githooks/pre-commit'})
     locks = json.loads((tools / 'third_party/bootstrap.json').read_bytes())
-    links = {name: sha for mode, kind, sha, name in (line.split(None, 3) for line in
-             git(root, 'ls-tree', head + ':third_party').splitlines()) if kind == 'commit'}
-    if {k:v for k,v in links.items() if k != 'nrd'} != locks['sources']['pins']:
-        raise ValueError('Git dependency IDs differ from third_party/bootstrap.json')
-    # Restricted SDK stays local to a licensed installation. Never bundle it into the release archive.
-    nrd = root / 'third_party/nrd'
-    if 'nrd' in links and (nrd / '.git').exists():
-        export(nrd, links['nrd'], tools / 'third_party/nrd')
     log('Restore pinned dependencies and binaries offline.')
     restore(tools)
-    return links
+    return locks['sources']['pins']
 
 
 def destination(name):
@@ -143,7 +135,7 @@ def baseline(stage):
                 if rel == 'runtime':
                     skip.add('build')
                 if rel == 'runtime/third_party':
-                    skip.update(('_downloads', 'nrd'))
+                    skip.add('_downloads')
                 dirs[:] = sorted(set(dirs) - skip)
                 for filename in sorted(files):
                     file = directory / filename
@@ -233,8 +225,8 @@ def prepare(target, name, *, previous=None, revision=None, preview=False):
     previous = migration(previous, target, revision) if previous else None
     head = git(REPO, 'rev-parse', '--verify', 'HEAD')
     dirty = bool(git(REPO, 'status', '--porcelain', '--untracked-files=normal'))
-    if shutil.disk_usage(target.parent).free < 3 * 1024**3:
-        raise ValueError('insufficient staging space, need at least 3 GiB')
+    if shutil.disk_usage(target.parent).free < 6 * 1024**3:
+        raise ValueError('insufficient staging space, need at least 6 GiB')
     with tempfile.TemporaryDirectory(dir=target.parent, prefix='.nova-work-') as tmp:
         stage = Path(tmp) / 'workspace'
         stage.mkdir()
@@ -252,15 +244,14 @@ def prepare(target, name, *, previous=None, revision=None, preview=False):
             builds[config] = native_summary(checked)
         check_runtime(tools, version)
         info = dict(version=version, source_commit=head, local_use_only=True, filesystem_isolation=False, builds=builds,
-                    dependencies=links, local_edits_excluded=dirty, restricted=['third_party/nrd'],
-                    native_rebuild_requires=['MSVC x64', 'Windows SDK', 'licensed NRD checkout'],
-                    rebuild_source_complete=not nrd_missing(tools))
+                    dependencies=links, local_edits_excluded=dirty, native_rebuild_requires=[],
+                    rebuild_source_complete=True)
         (tools / 'local-tools.json').write_text('{}\n', encoding='utf8', newline='\n')
         (stage / 'workspace.json').write_text(json.dumps(info, indent=2)+'\n', encoding='utf8', newline='\n')
         instantiate('blank', stage / 'project', name, engine=Path('../runtime'))
         (stage / 'nova.cmd').write_text(LAUNCHER, encoding='utf8', newline='\r\n')
         (stage / 'AGENTS.md').write_text(guide_entry(stage), encoding='utf8', newline='\n')
-        (stage / '.gitignore').write_text('.nova/\n/runtime/third_party/nrd/\n', encoding='utf8', newline='\n')
+        (stage / '.gitignore').write_text('.nova/\n/runtime/third_party/nrd/Shaders/NRDConfig.hlsli\n', encoding='utf8', newline='\n')
         (stage / '.gitattributes').write_text('* -text\n', encoding='utf8', newline='\n')
         verified = time.monotonic()
         log('Prepare independent working tree.')

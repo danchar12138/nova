@@ -100,7 +100,7 @@ def main(args):
         try:
             from PIL import ImageDraw  # noqa: F401 -- check before starting any captures
         except ImportError:
-            log("instance density requires Pillow: python -m pip install Pillow")
+            log("instance density requires Pillow: use nova.cmd with the bundled analysis tools")
             return summary("shots", "missing-dependency", EXIT_ENV)
     parent = (opts.out or project / ".nova" / "look-shots").resolve()
     out = None

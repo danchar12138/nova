@@ -53,6 +53,7 @@ endfunction()
 # Sources are UTF-8 everywhere (the machine's ANSI code page is not).
 add_compile_options(/utf-8)
 
+set(FETCHCONTENT_FULLY_DISCONNECTED ON CACHE BOOL "Use only bundled build inputs" FORCE)
 add_subdirectory(third_party)
 
 # Engine modules, in layer order, from the single source of truth engine/modules.json.

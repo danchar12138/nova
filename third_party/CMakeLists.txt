@@ -1,6 +1,4 @@
-# Third-party code (PLAN section 10). Everything here is built from the source submodules in this directory, with the
-# warning flags of the dependency itself: only nova targets use /W4 /WX (see nova_configure_target).
-
+# Build from the locked local source archive. Only Nova targets use /W4 /WX.
 # Dependencies with older cmake_minimum_required must still honour CMAKE_MSVC_RUNTIME_LIBRARY (static CRT).
 set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
 
@@ -34,8 +32,7 @@ block(SCOPE_FOR VARIABLES)
 endblock()
 
 # --- DirectX-Headers and NVRHI (D3D12 backend only) -----------------------------------------------------------
-# NVRHI would otherwise download DirectX-Headers at configure time; providing the targets keeps every dependency an
-# explicit submodule (ADR 0003).
+# Supply DirectX-Headers before NVRHI to prevent upstream downloads.
 block(SCOPE_FOR VARIABLES)
   set(DXHEADERS_BUILD_TEST OFF CACHE BOOL "" FORCE)
   set(DXHEADERS_BUILD_GOOGLE_TEST OFF CACHE BOOL "" FORCE)
@@ -242,6 +239,10 @@ endfunction()
 
 # Runtime DLLs that must sit next to nova.exe / test executables.
 set(NOVA_RUNTIME_DLLS_LIST
+  "${CMAKE_CURRENT_SOURCE_DIR}/_downloads/crt/msvcp140.dll"
+  "${CMAKE_CURRENT_SOURCE_DIR}/_downloads/crt/msvcp140_atomic_wait.dll"
+  "${CMAKE_CURRENT_SOURCE_DIR}/_downloads/crt/vcruntime140.dll"
+  "${CMAKE_CURRENT_SOURCE_DIR}/_downloads/crt/vcruntime140_1.dll"
   "${NOVA_V8_REDIST_DIR}/v8.dll" "${NOVA_V8_REDIST_DIR}/v8_libbase.dll" "${NOVA_V8_REDIST_DIR}/v8_libplatform.dll"
   "${NOVA_V8_REDIST_DIR}/icuuc.dll" "${NOVA_V8_REDIST_DIR}/third_party_icu_icui18n.dll"
   "${NOVA_V8_REDIST_DIR}/third_party_abseil-cpp_absl.dll" "${NOVA_V8_REDIST_DIR}/third_party_zlib.dll"
@@ -265,7 +266,7 @@ add_library(nova_flip_header INTERFACE)
 target_include_directories(nova_flip_header SYSTEM INTERFACE flip)
 
 # --- NRD (static, DXIL shaders only; ADR 0012) --------------------------------------------------------------------------
-# NRD compiles its HLSL with ShaderMake (a submodule here, no downloads at configure time) using the DXC of the engine's own downloads.
+# NRD compiles its HLSL with local ShaderMake and DXC.
 block(SCOPE_FOR VARIABLES)
   set(SHADERMAKE_FIND_COMPILERS OFF CACHE BOOL "" FORCE)
   set(SHADERMAKE_FIND_DXC OFF CACHE BOOL "" FORCE)

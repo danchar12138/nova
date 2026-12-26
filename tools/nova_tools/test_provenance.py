@@ -126,9 +126,9 @@ class BuildProvenance(unittest.TestCase):
     def test_missing_nrd_is_disclosed_and_partial_nrd_fails(self):
         nrd = self.root / 'third_party/nrd'
         held = nrd.rename(self.root / 'held')
-        self.assertTrue(self.inspect()['rebuild_blockers'])
+        self.assertTrue(self.inspect(False)['rebuild_blockers'])
         nrd.mkdir()
-        info = self.inspect()
+        info = self.inspect(False)
         self.assertFalse(info['complete'])
         self.assertEqual(len(info['missing_inputs']), 2)
         with self.assertRaisesRegex(ValueError, 'NRD'):

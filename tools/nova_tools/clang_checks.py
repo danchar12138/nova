@@ -6,7 +6,7 @@ import shutil
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from .common import msvc_env, progress, run, tool_version
+from .common import REPO, msvc_env, progress, run, tool_version
 
 SOURCES = {'.cc', '.cpp', '.cxx'}
 HEADERS = {'.h', '.hpp', '.hh', '.inl', '.hxx'}
@@ -17,7 +17,7 @@ def locate(name):
     override = os.environ.get('NOVA_' + name.upper().replace('-', '_'))
     if override:
         return shutil.which(override)
-    return shutil.which(name) or shutil.which(name, path=str(Path.home() / 'tools/nova-clang/Scripts'))
+    return shutil.which(name, path=str(REPO / 'third_party/_downloads/clang/bin'))
 
 
 def owned(name):
@@ -169,7 +169,7 @@ def check_cpp(root, report, *, base='HEAD', fix=False, all_files=False, full_tid
         for tool, exe in [('clang-format', fmt), ('clang-tidy', tidy)]:
             report[tool] = tool_version(exe) if exe else None
             if not report[tool]:
-                findings.append((tool, 'required for lint; install on PATH or configure NOVA_CLANG_FORMAT / NOVA_CLANG_TIDY'))
+                findings.append((tool, 'required for lint; run nova fetch or configure NOVA_CLANG_FORMAT / NOVA_CLANG_TIDY'))
         if findings:
             return findings
         rc, out = run([tidy, '--verify-config', '--config-file=.clang-tidy'], cwd=root)

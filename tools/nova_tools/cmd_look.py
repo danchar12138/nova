@@ -152,7 +152,7 @@ def main(args):
         from .look_scene import flow_spectrum, geometry, read_data
         from PIL import ImageCms
     except ImportError as exc:
-        log("nova look requires NumPy and Pillow: python -m pip install numpy Pillow")
+        log("nova look requires NumPy and Pillow: use nova.cmd with the bundled analysis tools")
         return summary("look", "missing-dependency", EXIT_ENV, message=str(exc))
 
     try:

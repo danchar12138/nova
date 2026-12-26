@@ -17,7 +17,7 @@ from .assessment import technical_assessment
 
 
 def snapshot():
-    rc, status = run(['git', 'status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none'], cwd=REPO)
+    rc, status = run(['git', 'status', '--porcelain', '--untracked-files=all'], cwd=REPO)
     if rc or status.strip():
         raise ValueError('requires a clean committed tree: ' + status.strip()[:800])
     rc, head = run(['git', 'rev-parse', '--verify', 'HEAD'], cwd=REPO)
