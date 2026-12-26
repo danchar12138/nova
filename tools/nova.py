@@ -13,7 +13,7 @@ from nova_tools import cli
 if __name__ == "__main__":
     from nova_tools.common import REPO, EXIT_ENV, summary
     command = sys.argv[1] if len(sys.argv) > 1 else ''
-    if (REPO / 'third_party/bootstrap.json').is_file() and command != '--version':
+    if (REPO / 'third_party/bootstrap.json').is_file() and command != '--version' and not {'--help', '-h'}.intersection(sys.argv[1:]):
         from nova_tools.cmd_fetch import activate, restore
         try:
             activate(REPO, command)

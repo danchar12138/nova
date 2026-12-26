@@ -11,6 +11,7 @@ import zipfile
 from .common import EXIT_OK, REPO, summary
 from .project_inputs import file_digest as _sha256
 
+
 def _joined_sha256(parts):
     digest = hashlib.sha256()
     for part in parts:

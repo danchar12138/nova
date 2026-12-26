@@ -1,5 +1,7 @@
 """nova lint: validate engineering contracts and changed C++ code."""
 import json
+import os
+from pathlib import Path
 import re
 import sys
 import zipfile
@@ -167,6 +169,11 @@ def check_source_layout(root, reject):
     for directory in directories:
         if not any(rel.startswith(directory) for rel in tracked):
             reject(f"{directory}: missing tracked sources")
+        for base, _, names in os.walk(root / directory):
+            for name in names:
+                rel = (Path(base) / name).relative_to(root).as_posix()
+                if rel not in tracked and rel != 'third_party/nrd/Shaders/NRDConfig.hlsli':
+                    reject(f"{rel}: untracked dependency source")
 
 
 BOOTSTRAP_ARCHIVES = {"kit", "python", "analysis", "git", "msvc", "clang", "crt"}

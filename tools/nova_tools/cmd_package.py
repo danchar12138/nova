@@ -30,13 +30,12 @@ from pathlib import Path
 
 from . import exe_resources
 from .assessment import run_coverage, technical_assessment
-from .common import LOCAL_TOOLS, EXIT_ENV, EXIT_ERROR, EXIT_USAGE, REPO, log, summary
+from .common import EXIT_ENV, EXIT_ERROR, EXIT_USAGE, REPO, log, summary
 from .contracts import PACKAGE_FRAMES, PACKAGE_RUNTIME
 from .engine_run import default_seed, flip_compare, last_json
 from .pak_writer import write_pak
 from .project_inputs import file_digest
-
-from .provenance import runtime_dir
+from .provenance import ORIGIN, _read, runtime_dir
 
 SHIPPING_BIN = runtime_dir(REPO, "shipping") / "bin"
 SKIP_DIRS = {".nova", ".git", "node_modules", "golden", "tests", "docs", "__pycache__"}
@@ -161,7 +160,6 @@ def runtime_files(runtime=None):
     if "fsr" not in runtime:
         excluded.add("amd_fidelityfx")
     items = []
-    from .provenance import ORIGIN, _read
     allowed = _read(SHIPPING_BIN.parent, 'shipping')['artifacts'] if (SHIPPING_BIN.parent / ORIGIN).is_file() else None
     for path in sorted(SHIPPING_BIN.rglob("*")):
         if path.is_dir():

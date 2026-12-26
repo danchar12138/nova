@@ -177,12 +177,17 @@ class BuildScope(unittest.TestCase):
                 self.assertEqual(details['targets'], expected)
                 self.assertEqual(run.call_args.args[0][3:], ['--target', *expected])
 
-    def test_full_shipping_build_failure_never_runs_old_binary(self):
+    def test_missing_shipping_tests_require_explicit_build(self):
         from .cmd_test import main
         from argparse import Namespace
-        with patch('nova_tools.cmd_build.build', return_value=(1, {})) as build, \
-                patch('nova_tools.cmd_test.subprocess.run') as execute, patch('nova_tools.cmd_test.summary') as summary:
+        with tempfile.TemporaryDirectory() as folder, patch('nova_tools.cmd_test.REPO', Path(folder)), \
+                patch('nova_tools.cmd_build.build') as build, patch('nova_tools.cmd_test.subprocess.run') as execute, \
+                patch('nova_tools.cmd_test.summary') as summary:
+            exe = exe_path(Path(folder), 'shipping')
+            exe.parent.mkdir(parents=True)
+            exe.touch()
             main(Namespace(rest=['--config', 'shipping']))
-        build.assert_called_once_with('shipping', 'all')
+        build.assert_not_called()
         execute.assert_not_called()
-        self.assertEqual(summary.call_args.args[1], 'build-error')
+        self.assertEqual(summary.call_args.args[1], 'not-built')
+        self.assertIn('--target nova_tests', summary.call_args.kwargs['message'])

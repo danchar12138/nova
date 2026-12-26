@@ -426,22 +426,30 @@ std::string scriptId(std::string_view text) {
     return std::format("{:016x}", value);
 }
 
-Result<void> bundleProject(Host::Impl& impl) {
-    const HostConfig& cfg = impl.cfg;
-    std::error_code ec;
-    impl.bundlePath = (cfg.cacheDir / "main.js").lexically_normal();
-    if (pak::mounted() && pak::mounted()->exists("main.js")) {
+Result<void> loadPrelude(Host::Impl& impl) {
+    if (pak::mounted()) {
         auto bytes = pak::mounted()->read("prelude.js");
         if (!bytes || bytes.value().empty())
             return makeError(err::SCRIPT_1, "missing packaged prelude.js");
         impl.prelude.assign(bytes.value().begin(), bytes.value().end());
+    } else {
+        impl.prelude = readFile(impl.cfg.libDir / "prelude.js");
+    }
+    if (impl.prelude.empty() || invalidUtf8(impl.prelude)) {
+        return makeError(err::SCRIPT_1, "missing, empty or invalid UTF-8: lib/prelude.js");
+    }
+    return {};
+}
+
+Result<void> bundleProject(Host::Impl& impl) {
+    const HostConfig& cfg = impl.cfg;
+    if (auto result = loadPrelude(impl); !result)
+        return result.error();
+    std::error_code ec;
+    impl.bundlePath = (cfg.cacheDir / "main.js").lexically_normal();
+    if (pak::mounted() && pak::mounted()->exists("main.js")) {
         log::info("script", "using the packaged script bundle");
         return {};
-    }
-    const auto preludePath = cfg.libDir / "prelude.js";
-    impl.prelude = readFile(preludePath);
-    if (impl.prelude.empty() || invalidUtf8(impl.prelude)) {
-        return makeError(err::SCRIPT_1, "missing, empty or invalid UTF-8: " + preludePath.string());
     }
     fs::create_directories(cfg.cacheDir, ec);
     fs::path entry = cfg.projectDir / cfg.entry;
@@ -964,7 +972,9 @@ Result<std::string> Host::eval(const std::string& source, const std::string& nam
     v8::Isolate::Scope isolateScope(impl.isolate);
     v8::HandleScope handles(impl.isolate);
     if (impl.context.IsEmpty()) {
-        // Allow eval before load(): tests of the runtime itself.
+        // Standalone evaluation and application startup share the same globals.
+        if (auto result = loadPrelude(impl); !result)
+            return result.error();
         if (!createContext(impl)) return makeError(err::SCRIPT_2, "script runtime setup failed (see log)");
     }
     v8::Local<v8::Context> ctx = impl.context.Get(impl.isolate);

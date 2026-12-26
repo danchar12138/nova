@@ -216,6 +216,9 @@ def export_workspace(root, target):
         raise ValueError('choose a new ZIP outside this workspace')
     files = {}
     sdk = read_sdk(root / 'runtime')
+    for name, digest in sdk['files'].items():
+        if name.startswith(PAYLOAD) and file_digest(checked(root / 'runtime', name)) != digest:
+            raise ValueError('repair the original SDK payload before exporting: ' + name)
     for folder, dirs, names in os.walk(root):
         parent = Path(folder)
         rel = parent.relative_to(root).as_posix()
@@ -230,7 +233,8 @@ def export_workspace(root, target):
         for name in names:
             path = parent / name
             key = path.relative_to(root).as_posix()
-            if key.startswith('runtime/base/') and key.removeprefix('runtime/') not in sdk['files']:
+            relpath = key.removeprefix('runtime/')
+            if key.startswith('runtime/') and relpath.startswith(PAYLOAD) and relpath not in sdk['files']:
                 continue
             files[key] = path
     for config in WORKSPACE_CONFIGS:

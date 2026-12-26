@@ -191,8 +191,6 @@ def prepare(target, name, *, previous=None, preview=False):
     target.parent.mkdir(parents=True, exist_ok=True)
     from .release import copy_snapshot
     previous = migration(previous, target) if previous else None
-    if shutil.disk_usage(target.parent).free < 5 * 1024**3:
-        raise ValueError('insufficient staging space, need at least 5 GiB')
     with tempfile.TemporaryDirectory(dir=target.parent, prefix='.nova-work-') as tmp:
         stage = Path(tmp) / 'workspace'
         stage.mkdir()

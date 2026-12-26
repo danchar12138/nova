@@ -13,7 +13,7 @@ from .contracts import (BACKGROUND, RUN, Parser, children, help_args, native_opt
 # Public names and short purposes only. Load a single handler for the next level.
 TOOLS = {
     'api': 'Discover APIs, settings, errors, sources and live graphics',
-    'new': 'Create a blank project',
+    'new': 'Create an independent workspace, blank project or migrate edits' if not LOCAL_TOOLS else 'Create a blank project or export this workspace offline',
     'check': 'Check project configuration and TypeScript',
     'run': 'Run or capture a frame',
     'ctl': 'List methods or control a running project',
@@ -65,7 +65,7 @@ def build_parser():
     def register(name, *, help, **options):
         return sub.add_parser(name, help=help, description=help, allow_abbrev=False, **options)
 
-    if not LOCAL_TOOLS:
+    if not LOCAL_TOOLS and not (REPO / "SDK.json").is_file():
         p = register("fetch", help="verify and install local SDK and NativeTools inputs offline")
         p.add_argument('--sdk', action='store_true', help='package a clean checkout and verified builds as private SDK and NativeTools attachments')
 

@@ -11,7 +11,7 @@ from .common import REPO, LOCAL_TOOLS
 from .ctl_client import CtlClient, CtlError
 
 
-SKIP = {'node_modules', 'third_party', 'build', 'saves', '__pycache__', 'dist', '_downloads', 'vendor', 'base'}
+SKIP = {'node_modules', 'third_party', 'build', 'saves', '__pycache__', 'dist'}
 SOURCE = {'.ts', '.tsx', '.js', '.cjs', '.mjs', '.py', '.slang', '.hlsl', '.cpp', '.c', '.cc', '.hlsli', '.h', '.hpp', '.def', '.inl'}
 
 
@@ -39,6 +39,8 @@ def files(root, project, skipped):
             if project and parent != root and ('nova.json' in names or 'local-tools.json' in names):
                 dirs.clear()
                 continue
+            if parent == root / 'third_party':
+                dirs[:] = [d for d in dirs if d not in ('vendor', '_downloads')]
             dirs[:] = [d for d in dirs if d.lower() not in SKIP and not d.startswith('.')
                        and local(parent / d)]
             for name in names:

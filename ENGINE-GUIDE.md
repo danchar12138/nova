@@ -10,8 +10,8 @@
 
 ## 从空白项目开始
 
-- 开发仓库用 `nova new --workspace 目录` 从 HEAD 创建工作区，或用 `nova new 目录` 只建空项目。项目内也可调用 `..\runtime\nova.cmd`。单项目用对应引擎的启动器。工作区没有权限隔离。
-- `workspace.json` 记录创建来源，`nova doctor --json` 核对当前程序。改动原生输入后按 `rebuild_args` 重新链接，原生重建需将对应 NativeTools 附件解压到 `runtime/`。Git 只跟踪明文和来源。`nova new --export 目标.zip` 导出整个离线工作区，单独克隆后从匹配 SDK 执行 `nova new --restore 工作区路径`。TS 和 Slang 可直接编辑并重新运行。`NOVA_HINTS=off` 可静默任务提示，`api discover` 随时可查。
+- 开发仓库用 `nova new --workspace 目录` 从干净提交或发行快照创建工作区，或用 `nova new 目录` 只建空项目。项目内也可调用 `..\runtime\nova.cmd`。单项目用对应引擎的启动器。工作区没有权限隔离。
+- `workspace.json` 记录创建来源，`nova doctor --json` 核对当前程序。改动原生输入后按 `rebuild_args` 重新链接，原生重建需将对应 NativeTools 附件解压到 `runtime/`。Git 只跟踪明文和来源。`nova new --export 目标.zip` 导出整个离线工作区，单独克隆后从匹配 SDK 执行 `nova new --restore 工作区路径`。`lib/prelude.js`、TS 和 Slang 可直接编辑并重新运行。`run` 结果的 `script.loaded` 记录实际执行的启动脚本和应用脚本指纹。`api search 符号 --source` 可查依赖实现。`NOVA_HINTS=off` 可静默任务提示，`api discover` 随时可查。
 - 先核对用户原话、`nova.json`、`tsconfig.json` 和实际入口。当前目录有 `nova.json` 时，`check`、`run`、`record` 等可省略项目路径。先实现一个需求可见的结果，检查真实输出，再决定下一步。
 - `nova --help --json` 列出当前环境可用工具。`nova 命令 -h` 查参数，加 `--json` 获取结构化帮助。可将 `help_args`、`next` 中的各项或 `lookup_args` 参数数组直接交给启动器。`nova run input -h` 给出回放结构与可运行输入。支持后台运行的命令可加 `--async`。`nova job list` 找回近期任务，复用 `status_args` 或 `wait_args` 取进度与结果。
 

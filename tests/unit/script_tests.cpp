@@ -42,6 +42,7 @@ TEST_CASE("script host evaluates JavaScript with the standard globals") {
     script::HostConfig cfg;
     cfg.projectDir = fs::temp_directory_path() / "nova-test-script";
     cfg.exeDir = platform::exeDir();
+    cfg.libDir = fs::path(NOVA_TEST_DATA_DIR).parent_path().parent_path() / "lib";
     cfg.watch = false;
     cfg.exposeGc = true;
     fs::create_directories(cfg.projectDir);

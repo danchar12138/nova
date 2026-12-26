@@ -198,7 +198,7 @@ def command_parser(mode=''):
         return p
     p.add_argument('words', nargs='+' if mode else '*', metavar='SYMBOL' if mode != 'search' else 'WORD')
     if mode == 'search':
-        p.add_argument('--source', action='store_true', help='show TypeScript declaration references plus project, engine, shader and test text')
+        p.add_argument('--source', action='store_true', help='show TypeScript declaration references plus project, engine, dependency, shader and test text')
         p.add_argument('--project', metavar='DIR', help='include sources of this project (defaults to current or paired workspace project)')
         p.add_argument('--live', action='store_true', help='read graphics.get fields and match shader paths to recorded programs and texture writers via perf.get sources=true')
     if not mode:
