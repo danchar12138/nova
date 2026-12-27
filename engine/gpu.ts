@@ -1030,7 +1030,7 @@ export function copyTexture(src: GpuTexture, dst: GpuTexture): void {
 }
 
 /**
- * Draws a sampled texture over the whole target with linear filtering. Different aspect ratios stretch.
+ * Draws a sampled texture over the whole target with linear filtering. Different aspect ratios stretch. See {@link RenderSurface} for display-sized targets, AA and fit.
  * Minification can blend mip levels. Initialize the whole chain. The trace estimates blit levels from the scale.
  * For linear-light area reduction of supersampled sRGB frames see {@link AreaDownsample.presentSrgb}.
  * This blit adds no temporal AA or vendor upscaling. Apply any reconstruction before present(). Last blit per
@@ -1168,7 +1168,7 @@ export class AreaDownsample {
 
     /** Present opaque sRGB RGBA8 to the current SDR frame (超采样缩小, 远景抗锯齿). Averages in linear light.
      * One compute pass and one reusable display-sized RGBA8 target for reduction, only a blit at 1:1.
-     * Both axes must shrink by 1..16x. Different aspect ratios stretch. HDR presentation remains separate.
+     * Both axes must shrink by 1..16x. Different aspect ratios stretch. See {@link RenderSurface} for display-sized targets, AA and fit. HDR presentation remains separate.
      * Use dispatch() for explicit targets, different color spaces or alpha handling. Dispose this pass when done.
      * @example
      * const filter = new AreaDownsample(); // renderer created with present:false

@@ -19,7 +19,7 @@ export * from "./gpu";
 export * from "./graph";
 export { NovaError } from "./errors";
 export * from "./math";
-export { OrbitControls } from "./controls";
+export { OrbitControls, viewRelative } from "./controls";
 export * from "./scene";
 export * from "./render";
 export * from "./fx";

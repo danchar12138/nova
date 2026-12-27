@@ -2,7 +2,7 @@ R"nova({
   "window": {
     "width": {"type":"uint", "min":1, "max":16384, "unit":"px", "override":"res"},
     "height": {"type":"uint", "min":1, "max":16384, "unit":"px", "override":"res"},
-    "mode": {"run":"window", "description":"Window mode (全屏、无边框、窗口)"}
+    "mode": {"run":"window", "description":"Window mode (全屏、无边框、窗口). Default windowed for development, desktop fullscreen for packaged games."}
   },
   "render": {
     "mode": {"run":"mode"},

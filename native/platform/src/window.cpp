@@ -2,6 +2,8 @@
 
 #include <SDL3/SDL.h>
 
+#include <algorithm>
+#include <cmath>
 #include <format>
 
 namespace nova::platform {
@@ -56,22 +58,30 @@ void Window::threadMain(const WindowDesc& desc) {
     // The message loop: wakes on every event, and every few milliseconds to see whether the window is being destroyed.
     SDL_Event event;
     while (!stop_.load()) {
-        if (fullscreenDirty_.exchange(false)) {
+        if (changeDirty_.exchange(false)) {
+            uint32_t width = 0, height = 0;
             bool target = false;
             {
                 std::lock_guard lock(stateMutex_);
                 target = desiredFullscreen_;
+                width = desiredWidth_;
+                height = desiredHeight_;
             }
             // Never hold the state lock across SDL calls: the game thread keeps running.
-            if (SDL_SetWindowFullscreen(handle, target)) {
-                fullscreenDeadline_ = SDL_GetTicks() + 5000;
+            const float density = width ? SDL_GetWindowPixelDensity(handle) : 1.0f;
+            auto units = [density](uint32_t px) {
+                return std::max(1, static_cast<int>(std::lround(static_cast<double>(px) / density)));
+            };
+            if (width ? density > 0 && SDL_SetWindowSize(handle, units(width), units(height))
+                      : SDL_SetWindowFullscreen(handle, target)) {
+                changeDeadline_ = SDL_GetTicks() + 5000;
             } else {
                 std::lock_guard lock(stateMutex_);
                 state_.error = SDL_GetError();
                 state_.pending = false;
             }
         }
-        if (fullscreenDeadline_ != 0)
+        if (changeDeadline_ != 0)
             observeWindow();
         if (mouseDirty_.exchange(false)) {
             SDL_SetWindowRelativeMouseMode(handle, mouseRelative_.load());
@@ -267,9 +277,25 @@ bool Window::requestFullscreen(bool on) {
     state_.error.clear();
     if (state_.fullscreen == on)
         return true;
+    desiredWidth_ = desiredHeight_ = 0;
     desiredFullscreen_ = on;
     state_.pending = true;
-    fullscreenDirty_ = true;
+    changeDirty_ = true;
+    return true;
+}
+
+bool Window::requestSize(uint32_t width, uint32_t height) {
+    std::lock_guard lock(stateMutex_);
+    if (state_.pending || state_.fullscreen || !width || !height || width > 16384 || height > 16384)
+        return false;
+    state_.error.clear();
+    if (state_.width == width && state_.height == height)
+        return true;
+    desiredFullscreen_ = false;
+    desiredWidth_ = width;
+    desiredHeight_ = height;
+    state_.pending = true;
+    changeDirty_ = true;
     return true;
 }
 
@@ -278,9 +304,9 @@ void Window::observeWindow() {
     if (!SDL_GetWindowSizeInPixels(window_, &w, &h)) {
         std::lock_guard lock(stateMutex_);
         state_.error = SDL_GetError();
-        if (fullscreenDeadline_) {
+        if (changeDeadline_) {
             state_.pending = false;
-            fullscreenDeadline_ = 0;
+            changeDeadline_ = 0;
         }
         return;
     }
@@ -293,16 +319,17 @@ void Window::observeWindow() {
     state_.desktopWidth = desktop ? static_cast<uint32_t>(desktop->w) : 0;
     state_.desktopHeight = desktop ? static_cast<uint32_t>(desktop->h) : 0;
     state_.fullscreen = fullscreen;
-    if (fullscreenDeadline_ == 0)
+    if (changeDeadline_ == 0)
         return;
-    const bool matches =
-        fullscreen == desiredFullscreen_ && (!fullscreen || !desktop || (w == desktop->w && h == desktop->h));
-    if (!matches && now < fullscreenDeadline_)
+    const bool matches = desiredWidth_ ? !fullscreen && state_.width == desiredWidth_ && state_.height == desiredHeight_
+                                       : fullscreen == desiredFullscreen_ &&
+                                             (!fullscreen || !desktop || (w == desktop->w && h == desktop->h));
+    if (!matches && now < changeDeadline_)
         return;
     if (!matches)
-        state_.error = "fullscreen change was not confirmed within 5 seconds";
+        state_.error = "window change was not confirmed within 5 seconds";
     state_.pending = false;
-    fullscreenDeadline_ = 0;
+    changeDeadline_ = 0;
 }
 
 bool Window::consumeResized() {

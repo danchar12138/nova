@@ -44,6 +44,7 @@ function checkGrid(grid: FogGrid, view?: FogProjection): void {
 }
 
 /** Independent fog integration and compositing. No lighting, history or post stack required.
+ * For homogeneous media without a 3D grid use Slang import nova.mediumintegral, mediumSegment and composeMedium.
  * @effect 在项目自绘底图上按深度合成雾，可以独立修改散射光或透射率。Composite fog over a custom image using depth and editable scattering and transmittance.
  * @example
  * const passes = new FogPasses();

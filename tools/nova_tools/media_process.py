@@ -201,3 +201,36 @@ class LiveVideo:
             if stamp[:3] != self._read_frame(i, self.cancel, frame_stamp):
                 raise OSError(f'capture changed after video submission at frame {i}')
         return result
+
+
+class DirectVideo(LiveVideo):
+    """The engine writes ordered RGBA bytes directly into the supervised encoder's stdin."""
+    def __init__(self, executable, folder, fps, frames):
+        super().__init__(executable, folder, fps, frames, auto=False)
+        self.command[self.command.index('--follow')] = '--raw'
+        self.ready = threading.Event()
+
+    def _feed(self, pipe, done):
+        with pipe:
+            self.pipe = pipe
+            self.ready.set()
+            while not self.closed.wait(.05):
+                if done.is_set() or self.cancel.is_set():
+                    return
+
+    def _encode(self):
+        self.started = time.monotonic()
+        proc, counters = run_media(self.command, self.folder, 'Streaming video', feed=self._feed, cancel=self.cancel)
+        if proc.returncode or counters['frame'] != self.frames or not self.target.is_file():
+            raise OSError((proc.stderr.strip() or proc.stdout.strip() or 'incomplete RGBA stream')[:300])
+        return proc, counters, time.monotonic()
+
+    def writer(self):
+        while not self.ready.wait(.05):
+            if self.result.done():
+                self.result.result()
+                raise OSError('video encoder exited before capture')
+        return self.pipe
+
+    def finish(self):
+        return self.result.result()

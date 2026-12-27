@@ -3,6 +3,7 @@
 //   nova_mp4 --verify <video.mp4> [--timeline|--markers]   video and PCM times (100 ns); markers also read the first
 //   RGB32 green byte
 //   nova_mp4 <frames-dir> <silent.mp4> --follow N    one 'F' on stdin per complete numeric PNG
+//   nova_mp4 . <silent.mp4> --raw N    repeated little-endian uint32 width,height + RGBA8 from stdin
 //   nova_mp4 --mux <silent.mp4> <out.mp4> --audio mix.wav [--fps N]    copy compressed video
 // Append --progress for cumulative video and PCM frame counts on stderr.
 // The frames are the PNG files of the folder whose names start with the prefix (default "frame-"), in numeric suffix
@@ -351,7 +352,7 @@ int main(int argc, char** argv) {
         return verify(argv[2], argc == 4, argc == 4 && std::string(argv[3]) == "--markers", progress);
     std::vector<std::string> positional;
     unsigned fps = 60, kbps = 0, follow = 0;
-    bool mux = false;
+    bool mux = false, raw = false;
     std::string prefix = "frame-", audioPath;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -362,7 +363,8 @@ int main(int argc, char** argv) {
             audioPath = argv[++i];
         else if (a == "--mux")
             mux = true;
-        else if (a == "--follow" && i + 1 < argc) {
+        else if ((a == "--follow" || a == "--raw") && i + 1 < argc) {
+            raw = a == "--raw";
             const std::string_view count(argv[++i]);
             const auto parsed = std::from_chars(count.data(), count.data() + count.size(), follow);
             if (parsed.ec != std::errc{} || parsed.ptr != count.data() + count.size() || !follow)
@@ -384,6 +386,28 @@ int main(int argc, char** argv) {
     UINT32 width = 0, height = 0;
     std::vector<fs::path> files;
     nova::Image img;
+    auto readRaw = [&]() {
+        auto receive = [](void* data, size_t bytes) {
+            size_t offset = 0;
+            while (offset < bytes) {
+                DWORD n = 0;
+                if (!ReadFile(GetStdHandle(STD_INPUT_HANDLE), static_cast<BYTE*>(data) + offset,
+                              static_cast<DWORD>(bytes - offset), &n, nullptr) ||
+                    n == 0)
+                    return false;
+                offset += n;
+            }
+            return true;
+        };
+        uint32_t size[2]{};
+        if (!receive(size, sizeof(size)) || !size[0] || !size[1] || size[0] > 16384 || size[1] > 16384 ||
+            (img.width && (size[0] != img.width || size[1] != img.height)))
+            return false;
+        img.width = size[0];
+        img.height = size[1];
+        img.rgba.resize(img.width * img.height * 4ull);
+        return receive(img.rgba.data(), img.rgba.size());
+    };
     auto filename = [&](size_t index) {
         return follow ? fs::path(positional[0]) / std::format("{}{:04}.png", prefix, index + 1) : files[index];
     };
@@ -398,14 +422,19 @@ int main(int argc, char** argv) {
         CHECK(MFGetAttributeSize(compressed.Get(), MF_MT_FRAME_SIZE, &width, &height), "video size");
         CHECK(video->SetCurrentMediaType(videoId, nullptr, compressed.Get()), "read compressed video");
     } else {
-        if (!follow)
-            files = frameFiles(positional[0], prefix);
-        if (follow ? std::getchar() != 'F' : files.empty())
-            return fail("no complete PNG frames");
-        auto first = nova::readPng(filename(0));
-        if (!first)
-            return fail("cannot read first frame");
-        img = first.takeValue();
+        if (raw) {
+            if (!readRaw())
+                return fail("invalid first RGBA frame");
+        } else {
+            if (!follow)
+                files = frameFiles(positional[0], prefix);
+            if (follow ? std::getchar() != 'F' : files.empty())
+                return fail("no complete PNG frames");
+            auto first = nova::readPng(filename(0));
+            if (!first)
+                return fail("cannot read first frame");
+            img = first.takeValue();
+        }
         width = (img.width + 1) & ~1u;
         height = (img.height + 1) & ~1u;
         if (width * 4ull * height > MAXDWORD)
@@ -476,7 +505,7 @@ int main(int argc, char** argv) {
     const UINT32 sourceWidth = img.width, sourceHeight = img.height;
     const size_t total = follow ? follow : files.size();
     // Bound decoded RGBA storage independently of clip length. A closed pipe cancels the pending sequence.
-    const size_t ahead = mux ? 0 : std::clamp<size_t>((96ull << 20) / (width * 4ull * height), 1, 4);
+    const size_t ahead = (mux || raw) ? 0 : std::clamp<size_t>((96ull << 20) / (width * 4ull * height), 1, 4);
     std::deque<std::future<nova::Result<nova::Image>>> pending;
     size_t scheduled = 1;
     LONGLONG frame = 0, pcmFrames = 0;
@@ -492,7 +521,10 @@ int main(int argc, char** argv) {
             if (sample)
                 ++frame;
         } else {
-            if (frame != 0) {
+            if (raw && frame != 0) {
+                if (!readRaw())
+                    return fail("incomplete or resized RGBA frame");
+            } else if (frame != 0) {
                 auto read = pending.front().get();
                 pending.pop_front();
                 if (!read)

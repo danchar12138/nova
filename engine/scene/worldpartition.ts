@@ -26,6 +26,9 @@ export interface WorldPartitionOptions {
     unloadRadius?: number;
     /** Milliseconds per frame the loaders may use (default 2). At least one step of one loader always runs per frame, so a long step is a hitch. */
     budgetMs?: number;
+    /** Width in metres inside loadRadius for smooth distance coverage (default zero). The project
+     * applies the weight to its draws, including shadow or reflection passes. This does not blend materials. */
+    fadeWidth?: number;
     /** Builds a cell. Add objects to `cell.group`. */
     load: CellLoader;
     /** Called before a cell's group is removed from the world (release GPU resources that are not shared). */
@@ -47,6 +50,7 @@ export interface WorldPartitionStats {
 }
 
 interface CellState extends WorldCell {
+    distance: number;
     iterator: Iterator<void> | null;
     ready: boolean;
 }
@@ -73,8 +77,11 @@ export class WorldPartition extends Group {
     constructor(options: WorldPartitionOptions) {
         super();
         this.type = "WorldPartition";
-        this.options = { unloadRadius: options.loadRadius + options.cellSize, budgetMs: 2, unload: options.unload, ...options } as WorldPartition["options"];
-        if (!(this.options.cellSize > 0) || !(this.options.loadRadius > 0)) throw new Error("WorldPartition needs cellSize > 0 and loadRadius > 0");
+        this.options = { fadeWidth: 0, unloadRadius: options.loadRadius + options.cellSize, budgetMs: 2, unload: options.unload, ...options } as WorldPartition["options"];
+        const {cellSize,loadRadius,unloadRadius,budgetMs,fadeWidth} = this.options;
+        if (![cellSize,loadRadius,unloadRadius,budgetMs,fadeWidth].every(Number.isFinite) || cellSize <= 0 || loadRadius <= 0 ||
+            unloadRadius < loadRadius || budgetMs < 0 || fadeWidth < 0 || fadeWidth > loadRadius)
+            throw new Error("WorldPartition needs finite positive cellSize, 0 < loadRadius <= unloadRadius, 0 <= fadeWidth <= loadRadius and budgetMs >= 0");
     }
 
     private key(x: number, z: number): string { return `${x},${z}`; }
@@ -85,41 +92,52 @@ export class WorldPartition extends Group {
     /** Number of cells that exist (loaded or still being built). */
     get cellCount(): number { return this.cells.size; }
 
-    /** Decides which cells are wanted around `position` (world coordinates), releases the far ones and advances the loaders within the frame budget. */
-    update(position: { x: number; z: number }): void {
+    /** Visit ready cells once with nearest-view distance and smooth coverage. Cache in project batches for
+     * custom rendering (Slang nova.footprint keepCoverage on stable IDs). Zero coverage can remain resident until unloadRadius. A slow loader can finish late. */
+    forEachReady(visit: (cell: WorldCell, weight: number, distance: number) => void): void {
+        const {loadRadius,fadeWidth} = this.options;
+        for (const cell of this.cells.values()) if (cell.ready) {
+            const t = fadeWidth ? Math.max(0,Math.min(1,(loadRadius-cell.distance)/fadeWidth)) : 1;
+            visit(cell, t*t*(3-2*t), cell.distance);
+        }
+    }
+
+    /** Advance the shared residency budget once for all views. Centers within any load radius are queued,
+     * cells outside every unload radius are released. Pass [] to cancel queued loads and release all cells. */
+    update(position: { x: number; z: number } | readonly { x: number; z: number }[]): void {
         const o = this.options, size = o.cellSize;
-        const cx = Math.floor(position.x / size), cz = Math.floor(position.z / size);
+        const views: readonly {x:number;z:number}[] = Array.isArray(position) ? position : [position as {x:number;z:number}];
         const range = Math.ceil(o.loadRadius / size) + 1;
-        const wanted: CellState[] = [];
-        for (let dz = -range; dz <= range; dz++) {
-            for (let dx = -range; dx <= range; dx++) {
+        if (!Number.isSafeInteger(range) || views.some(p => !Number.isSafeInteger(Math.floor(p.x/size)) || !Number.isSafeInteger(Math.floor(p.z/size))))
+            throw new Error("WorldPartition needs finite views and safe cell coordinates");
+        for (const view of views) {
+            const cx = Math.floor(view.x / size), cz = Math.floor(view.z / size);
+            for (let dz = -range; dz <= range; dz++) for (let dx = -range; dx <= range; dx++) {
                 const x = cx + dx, z = cz + dz;
                 const centerX = (x + 0.5) * size, centerZ = (z + 0.5) * size;
-                if (Math.hypot(centerX - position.x, centerZ - position.z) > o.loadRadius) continue;
+                const distance = Math.hypot(centerX - view.x, centerZ - view.z);
+                if (distance > o.loadRadius) continue;
                 const k = this.key(x, z);
-                let cell = this.cells.get(k);
-                if (!cell) {
-                    const group = new Group();
-                    group.name = `cell ${x},${z}`;
-                    cell = { x, z, centerX, centerZ, group, iterator: null, ready: false };
-                    this.cells.set(k, cell);
-                    wanted.push(cell);
-                }
+                if (this.cells.has(k)) continue;
+                const group = new Group();
+                group.name = `cell ${x},${z}`;
+                const cell = { x, z, centerX, centerZ, distance, group, iterator: null, ready: false };
+                this.cells.set(k,cell);
+                this.queue.push(cell);
             }
         }
-        // Nearest first.
-        wanted.sort((a, b) => Math.hypot(a.centerX - position.x, a.centerZ - position.z) - Math.hypot(b.centerX - position.x, b.centerZ - position.z));
-        this.queue.push(...wanted);
-        this.queue.sort((a, b) => Math.hypot(a.centerX - position.x, a.centerZ - position.z) - Math.hypot(b.centerX - position.x, b.centerZ - position.z));
-        // Unload.
-        for (const [k, cell] of this.cells) {
-            if (Math.hypot(cell.centerX - position.x, cell.centerZ - position.z) <= o.unloadRadius) continue;
+        for (const [k,cell] of this.cells) {
+            cell.distance = Infinity;
+            for (const view of views) cell.distance = Math.min(cell.distance,Math.hypot(cell.centerX-view.x,cell.centerZ-view.z));
+            if (cell.distance <= o.unloadRadius) continue;
             this.release(cell);
             this.cells.delete(k);
-            const queued = this.queue.indexOf(cell);
-            if (queued >= 0) this.queue.splice(queued, 1);
             if (this.active === cell) this.active = null;
         }
+        let keep = 0;
+        for (const cell of this.queue) if (cell.distance <= o.unloadRadius) this.queue[keep++] = cell;
+        this.queue.length = keep;
+        this.queue.sort((a,b) => a.distance-b.distance);
         // Build within the budget.
         const start = performance.now();
         let steps = 0;

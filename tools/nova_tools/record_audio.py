@@ -140,7 +140,8 @@ def measure(temp, out, frames, checks, replay_results=(), selected=None, *, capt
             row['game'] = True
         if frame in audio_frames:
             row['sound'] = True
-    review.write_text(PLAYER.replace('/*levels*/', json.dumps(rows)), encoding='utf-8', newline='\n')
+    review.write_text(PLAYER.replace('/*levels*/', json.dumps(rows)).replace('/*stream*/false',
+                      'true' if (capture or {}).get('stream') else 'false'), encoding='utf-8', newline='\n')
     return dict(**signals, wav=str(wav), timeline=str(path), review=str(review), frames=frames, samples_per_channel=frames * STEP,
                 peak=max(r['peak'] for r in rows), silent_frames=frames - raw_activity['frames'],
                 checks=len(checks), failed=len(failures), first_failure=min(failures, key=lambda x: x['frame'], default=None))
@@ -149,13 +150,20 @@ def measure(temp, out, frames, checks, replay_results=(), selected=None, *, capt
 # All embedded data are finite, numeric frame measurements. The WAV is the playback clock.
 PLAYER = '''<!doctype html><meta charset="utf-8"><title>Nova · 回放复核</title>
 <style>body{margin:2vh auto;width:min(96vw,1280px);color:#eff;background:#13202b;font:16px system-ui}
-img{width:100%;max-height:70vh;object-fit:contain}input,audio{width:100%}button{padding:6px 16px}b{color:#94edce}</style>
-<img alt="录制画面" hidden><audio controls src="mix.wav"></audio>
+img,video{width:100%;max-height:70vh;object-fit:contain}input,audio{width:100%}button{padding:6px 16px}b{color:#94edce}</style>
+<video muted hidden playsinline></video><img alt="录制画面" hidden><audio controls src="mix.wav"></audio>
 <input type="range" min="1" value="1" aria-label="模拟帧"><button id="prev">上一张</button>
 <button id="next">下一张</button> <button id="slow">切换慢放</button> <button id="fail" hidden></button>　<b></b>
 <script>
 const rows=/*levels*/, el=s=>document.querySelector(s), audio=el('audio'), slider=el('input');
 slider.max=rows.length;
+const video=el('video'), stream=/*stream*/false;
+if(stream){
+ video.hidden=false;video.src='video.mp4';
+ audio.addEventListener('play',()=>{video.currentTime=audio.currentTime;video.play();});
+ audio.onpause=()=>video.pause();audio.onratechange=()=>video.playbackRate=audio.playbackRate;
+ audio.onseeking=()=>video.currentTime=audio.currentTime;
+}
 const images=rows.filter(r=>r.held===undefined).map(r=>r.frame);
 const failed=rows.filter(r=>r.game||r.sound), jump=el('#fail');
 if(failed.length){
@@ -167,8 +175,9 @@ function show(n){
  n=Math.max(1,Math.min(rows.length,n));if(n===current)return;
  current=n;slider.value=n;const r=rows[n-1];
  const image=el('img'), source=r.held??n;
- if(source && shown!==source){image.src=`frame-${String(source).padStart(4,'0')}.png`;shown=source;}
- image.hidden=!source;
+ if(stream && Math.abs(video.currentTime-audio.currentTime)>.08)video.currentTime=audio.currentTime;
+ if(!stream && source && shown!==source){image.src=`frame-${String(source).padStart(4,'0')}.png`;shown=source;}
+ image.hidden=stream||!source;
  el('b').textContent=`帧 ${n}/${rows.length}　${source===n?"":source?`本帧未截图，停留在 F${source}`:"本帧未截图"}　浮点峰值 ${r.peak.toPrecision(4)}　RMS ${r.rms.toPrecision(4)}　WAV ${r.pcm_nonzero?"非零":r.peak?"量化为静音":"静音"} ${r.game?"操作断言失败":""} ${r.sound?"音频断言失败":""}`;
 }
 function seek(n){audio.pause();show(n);audio.currentTime=(current-0.5)/60;}

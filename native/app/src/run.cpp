@@ -609,7 +609,7 @@ int runProject(const std::vector<std::string>& args) {
         double elapsedMs = 0;
     };
     Milestone firstBlit, firstSwapChainBlit;
-    // Only shots= packets with completed SDR readback. Count PNGs, not commands or extra HDR files.
+    // Only shots= packets with completed SDR readback. Count images, not commands or extra HDR files.
     struct CaptureStats {
         uint64_t count = 0, sdr = 0, hdrOnly = 0, rejected = 0;
         uint64_t firstSdr = 0, firstWithoutSdr = 0, firstShifted = 0, shiftedTo = 0;
@@ -635,10 +635,21 @@ int runProject(const std::vector<std::string>& args) {
     uint32_t presentFirst = 0, presentLast = 0;   // DXGI present statistics at the start and end of the measured interval
 
     // The CLI batch owns one sheet. Its last ordered callback hands the complete grid to the game thread.
+    // Private pipe inherited only by the offline recorder. The writer is ordered by readback,
+    // and the kernel bounds queued bytes when the encoder falls behind.
+    const char* videoHandle = std::getenv("NOVA_VIDEO_PIPE");
+    HANDLE videoPipe = videoHandle ? reinterpret_cast<HANDLE>(std::strtoull(videoHandle, nullptr, 10)) : nullptr;
+    if (videoHandle &&
+        (!videoPipe || GetFileType(videoPipe) != FILE_TYPE_PIPE || !options.hasShots || !options.headless ||
+         ctlServer || hdr || options.autoshot || options.shotsDir.empty() || options.shareShots))
+        fatal(err::IO_1, "app", "stream recording requires a valid pipe and an offline SDR batch");
     const bool batch = options.hasShots && options.headless && !ctlServer && !hdr && !options.autoshot &&
-                       options.shotsEvery == 1 && !options.shotsDir.empty();
+                       (videoPipe || options.shotsEvery == 1) && !options.shotsDir.empty();
     auto sharedPngs = batch && options.shareShots ? std::make_unique<PngStore>() : nullptr;
-    ContactSheet batchSheet(batch ? captures.front()->count : 0);
+    const uint64_t batchCount = batch ? captures.front()->count : 0;
+    const uint64_t sheetCount = videoPipe ? std::min<uint64_t>(batchCount, 64) : batchCount;
+    uint64_t readbacks = 0, thumbnails = 0;
+    ContactSheet batchSheet(sheetCount);
     Result<void> sheetStatus;
     auto frameLabel = [](uint64_t frame) { return std::format("F{}", frame); };
     std::thread renderThread([&] {
@@ -676,7 +687,7 @@ int runProject(const std::vector<std::string>& args) {
                 }
             }
             std::lock_guard lock(statsMutex);
-            if (shot.requested && !shot.result.files.empty() && batch) {
+            if (shot.requested && !shot.result.files.empty() && batch && !videoPipe) {
                 ++captured.deferred;
                 if (shot.laterSubmission)
                     ++captured.overlapped;
@@ -691,7 +702,7 @@ int runProject(const std::vector<std::string>& args) {
             captured.workerNs += worker.totalNs;
             captured.waitNs += waitNs;
             captured.peakPending = std::max(captured.peakPending, pending.size());
-            if (shot.requested && !shot.result.files.empty()) {
+            if (shot.requested && shot.result.error.empty() && (videoPipe || !shot.result.files.empty())) {
                 ++captured.count;
                 if (shot.sdr) {
                     ++captured.sdr;
@@ -734,8 +745,29 @@ int runProject(const std::vector<std::string>& args) {
             drainTo(limit - 1);
             if (auto r = renderer->finish(ticket, image, shot.fenceNs, shot.copyNs); !r)
                 fatal(*r.error().code, "gpu", r.error().message);
-            if (sheetStatus)
+            // Keep first, last and evenly spaced thumbnails. A long video must not require a video-length grid.
+            if (sheetStatus &&
+                (!videoPipe || sheetCount <= 1 || readbacks == thumbnails * (batchCount - 1) / (sheetCount - 1))) {
                 sheetStatus = batchSheet.append(image, frameLabel(shot.requested));
+                ++thumbnails;
+            }
+            ++readbacks;
+            if (videoPipe) {
+                auto send = [&](const void* data, size_t bytes) {
+                    DWORD sent = 0;
+                    if (bytes > MAXDWORD || !WriteFile(videoPipe, data, static_cast<DWORD>(bytes), &sent, nullptr) ||
+                        sent != bytes)
+                        fatal(err::IO_1, "app", "video encoder stopped during RGBA transfer");
+                };
+                const uint32_t size[] = {image.width, image.height};
+                send(size, sizeof(size));
+                send(image.rgba.data(), image.rgba.size());
+                if (shot.requested == 1 || shot.requested % 60 <= options.shotsEvery)
+                    log::info("app", "video frame {}", shot.requested);
+                publish(shot);
+                previous.reset();
+                return;
+            }
             std::error_code ec;
             shot.result.files.push_back(std::filesystem::absolute(path, ec));
             shot.laterSubmission = laterSubmission;
@@ -970,7 +1002,7 @@ int runProject(const std::vector<std::string>& args) {
                         return nullptr;
                     return n;
                 };
-                j["output"]["capture"] = {{"scope", "shots-sdr-png-readbacks"},
+                j["output"]["capture"] = {{"scope", videoPipe ? "video-sdr-rgba-pipe" : "shots-sdr-png-readbacks"},
                                           {"frames", captured.count},
                                           {"peak_pending_png", captured.peakPending},
                                           {"png_worker_sum_ms", static_cast<double>(captured.workerNs) / 1e6},
@@ -983,6 +1015,8 @@ int runProject(const std::vector<std::string>& args) {
                                           {"first_without_sdr_blit", frameOrNull(captured.firstWithoutSdr)},
                                           {"first_shifted_request", frameOrNull(captured.firstShifted)},
                                           {"shifted_to", frameOrNull(captured.shiftedTo)}};
+                if (videoPipe)
+                    j["output"]["capture"]["contact_samples_planned"] = sheetCount;
                 if (options.shareShots) {
                     j["output"]["capture"]["storage"] = {{"active", batch},
                                                          {"shared_frames", captured.png.shared},
@@ -1106,6 +1140,11 @@ int runProject(const std::vector<std::string>& args) {
                     {"target_px", {b.targetWidth, b.targetHeight}},
                     {"scaled", b.width != b.targetWidth || b.height != b.targetHeight},
                     {"aspect_changed", uint64_t(b.width) * b.targetHeight != uint64_t(b.height) * b.targetWidth}};
+                report["reconstruction"] = {{"blit_aa", false},
+                                            {"upstream", "inspect trace or project shader"},
+                                            {"custom_args", {"api", "RenderSurface"}}};
+                if (report["aspect_changed"] == true)
+                    report["stretch"] = "Blit changes aspect. Follow display dimensions or use RenderSurface.present.";
                 if (sources) {
                     report["trace_limits"] = {{"steps", gpu::Gpu::Presentation::maxTraceSteps},
                                               {"recent_writes", gpu::Gpu::Presentation::retainedWrites}};
@@ -1282,6 +1321,12 @@ int runProject(const std::vector<std::string>& args) {
         if (m == "quit") {
             quitRequested = true;
             req.respond("{\"ok\":true}");
+        } else if (m == "window.resize") {
+            if (!window ||
+                !window->requestSize(params.at("width").get<uint32_t>(), params.at("height").get<uint32_t>()))
+                return bad(
+                    "window.resize requires a windowed client with no pending change; check perf.get display.window");
+            req.respond(R"({"accepted":true,"observe":"perf.get display.window"})");
         } else if (m == "time.pause") {
             timeState.paused = true;
             req.respond(timeJson());
@@ -1401,6 +1446,16 @@ int runProject(const std::vector<std::string>& args) {
             auto r = scriptCtl(m, params.dump());
             if (!r) {
                 req.fail(-32000, r.error().message, r.error().code ? r.error().code->str() : err::CTL_1.str());
+            } else if (m == "graphics.get" && r.value() == "null") {
+                auto display = displayRatesJson();
+                if (display.contains("present") &&
+                    (!display["present"]["sdr"].is_null() || !display["present"]["hdr"].is_null()))
+                    req.respond(
+                        nlohmann::json(
+                            {{"scope", "gpu-presentation"}, {"renderer", nullptr}, {"display", std::move(display)}})
+                            .dump());
+                else
+                    req.respond("null");
             } else if (m == "graph.get") {
                 std::string text = r.takeValue();
                 auto graphs = nlohmann::json::parse(text, nullptr, false);
@@ -1425,9 +1480,10 @@ int runProject(const std::vector<std::string>& args) {
         };
         if (!job.error.empty())
             return fail(job.error);
-        if (job.cells.size() != job.count)
+        const auto completed = videoPipe ? job.next : job.cells.size();
+        if (completed != job.count)
             return fail(
-                std::format("{}: captured {} of {} requested frames", job.sheet.string(), job.cells.size(), job.count));
+                std::format("{}: captured {} of {} requested frames", job.sheet.string(), completed, job.count));
         if (batch && !sheetStatus)
             return fail(sheetStatus.error().message);
         auto written = batch ? batchSheet.write(job.sheet) : writeContactSheet(job.sheet, job.cells);
@@ -1437,7 +1493,8 @@ int runProject(const std::vector<std::string>& args) {
             return;
         }
         job.written = true;
-        log::info("app", "contact sheet written: {} ({} frames)", job.sheet.string(), job.cells.size());
+        log::info("app", "contact sheet written: {} ({} frames)", job.sheet.string(),
+                  videoPipe ? sheetCount : job.cells.size());
         if (job.req) {
             nlohmann::json cells = nlohmann::json::array();
             for (const auto& c : job.cells) cells.push_back({{"label", c.label}, {"path", c.png.string()}});
@@ -1677,14 +1734,15 @@ int runProject(const std::vector<std::string>& args) {
                                       ? std::format("frame-{:04d}", frameNo)
                                       : job->sheet.stem().string() + std::format("-{:04d}", job->next);
                 const auto base = job->sheet.parent_path() / stem;
-                requestShot(packet, base,
-                            {[jp, label](const std::string& error, const std::vector<std::filesystem::path>& files) {
-                                --jp->outstanding;
-                                if (!error.empty() && jp->error.empty())
-                                    jp->error = error;
-                                if (error.empty() && !files.empty())
-                                    jp->cells.push_back({files[0], label});
-                            }});
+                requestShot(
+                    packet, base,
+                    {[jp, label, videoPipe](const std::string& error, const std::vector<std::filesystem::path>& files) {
+                        --jp->outstanding;
+                        if (!error.empty() && jp->error.empty())
+                            jp->error = error;
+                        if (error.empty() && !videoPipe && !files.empty())
+                            jp->cells.push_back({files[0], label});
+                    }});
             }
         } else {
             packet.hold = true;

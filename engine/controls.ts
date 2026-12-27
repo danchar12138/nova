@@ -5,6 +5,34 @@ import { Spherical, Vector3 } from "./math";
 import type { Camera } from "./scene/camera";
 import { input } from "./input";
 
+/** Map signed right/forward axes to a world vector. Pass a Camera (including parent transforms) or a custom
+ * world-space forward vector. Optional up projects onto the movement plane. Without up a camera retains pitch
+ * and roll. At a vertical pole use camera right, or pass an explicit horizontal heading instead of a parallel vector.
+ * No normalization of analog or diagonal input, collision response or speed policy. See {@link Physics} for sweeps.
+ * @effect 随视角转向，沿地面或任意重力平面横移、前进和后退。Move relative to a custom view or camera.
+ * @example const delta = viewRelative(camera, horizontal, forward, new Vector3(0,1,0)).multiplyScalar(dt * speed);
+ */
+export function viewRelative(view: Camera | Vector3, right: number, forward: number, up?: Vector3): Vector3 {
+    if (![right,forward].every(Number.isFinite)) throw new Error("viewRelative needs finite input axes");
+    const rotation = view instanceof Vector3 ? undefined : view.getWorldQuaternion();
+    const heading = view instanceof Vector3 ? view.clone() : new Vector3(0,0,-1).applyQuaternion(rotation!);
+    const side = new Vector3(1,0,0);
+    if (rotation) side.applyQuaternion(rotation);
+    if (!rotation || up) {
+        const normal = up?.clone() ?? new Vector3(0,1,0);
+        if (![heading,normal].every(v => Number.isFinite(v.lengthSq()) && v.lengthSq() > 0))
+            throw new Error("viewRelative needs finite nonzero forward and up");
+        normal.normalize(); heading.normalize();
+        heading.addScaledVector(normal,-heading.dot(normal));
+        if (heading.lengthSq() < 1e-12) {
+            if (!rotation) throw new Error("viewRelative needs a heading on the plane when looking along up");
+            heading.crossVectors(normal,side);
+        }
+        heading.normalize(); side.crossVectors(heading,normal).normalize();
+    }
+    return heading.multiplyScalar(forward).addScaledVector(side,right);
+}
+
 /** Orbit, pan and dolly a camera around `target` with the mouse (angles in radians, distances in meters). Call `update()` once per frame.
  *
  * @effect 左键拖动可绕目标旋转视角，右键拖动可平移视角，滚轮可拉近或推远镜头。Dragging with the left button orbits the target, dragging with the right pans the view, and scrolling moves the camera closer or farther away.

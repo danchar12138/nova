@@ -206,13 +206,22 @@ export function requestFullscreen(on: boolean): boolean {
     return native.windowFullscreen(on);
 }
 
+/** Request windowed client pixels (1..16384 each). False without a window, while switching or in fullscreen.
+ * Confirm actual size and pending/error with windowState(). Reallocate drawing targets from display on frame,
+ * not from the request. See {@link RenderSurface}. Offline recording dimensions use res=WxH independently.
+ * @example if (!requestWindowSize(1600,900)) console.log(windowState());
+ */
+export function requestWindowSize(width: number, height: number): boolean {
+    return native.windowResize(width,height);
+}
+
 type UpscalerName = "dlss" | "fsr" | "taa" | "off";
 type UpscalerQuality = "dlaa" | "quality" | "balanced" | "performance" | "ultra";
 const renderHost = ((native as unknown as { config?: { render?: Record<string, unknown> } }).config ?? {}).render ?? {};
 
 /**
  * What the engine resolved at startup from `upscaler=`, `quality=`, `framegen=`, `reflex=` (or nova.json "render") and from the GPU:
- * `upscaler` is the one that actually runs (`dlss`, `fsr`, the engine's own `taa`, or `off` for no anti-aliasing).
+ * `upscaler` is configuration only. Verify execution with graphics.get and display.present.trace. Direct present() adds no AA.
  */
 export const renderConfig: {
     readonly upscaler: UpscalerName; readonly quality: UpscalerQuality; readonly frameGeneration: number; readonly reflex: boolean;

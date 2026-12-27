@@ -51,6 +51,11 @@ Result<bool> windowFullscreen(bool on) {
     return services && services->window && services->window->requestFullscreen(on);
 }
 
+Result<bool> windowResize(uint32_t width, uint32_t height) {
+    const auto* services = bindingContext().services;
+    return services && services->window && services->window->requestSize(width, height);
+}
+
 bool takeTextInputRequest(bool& on) {
     if (!g_textDirty.exchange(false)) return false;
     on = g_textOn.load();

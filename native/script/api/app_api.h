@@ -31,6 +31,10 @@ Result<std::string> windowState();
 /// Requests desktop fullscreen or restores the previous window. False if headless or already switching.
 Result<bool> windowFullscreen(bool on);
 
+// @fn
+/// Requests client size in pixels. False if headless, fullscreen, switching or out of range.
+Result<bool> windowResize(uint32_t width, uint32_t height);
+
 /// Read by the app each frame.
 bool appQuitRequested();
 /// True once after windowSetMouse was called; `relative` and `visible` receive the requested mode.

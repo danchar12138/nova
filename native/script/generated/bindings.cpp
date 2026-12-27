@@ -5620,6 +5620,24 @@ void fn_windowFullscreen(const v8::FunctionCallbackInfo<v8::Value>& args) {
     args.GetReturnValue().Set(toJs(c, r.value()));
 }
 
+void fn_windowResize(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 2) {
+        typeError(c, "windowResize(width, height) needs 2 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "windowResize(width)")) return;
+    uint32_t a1{};
+    if (!fromJs(c, args[1], a1, "windowResize(height)")) return;
+    auto r = api::windowResize(a0, a1);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
 }  // namespace
 
 void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> context, v8::Local<v8::Object> native) {
@@ -5825,6 +5843,7 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "windowSetTextInput"), v8::Function::New(context, fn_windowSetTextInput).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "windowState"), v8::Function::New(context, fn_windowState).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "windowFullscreen"), v8::Function::New(context, fn_windowFullscreen).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "windowResize"), v8::Function::New(context, fn_windowResize).ToLocalChecked()).Check();
 }
 
 }  // namespace nova::script

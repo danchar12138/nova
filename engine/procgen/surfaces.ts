@@ -274,6 +274,10 @@ export interface SweepOptions {
     caps?: boolean;
     /** Initial profile +X projected onto the section plane. Defaults to world X, or Y near parallel. */
     axis?: XYZ;
+    /** Vary the XY cross section at each normalized arc length before scale and twist. Return a simple
+     * outline with the same corner count, winding and correspondence. Base profile sets UV spacing.
+     * Loop endpoints must agree. Validate clearance along sharp bends separately. */
+    section?: (t: number, base: Outline) => Outline;
     /** Positive uniform section scale at normalized arc length t. Closed paths require matching endpoints. */
     scale?: (t: number) => number;
     /** Additional rotation about the forward tangent at normalized arc length t. Closed paths require whole turns. */
@@ -321,15 +325,25 @@ export function sweep(profile: Outline, path: readonly XYZ[], options: SweepOpti
     if (!scales.every(s => s > 0 && Number.isFinite(s)) || !rolls.every(Number.isFinite)) invalid(null, "expected positive finite scale and finite twist");
     if (loop && (Math.abs(scales[n] - scales[0]) > 1e-10 * scales[0] || Math.abs(Math.sin((rolls[n] - rolls[0]) / 2)) > 1e-10))
         invalid(null, "scale and twist must match at loop endpoints modulo full turns");
+    const sections = options.section ? v.map((t,i) => {
+        const ring = options.section!(t,profile);
+        if (ring.length !== profile.length || Math.sign(area2(ring)) !== Math.sign(area2(profile)))
+            invalid(null, `sweep section ${i} needs matching corner count and winding`);
+        const outline = ring.map(([a,b]): XY => [a,b]);
+        return {outline, triangles:triangulate(outline)};
+    }) : undefined;
+    if (sections && loop && sections[n].outline.some(([a,b],j) => a !== sections[0].outline[j][0] || b !== sections[0].outline[j][1]))
+        invalid(null, "sweep sections must match at loop endpoints");
+    const ringAt = (i: number) => sections?.[i].outline ?? profile;
     const y = tangent.map((t, i) => {
         x[i].applyQuaternion(q.setFromAxisAngle(t, rolls[i] + correction * v[i])).multiplyScalar(scales[i]);
         return t.clone().cross(x[i]);
     });
-    const sample = (i: number, j: number) => points[i].clone().addScaledVector(x[i], profile[j][0]).addScaledVector(y[i], profile[j][1]);
+    const sample = (i: number, j: number) => points[i].clone().addScaledVector(x[i], ringAt(i)[j][0]).addScaledVector(y[i], ringAt(i)[j][1]);
     const g = new Surface();
     grid(g, u, v, sample, true, loop, options.sharp, [], area2(profile) > 0);
     if (caps) for (const i of [0,n-1]) {
-        planar(g, profile.map(([a,b], j) => g.vertex(sample(i,j), a * scales[i], b * scales[i], i * profile.length + j)), tri, i === 0);
+        planar(g, ringAt(i).map(([a,b], j) => g.vertex(sample(i,j), a * scales[i], b * scales[i], i * profile.length + j)), sections?.[i].triangles ?? tri, i === 0);
     }
     return g.finish();
 }

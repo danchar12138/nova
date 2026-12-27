@@ -38,7 +38,7 @@ def capture_folder(base):
             shutil.rmtree(temp)
 
 
-def check_audio_windows(path, media):
+def check_audio_windows(path, media, fps=60):
     """Compare PCM16 activity with decoded windows on the actual video clock. Not a fidelity test."""
     stamps = media.get('video_pts_100ns')
     windows = media.pop('pcm_windows', None)
@@ -70,7 +70,9 @@ def check_audio_windows(path, media):
                       signal_inconclusive=0, opposite_threshold=600)
     zero_pcm = bytes(record_audio.PCM.size)
     with wave.open(str(path), 'rb') as wav:
-        for frame, pts in enumerate(stamps, 1):
+        # Preserve one source and decoded activity check per simulation tick even at half-rate video.
+        ticks = ((pts + offset * 10000000 // 60) for pts in stamps for offset in range(60 // fps))
+        for frame, pts in enumerate(ticks, 1):
             block = wav.readframes(record_audio.STEP)
             if block == zero_pcm:
                 if shape is not None:
@@ -165,13 +167,16 @@ def retain_video(live, fps):
 
 def matching_video(inputs, data):
     receipt = data.get('mux_input')
-    if (not isinstance(receipt, dict) or receipt.get('failed') or not data['audio'] or receipt.get('fps') != data['fps']
+    if (not isinstance(receipt, dict) or receipt.get('failed') or (not data['audio'] and not data.get('stream'))
+            or receipt.get('fps') != data['fps']
             or receipt.get('frames') != data['frames']):
         return None
     video = inputs / MUX_SOURCE
     try:
         if video.resolve() != video or not video.is_file() or content_stamp(video) != receipt.get('video'):
             return None
+        if data.get('stream'):
+            return video if receipt.get('stream') is True else None
         stamps = (media_process.submitted_frame(inputs / f'frame-{i:04d}.png') for i in range(1, data['frames'] + 1))
         return video if frame_signature(stamps) == receipt.get('inputs') else None
     except OSError:
@@ -195,7 +200,11 @@ def encode_mp4(out, fps, audio_path=None, *, live=None, mux_only=False):
                      temporary_video_bytes=live.target.stat().st_size)
         if audio_path:
             retain_video(live, fps)
-    if mux_only or (encoded_video and audio_path):
+    if mux_only and not audio_path:
+        shutil.copyfile(out / MUX_SOURCE, target)
+        proc = subprocess.CompletedProcess([], 0, '', '')
+        submitted = {}
+    elif mux_only or (encoded_video and audio_path):
         cmd = [str(mp4), '--mux', MUX_SOURCE, target.name, '--fps', str(fps), '--audio', Path(audio_path).name, '--progress']
         mux_start = time.monotonic()
         proc, submitted = media_process.run_media(cmd, out, 'MP4 audio mux')
@@ -262,7 +271,7 @@ def encode_mp4(out, fps, audio_path=None, *, live=None, mux_only=False):
         if media.get('audio_peak'):
             if not isinstance(media.get('pcm_shape'), list):
                 return '', 'missing decoded PCM shape; run nova build', media
-            problem = check_audio_windows(audio_path, media)
+            problem = check_audio_windows(audio_path, media, fps)
             if problem:
                 return '', problem, media
         else:
@@ -282,21 +291,22 @@ RECOVER_FIELDS = dict(recovered='rolled-back publications', confirmed_retries='c
 RESULT_FIELDS = dict(manifest='attempt or published capture JSON', video='MP4 when encoded, see media for verification',
                      media='timing, verification, capture_s including sheet, prepare_frames_s, mix_review_s, sdr_png_bytes, '
                            'encoder, pipeline_requested and actual pipeline, encode_progress/decode_progress, encode_s (remaining after capture and mix), decode_s, '
-                           'video_encode_s (first ready PNG through video completion including waits), capture_overlap_s, mux_s, temporary_video_bytes, '
+                           'video_encode_s (encoder start through video completion including waits), capture_overlap_s, mux_s, temporary_video_bytes, '
                            'storage_active, shared_frames, shared_png_bytes (logical byte savings), sharing_skipped',
                      dir='capture directory', audio='offline mix when available', mix_signal='float mix before quantization: nonzero, silent, no-mixer or not-requested. See audio.pcm_signal for WAV and media.decoded_signal for MP4',
                      lastCallbackFailure='script failure if observed', rerun_args='repeat from frame 1',
                      retry_args='retry closed inputs', resume_from='next retry stage after an encode failure', full_recording_args='encode from a fresh full run')
 SHARE_FROM = 600
-EXTRA = {'storage': 'auto|separate', 'pipeline': 'auto|serial|overlap', 'audio': 'auto|1|0', 'audio-checks': 'FILE', 'probe': 'FIRST:LAST:STEP', 'retry': 'NAME', 'fps': 'uint:1..1000'}
+EXTRA = {'preview': 'off|mp3', 'storage': 'stream|auto|separate', 'pipeline': 'auto|serial|overlap', 'audio': 'auto|1|0', 'audio-checks': 'FILE', 'probe': 'FIRST:LAST:STEP', 'retry': 'NAME', 'fps': 'uint:1..1000'}
 DEFAULT_AUDIO = 'auto'
 CAPTURE_IDLE_TIMEOUT = 300
 MIX_SPEEDS = ('1', 'max')
-BINDINGS = {'frames': dict(required_unless=['retry', 'recover']),
-            'fps': dict(default=record_audio.FPS, requires_audio_off_if_other_than=record_audio.FPS),
+BINDINGS = {'preview': dict(default='off', description='Optional preview.mp4 with MP3 for AAC-limited players. Requires FFmpeg with libmp3lame on PATH. Keeps verified AAC master.'),
+            'frames': dict(required_unless=['retry', 'recover']),
+            'fps': dict(default=record_audio.FPS, description='Streaming fps=30 needs an even tick count. Simulation stays at 60 Hz. Mixed PNG sequences require fps=60.'),
             'speed': dict(with_mix=MIX_SPEEDS),
-            'storage': dict(default='auto', min_frames=SHARE_FROM,
-                            description='Share byte-identical PNGs within a long recording via hard links. Replace instead of editing in place. Use separate for independent files.'),
+            'storage': dict(default='stream', min_frames=SHARE_FROM,
+                            description='Stream SDR to H.264. auto retains and shares byte-identical PNGs within a long recording via hard links. Replace instead of editing in place. Use separate for independent files.'),
             'pipeline': dict(default='auto', native_overlap_min_frame_pixels=media_process.MIN_FRAME_PIXELS,
                              native_overlap_min_total_pixels=media_process.MIN_TOTAL_PIXELS,
                              or_long_sequence=dict(min_frame_pixels=media_process.LONG_FRAME_PIXELS, min_frames=media_process.LONG_SEQUENCE)),
@@ -310,16 +320,17 @@ BINDINGS = {'frames': dict(required_unless=['retry', 'recover']),
                                    sample_frames_per_step=record_audio.STEP, channels=2, device=False)),
             'audio-checks': dict(requires_audio=True, description='混音断言。Project JSON array of inclusive start/end '
                                  'simulation frames with one or more limits.', limits=sorted(record_audio.LIMITS))}
-MIX_CONTRACT = (f"Mix requires fps={record_audio.FPS}, speed={'|'.join(MIX_SPEEDS)} and an offline "
+MIX_CONTRACT = (f"Mix requires fps={record_audio.FPS} (also 30 for even-length streams), speed={'|'.join(MIX_SPEEDS)} and an offline "
                 f"{record_audio.RATE} Hz mixer. Use audio=0 for other rates.")
 HELP = (f'Default audio={DEFAULT_AUDIO} mixes an initialized AudioSystem, 1 requires it, 0 forces silence. '
         f'{MIX_CONTRACT} Up to {record_audio.STEP} stereo sample frames per step are reused. Capture fills the remainder. '
-        f'pipeline=auto overlaps native H.264 encoding without FFmpeg at >= {media_process.MIN_FRAME_PIXELS} pixels/frame '
+        'SDR streams directly by default without frame PNGs. storage=auto|separate retains lossless frames. '
+        f'For PNGs pipeline=auto overlaps native H.264 encoding without FFmpeg at >= {media_process.MIN_FRAME_PIXELS} pixels/frame '
         f'and >= {media_process.MIN_TOTAL_PIXELS} total (first PNG x frames), or >= {media_process.LONG_FRAME_PIXELS} pixels/frame '
         f'and >= {media_process.LONG_SEQUENCE} frames. '
         'overlap forces native encoding. With audio=auto or 1 it reads each PNG for recovery and may retain temporary video. serial waits for capture. '
         f'storage=auto shares identical PNGs by hard link within a full recording from {SHARE_FROM} frames. Use storage=separate to edit in place. '
-        'Full recording writes PNG, SDR MP4 (BT.709, 4:2:0, odd dimensions repeat the last column or row) and capture.json, '
+        'Full recording writes SDR MP4 (BT.709, 4:2:0, odd dimensions repeat the last column or row) and capture.json, '
         'plus WAV and embedded AAC with mixing. Probe writes samples only. Use recover after interruption. '
         'retry=NAME verifies saved audio bytes against the measured mix. Changed frames or video force PNG encoding. Restore changed audio or record again. '
         f'Capture stops after {CAPTURE_IDLE_TIMEOUT}s without observed frame or sheet progress. '
@@ -358,7 +369,7 @@ def checked_wav(inputs, mix):
 
 
 def capture_files(folder):
-    owned = {'contact.png', 'video.mp4', 'mix.wav', 'mix.json', 'review.html', 'capture.json', 'capture-input.json'}
+    owned = {'contact.png', 'video.mp4', 'preview.mp4', 'mix.wav', 'mix.json', 'review.html', 'capture.json', 'capture-input.json'}
     files = {}
     for path in folder.iterdir():
         if path.name not in owned and not re.fullmatch(r'(?:frame-[0-9]{4,}\.png|hdr-[0-9]{4,}\.(?:pq\.png|exr))', path.name):
@@ -431,6 +442,7 @@ def publish_capture(stage, target):
     if target.name not in ('record', 'probe') or stage.parent.parent != target.parent or stage.name != 'media':
         raise ValueError('expected a local recording stage and destination')
     # These names were previously unreserved. Don't adopt unrelated user files on the first recording.
+    prior = {}
     meta = target / 'capture.json'
     if meta.exists() or (target / 'capture-input.json').exists():
         if meta.is_symlink() or not meta.is_file():
@@ -438,6 +450,8 @@ def publish_capture(stage, target):
         prior = json.loads(meta.read_bytes())
         if not isinstance(prior, dict) or prior.get('schema') != 1 or not isinstance(prior.get('evidence'), dict):
             raise ValueError(f'not a Nova recording: {meta}')
+    if (target / 'preview.mp4').exists() and not prior.get('evidence', {}).get('preview'):
+        raise ValueError('refusing to replace unowned preview.mp4')
     previous, incoming = capture_files(target), capture_files(stage)
     backup = stage.parent / 'previous'
     backup.mkdir()
@@ -490,10 +504,11 @@ def encode_capture(folder, fps, frames, audio, *, live=None, mux_only=False):
         stamps = media.pop('video_pts_100ns', None)
         media.pop('pcm_windows', None)
         media.pop('pcm_shape', None)
+    video_frames = frames // 2 if mux_only and fps == 30 else frames
     if video and media is not None:
-        if type(media.get('frames')) is not int or media['frames'] != frames:
-            return '', f"decoded MP4 frame count {media.get('frames')} differs from recording ({frames})", media
-        if (not isinstance(stamps, list) or len(stamps) != frames or not all(type(t) is int for t in stamps)
+        if type(media.get('frames')) is not int or media['frames'] != video_frames:
+            return '', f"decoded MP4 frame count {media.get('frames')} differs from recording ({video_frames})", media
+        if (not isinstance(stamps, list) or len(stamps) != video_frames or not all(type(t) is int for t in stamps)
                 or stamps[0] != 0):
             return '', 'missing or invalid decoded video timestamps; run nova build', media
         # Times are 100 ns relative to first video PTS. Allow container rounding up to 1 ms.
@@ -585,7 +600,7 @@ def encoding_settings(config, pending):
         raise ValueError('capture not ready for encoding')
     frames, fps, audio = (config.get(key) for key in ('frames', 'fps', 'audio'))
     if (type(frames) is not int or frames < 1 or type(fps) is not int or fps < 1
-            or type(audio) is not bool or (audio and fps != 60)):
+            or type(audio) is not bool or (audio and fps != 60 and not (config.get('stream') and fps == 30 and frames % 2 == 0))):
         raise ValueError('invalid recording frame count, fps or audio mode')
     return frames, fps, audio
 
@@ -719,7 +734,7 @@ def prepare_saved_mix(folder, plan, data):
     started = time.monotonic()
     with tempfile.TemporaryDirectory(dir=folder, prefix='mix-') as work:
         mix = record_audio.measure(folder, Path(work), data['frames'], data['checks'], data['replay'].get('results', []),
-                                   capture=audio_context(data))
+                                   capture=dict(audio_context(data), stream=True) if data.get('stream') else audio_context(data))
         check_saved_mix(folder, data, data['frames'])
         # A prior conversion may have stopped between renames. Reuse identical outputs only.
         pending = []
@@ -777,7 +792,10 @@ def recovery_options(project):
                     continue
                 frames, _, audio = encoding_settings(data, pending)
                 files, _ = images(inputs)
-                if len(files) < frames or not all(files.get(f'frame-{i:04d}.png') for i in range(1, frames + 1)):
+                if data.get('stream'):
+                    if not matching_video(inputs, data):
+                        raise ValueError('missing or changed stream, rerun the recording')
+                elif len(files) < frames or not all(files.get(f'frame-{i:04d}.png') for i in range(1, frames + 1)):
                     raise ValueError('missing, linked or empty PNG frames')
                 prepare = pending and data['scope'] == 'mix-and-encode'
                 if prepare:
@@ -867,6 +885,8 @@ def encode_saved(project, folder):
         if wav:
             link(wav)
         retained = matching_video(inputs, config)
+        if config.get('stream') and not retained:
+            raise ValueError('missing or changed stream, rerun the recording')
         if retained:
             link(retained)
             scope = 'mux-only'
@@ -885,7 +905,7 @@ def encode_saved(project, folder):
         except KeyboardInterrupt:
             return summary('record', 'interrupted', 130, scope=scope, manifest=str(manifest), retry_args=retry_args)
         if not video:
-            if retained:
+            if retained and not config.get('stream'):
                 # A closed stream can still fail decoding. Avoid an endless retry of the same bitstream.
                 config['mux_input']['failed'] = True
                 save_plan(manifest, config)
@@ -942,29 +962,45 @@ def capture(rest, destination):
         raise ValueError('expected positive frames and fps; audio=auto, 0 or 1')
     if 'audio-checks' in opts and mode == '0':
         raise ValueError('audio-checks requires audio; omit audio=0')
-    required = mode == '1' or 'audio-checks' in opts
+    preview = opts.get('preview', 'off')
+    if preview not in ('mp3', 'off') or (preview == 'mp3' and (mode == '0' or 'probe' in opts)):
+        raise ValueError('preview=mp3 requires a full recording with audio')
+    ffmpeg = shutil.which('ffmpeg') if preview == 'mp3' else None
+    if preview == 'mp3' and not ffmpeg:
+        return summary('record', 'not-built', EXIT_ENV, message='preview=mp3 needs FFmpeg with libmp3lame on PATH. Omit preview to use review.html with WAV.')
+    required = mode == '1' or 'audio-checks' in opts or preview == 'mp3'
     optional = mode == 'auto' and not required
     audio = required or optional
     speed = next((a[6:] for a in passthrough if a.startswith('speed=')), '1')
-    if audio and (fps != record_audio.FPS or (speed not in MIX_SPEEDS and float(speed) != float(MIX_SPEEDS[0]))):
+    probe = 'probe' in opts
+    pipeline = opts.get('pipeline', 'auto')
+    config = json.loads((project / 'nova.json').read_text(encoding='utf-8-sig'))
+    render = config.get('render') if isinstance(config, dict) else None
+    hdr_mode = next((a[4:] for a in passthrough if a.startswith('hdr=')), render.get('hdr') if isinstance(render, dict) else None)
+    can_stream = not probe and pipeline == 'auto' and hdr_mode not in ('on', 'pq')
+    storage = opts.get('storage', 'stream' if can_stream else 'auto')
+    stream = storage == 'stream'
+    if stream and not can_stream:
+        raise ValueError('storage=stream requires a full SDR recording with pipeline=auto')
+    half_rate = stream and fps == 30
+    if half_rate and frames % 2:
+        raise ValueError('fps=30 needs an even number of 60 Hz simulation frames')
+    if audio and ((fps != record_audio.FPS and not half_rate) or (speed not in MIX_SPEEDS and float(speed) != float(MIX_SPEEDS[0]))):
         raise ValueError(MIX_CONTRACT)
     for arg in passthrough:
         if arg.startswith('entry='):
             path = (project / arg[6:]).resolve()
             if not path.is_relative_to(project) or not path.is_file():
                 raise ValueError('entry needs a local project file')
-    probe = 'probe' in opts
-    storage = opts.get('storage', 'auto')
     if storage not in EXTRA['storage'].split('|'):
-        raise ValueError('expected storage=auto|separate')
-    share = storage == 'auto' and not probe and frames >= SHARE_FROM
-    pipeline = opts.get('pipeline', 'auto')
+        raise ValueError('expected storage=stream|auto|separate')
+    share = not stream and storage == 'auto' and not probe and frames >= SHARE_FROM
     if pipeline not in EXTRA['pipeline'].split('|') or (probe and pipeline != 'auto'):
         raise ValueError('expected pipeline=auto|serial|overlap for full recordings only')
     mp4 = exe_path(REPO).with_name('nova_mp4.exe')
-    overlap = not probe and (pipeline == 'overlap' or (pipeline == 'auto' and mp4.is_file()
+    overlap = not stream and not probe and (pipeline == 'overlap' or (pipeline == 'auto' and mp4.is_file()
                              and not shutil.which('ffmpeg')))
-    start, end, step = 1, frames, 1
+    start, end, step = 1, frames, 2 if half_rate else 1
     if probe:
         parts = opts['probe'].split(':')
         if len(parts) != 3 or not all(p.isascii() and p.isdecimal() for p in parts):
@@ -977,7 +1013,7 @@ def capture(rest, destination):
     if not exe_path(REPO).exists():
         return summary('record', 'not-built', EXIT_ENV)
     # Audio probes only write a WAV. Full audio recordings require native verification even with ffmpeg.
-    if (audio or overlap) and not probe and not mp4.is_file():
+    if (audio or overlap or stream) and not probe and not mp4.is_file():
         return summary('record', 'not-built', EXIT_ENV,
                        message='nova_mp4.exe is required for audio verification or overlapped encoding; run nova build')
     out = destination or base / ('probe' if probe else 'record')
@@ -1014,6 +1050,8 @@ def capture(rest, destination):
         started = time.monotonic()
 
         def capture_progress():
+            if stream:
+                return f'RGBA to H.264, {len(selected)} frames planned'
             files, _ = images(stage)
             elapsed = max(0.001, time.monotonic() - started)
             size = sum(files.values())
@@ -1034,14 +1072,17 @@ def capture(rest, destination):
             live = None
             if share:
                 passthrough.append('share-shots=1')
-            if overlap:
+            if stream:
+                live = jobs.enter_context(media_process.DirectVideo(mp4, stage, fps, len(selected)))
+            elif overlap:
                 live = jobs.enter_context(media_process.LiveVideo(mp4, stage, fps, frames, auto=pipeline == 'auto',
                                                                   may_mux=audio))
             with progress('capture', capture_progress):
                 rc, result, err = run_engine(project, ['headless=1', 'hot=0', 'ctl=0', *default_seed(passthrough),
                                                       f'shots={start}:{end}:{step}:frame', 'shots-dir=' + stage.relative_to(project).as_posix(),
                                                       f'frames={frames}', *passthrough], timeout=CAPTURE_IDLE_TIMEOUT,
-                                             capture_log=temp / 'engine.stderr.log')
+                                             capture_log=temp / 'engine.stderr.log',
+                                             **({'video_pipe': live.writer()} if stream else {}))
             capture_end = time.monotonic()
             capture_s = capture_end - started
             if live:
@@ -1070,15 +1111,17 @@ def capture(rest, destination):
         frames_written, sidecars = images(stage)
         output = (result.get('display') or {}).get('output') or {}
         capture_stats = output.get('capture')
-        if capture_stats and capture_stats.get('scope') == 'shots-sdr-png-readbacks':
+        if stream and (not capture_stats or capture_stats.get('scope') != 'video-sdr-rgba-pipe' or frames_written):
+            return failed('incomplete', message='expected direct SDR video readback, check native build')
+        if capture_stats and capture_stats.get('scope') in ('shots-sdr-png-readbacks', 'video-sdr-rgba-pipe'):
             if capture_stats.get('frames') != len(selected) or capture_stats.get('first_shifted_request') is not None:
                 return failed('incomplete', expected_images=len(selected),
                                captured_frames=len(frames_written), capture=capture_stats,
                                message='SDR readback count or simulation frame differs from requested capture')
             if capture_stats.get('sdr_blit_frames') == 0:
                 log('no project SDR blit in captured frames; check present() and display.output.capture')
-        if (result.get('sim_frames') != frames or len(frames_written) != len(selected)
-                or any(not frames_written.get(f'frame-{i:04d}.png') for i in selected)):
+        if (result.get('sim_frames') != frames or (not stream and (len(frames_written) != len(selected)
+                or any(not frames_written.get(f'frame-{i:04d}.png') for i in selected)))):
             return failed('incomplete', expected=frames, frames=result.get('sim_frames'),
                            expected_images=len(selected), captured_frames=len(frames_written))
         png_bytes = sum(frames_written.values())
@@ -1113,6 +1156,16 @@ def capture(rest, destination):
         mix = None
         closed = False
         try:
+            if stream:
+                try:
+                    _, counts, ended = live.finish()
+                except OSError as exc:
+                    return failed('error', message=f'video encoder: {exc}')
+                timings.update(video_encode_s=round(ended - live.started, 3), stream_frames=counts['frame'],
+                               temporary_video_bytes=live.target.stat().st_size)
+                live.target.rename(stage / MUX_SOURCE)
+                live.mux_input = dict(stream=True, video=content_stamp(stage / MUX_SOURCE), frames=frames, fps=fps)
+                checkpoint.update(stream=True, mux_input=live.mux_input)
             if not probe:
                 if audio:
                     raw = temp / 'mix.f32'
@@ -1145,7 +1198,10 @@ def capture(rest, destination):
         if not probe:
             log('finishing overlapped video ...' if live and live.started is not None else 'encoding video ...')
             try:
-                video, why, verified_media = encode_capture(stage, fps, frames, audio, live=live)
+                video, why, verified_media = encode_capture(stage, fps, frames, audio, live=None if stream else live,
+                                                           mux_only=stream)
+                if stream and verified_media:
+                    verified_media.update(pipeline='stream', encode_progress=counts)
                 if video and audio:
                     try:
                         checked_wav(stage, mix)
@@ -1169,12 +1225,20 @@ def capture(rest, destination):
             # A failed or unverifiable bitstream must not look like a finished recording.
             (stage / 'video.mp4').unlink(missing_ok=True)
             out = Path(tempfile.mkdtemp(dir=base, prefix='record-failed-'))
+        if video and ffmpeg:
+            # Separate preview, never transcode video or feed lossy master audio back to the encoder.
+            proc, _ = media_process.run_media([ffmpeg, '-nostdin', '-v', 'error', '-nostats', '-progress', 'pipe:2',
+                '-i', 'video.mp4', '-i', 'mix.wav', '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-c:a', 'libmp3lame',
+                '-b:a', '192k', 'preview.mp4'], stage, 'MP3 preview', ffmpeg=True)
+            if proc.returncode or not (stage / 'preview.mp4').is_file():
+                return failed('error', message='MP3 preview failed: ' + proc.stderr[:300], master=str(stage / 'video.mp4'))
+            context['preview'] = str(out / 'preview.mp4')
         if video:
             video = str(out / 'video.mp4')
         if mix:
             for key in ('wav', 'timeline', 'review'):
                 mix[key] = str(out / Path(mix[key]).name)
-        media = dict(**timings, capture='sampled-frames' if probe else 'frame-sequence', video_fps=fps if video else None,
+        media = dict(**timings, capture='sampled-frames' if probe else 'direct-video' if stream else 'frame-sequence', video_fps=fps if video else None,
                      video_has_audio=bool(audio) if video else None,
                      audio=('aac-and-offline-mix' if video else 'separate-offline-mix') if mix else None)
         if video and verified_media:
@@ -1229,6 +1293,8 @@ def capture(rest, destination):
                         assessment=technical_assessment(), evidence=evidence)
         if not video and live and live.mux_input:
             manifest['mux_input'] = live.mux_input
+            if stream:
+                manifest['stream'] = True
         (stage / 'capture.json').write_text(json.dumps(manifest, ensure_ascii=False, allow_nan=False) + '\n',
                                             encoding='utf-8', newline='\n')
         intent = capture_intent(project, rerun_args) if code == 0 else None

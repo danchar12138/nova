@@ -34,6 +34,14 @@ function hit(g: BufferGeometry, x: number, y: number): number {
 }
 
 describe("profile surfaces", () => {
+    it("custom path > changing cross sections keep volume, seam normals and cap topology", () => {
+        const g = sweep(square, [[0,0,0],[0,0,1],[0,0,2]], {section:(t,base) => base.map(([x,y]) => [x*(1+t),y])});
+        expect(closed(g)).toBeCloseTo(12,5);
+        expect(read(g,"normal",0).dot(read(g,"normal",4))).toBeCloseTo(1,5);
+        expect(() => sweep(square,vertical,{section:() => [...square].reverse()})).toThrow("winding");
+        expect(() => sweep(square,vertical,{section:() => square.slice(1)})).toThrow("corner count");
+        expect(() => sweep(square,[[0,0,0],[0,0,5],[0,5,0]],{loop:true,section:(t,p) => p.map(([x,y])=>[x+t,y])})).toThrow("loop endpoints");
+    });
     it("keeps the concave opening clear through either winding and tilted cap planes", () => {
         for (const shape of [concave, [...concave].reverse()]) {
             const rings = [0,2].map(z => shape.map(([x,y]) => [x,y,z] as const));

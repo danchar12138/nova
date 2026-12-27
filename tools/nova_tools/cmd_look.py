@@ -106,7 +106,7 @@ def command_parser():
     p.add_argument("--brief", type=Path, help='JSON brief containing "extensions.palette": ["#RRGGBB", ...]')
     p.add_argument("--cohort", help="path to explicit project metric limits JSON")
     p.add_argument("--strict", action="store_true", help="exit 3 when a selected calibrated metric is outside its interval or unavailable")
-    p.add_argument("--frames", type=Path, help="nova record directory (consecutive frame-NNNN.png, one shot only)")
+    p.add_argument("--frames", type=Path, help="nova record storage=separate directory (consecutive frame-NNNN.png, one shot only)")
     p.add_argument("--fps", type=float, default=60, help="actual cadence of the sequence in frames per second")
     return p
 

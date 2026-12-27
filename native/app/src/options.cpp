@@ -305,6 +305,8 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
     if (pak::mounted()) {
         // A packaged game writes logs, caches, crash reports and saves to the user's data directory, never next to the executable.
         options.packaged = true;
+        // Play at desktop pixel dimensions unless the project or launch arguments specify a window mode.
+        options.window = platform::WindowMode::Fullscreen;
         const char* local = std::getenv("LOCALAPPDATA");
         options.runDir = (local && *local ? std::filesystem::path(local) : std::filesystem::temp_directory_path()) / options.projectName;
         options.hotReload = false;

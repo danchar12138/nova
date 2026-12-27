@@ -1783,6 +1783,11 @@ export interface Native {
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   windowFullscreen(on: boolean): boolean;
+  /**
+   * Requests client size in pixels. False if headless, fullscreen, switching or out of range.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  windowResize(width: number, height: number): boolean;
   /** Writes a log record. level: 1 debug, 2 info, 3 warn, 4 error. */
   log(level: number, text: string): void;
   /** Monotonic milliseconds since the process started. */

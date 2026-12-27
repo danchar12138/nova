@@ -93,7 +93,7 @@ class RecordAudio(unittest.TestCase):
                 (shots / 'frame-0001.png').write_bytes(b'frame')
                 return 0, dict(sim_frames=1, audio_usage=usage), ''
             with patch.object(record, 'exe_path', return_value=exe), patch.object(record, 'run_engine', side_effect=run) as engine,                     patch.object(record, 'encode_mp4') as encoder, redirect_stdout(StringIO()) as out:
-                self.assertNotEqual(record.record([str(self.root), 'frames=1', 'audio=auto']), 0)
+                self.assertNotEqual(record.record([str(self.root), 'storage=separate', 'frames=1', 'audio=auto']), 0)
             result = json.loads(out.getvalue())
             self.assertEqual(result['result'], 'mix-error')
             self.assertEqual(json.loads(Path(result['manifest']).read_bytes())['audio_usage'], usage)
@@ -135,7 +135,7 @@ class RecordAudio(unittest.TestCase):
                 patch.object(record, 'encode_mp4', side_effect=encode):
             fail = True
             with redirect_stdout(StringIO()) as out:
-                self.assertNotEqual(record.record([str(self.root), 'frames=1', 'audio=0']), 0)
+                self.assertNotEqual(record.record([str(self.root), 'storage=separate', 'frames=1', 'audio=0']), 0)
             for name in names:
                 self.assertEqual((old / name).read_bytes(), b'previous')
             failed = Path(json.loads(out.getvalue())['dir'])
@@ -144,7 +144,7 @@ class RecordAudio(unittest.TestCase):
             self.assertFalse((failed / 'video.mp4').exists())
             fail = False
             with redirect_stdout(StringIO()) as out:
-                self.assertEqual(record.record([str(self.root), 'frames=1', 'audio=0']), 0)
+                self.assertEqual(record.record([str(self.root), 'storage=separate', 'frames=1', 'audio=0']), 0)
             self.assertEqual(Path(json.loads(out.getvalue())['dir']), old)
             self.assertEqual((old / 'video.mp4').read_bytes(), b'new video')
             self.assertEqual((old / 'frame-0001.png').read_bytes(), b'new frame')
@@ -233,7 +233,7 @@ with record.capture_writer(base):
         journal.write_text(json.dumps(dict(target='probe', old=record.capture_files(backup), new=record.capture_files(target))))
         (backup / 'frame-0001.png').rename(backup / 'keep')
         (backup / 'frame-0001.png').write_bytes(b'wrong')
-        args = [str(self.root), 'frames=1', 'audio=0', 'input=.nova/capture-test/media/capture-input.json']
+        args = [str(self.root), 'storage=separate', 'frames=1', 'audio=0', 'input=.nova/capture-test/media/capture-input.json']
         with patch.object(record, 'exe_path', return_value=self.root), patch.object(record, 'run_engine') as engine, \
                 redirect_stdout(StringIO()):
             self.assertNotEqual(record.record(args), 0)
@@ -360,7 +360,7 @@ for i in range(30):
 
         with (patch.object(record, 'exe_path', return_value=self.root), patch.object(record, 'run_engine', side_effect=capture) as engine):
             with patch.object(record, 'encode_capture', return_value=('', 'failed', None)), redirect_stdout(StringIO()) as out:
-                self.assertEqual(record.record([str(self.root), 'frames=1', 'audio=0']), 1)
+                self.assertEqual(record.record([str(self.root), 'storage=separate', 'frames=1', 'audio=0']), 1)
             retry = json.loads(out.getvalue())['retry_args']
             with patch.object(record, 'encode_capture', side_effect=encode), redirect_stdout(StringIO()) as out:
                 self.assertEqual(record.record(retry[1:]), 2)
@@ -372,7 +372,7 @@ for i in range(30):
             (capture_dir(project, args) / 'frame-0001.png').write_bytes(b'complete')
             return 0, dict(sim_frames=1), ''
 
-        def interrupt(stage, *args, live=None):
+        def interrupt(stage, *args, live=None, mux_only=False):
             (stage / 'video.mp4').write_bytes(b'partial')
             self.assertEqual(record.recovery_options(self.root)['pending_encodes'], [])
             with redirect_stdout(StringIO()):
@@ -387,7 +387,7 @@ for i in range(30):
 
         with patch.object(record, 'run_engine', side_effect=source) as engine, patch.object(record, 'exe_path', return_value=self.root):
             with patch.object(record, 'encode_capture', side_effect=interrupt), redirect_stdout(StringIO()) as out:
-                self.assertEqual(record.record([str(self.root), 'frames=1', 'audio=0']), 130)
+                self.assertEqual(record.record([str(self.root), 'storage=separate', 'frames=1', 'audio=0']), 130)
             info = json.loads(out.getvalue())
             self.assertEqual(info['scope'], 'encode-only')
             self.assertEqual(record.recovery_options(self.root)['pending_encodes'][0]['retry_args'], info['retry_args'])
@@ -529,7 +529,7 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
         exe.touch()
         with patch.object(record, 'exe_path', return_value=exe), patch.object(record, 'run_engine', side_effect=source) as engine:
             with patch.object(record, 'encode_mp4', return_value=('', 'mux failed', None)):
-                rc, result = invoke([str(self.root), 'frames=2', 'audio=1'])
+                rc, result = invoke([str(self.root), 'storage=separate', 'frames=2', 'audio=1'])
             self.assertNotEqual(rc, 0)
             failed = Path(result['dir'])
             args = result['retry_args'][1:]
@@ -603,7 +603,7 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
               patch.object(record, 'run_engine', side_effect=source) as engine,
               patch.object(record, 'encode_mp4', side_effect=encode)):
             peak = 0.0
-            rc, result = invoke([str(self.root), 'frames=61', 'audio=1'])
+            rc, result = invoke([str(self.root), 'storage=separate', 'frames=61', 'audio=1'])
             self.assertNotEqual(rc, 0)
             self.assertEqual(result['result'], 'encode-error')
             self.assertIn('silent', result['message'])
@@ -908,7 +908,7 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
                                                (0, 'ok', False, 'replay-incomplete')):
             with patch.object(record, 'exe_path', return_value=self.root), patch.object(record, 'run_engine', run), \
                     patch.object(record, 'encode_mp4', return_value=('video.mp4', '', None)), redirect_stdout(StringIO()) as out:
-                self.assertEqual(record.record([str(self.root), 'frames=1', 'audio=0']), 2)
+                self.assertEqual(record.record([str(self.root), 'storage=separate', 'frames=1', 'audio=0']), 2)
             self.assertEqual(json.loads(out.getvalue())['result'], expected)
             self.assertEqual((self.root / '.nova/record/frame-0001.png').read_bytes(), b'frame')
 
@@ -1057,7 +1057,7 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
 
         with patch.object(record, 'exe_path', return_value=self.root / 'nova_mp4.exe'), patch.object(record, 'run_engine', run), \
                 patch.object(record, 'encode_mp4', side_effect=encode), redirect_stdout(StringIO()) as out:
-            self.assertEqual(record.record([str(self.root), 'frames=2', 'audio=1']), 0)
+            self.assertEqual(record.record([str(self.root), 'storage=separate', 'frames=2', 'audio=1']), 0)
         result = json.loads(out.getvalue())
         self.assertEqual(result['script']['entry_source'], 'default')
         self.assertEqual(result['script']['entry'], 'src/main.ts')
@@ -1125,6 +1125,30 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
 
     @unittest.skipUnless((Path(__file__).resolve().parents[2] / 'build/native/dev/bin/nova_mp4.exe').is_file()
                          and (Path(__file__).resolve().parents[2] / 'build/native/dev/bin/nova.exe').is_file(), 'build Nova first')
+    def test_direct_retry_after_mux_error_needs_neither_png_nor_simulation(self):
+        (self.root / 'nova.json').write_text(json.dumps(dict(name='retry',entry='src/main.ts',window=dict(width=64,height=64))))
+        entry = self.root / 'src/main.ts'
+        entry.parent.mkdir()
+        entry.write_text('import { AudioSystem } from "nova";new AudioSystem({device:false});')
+        original = record.media_process.run_media
+
+        def fail_mux(cmd, *args, **kwargs):
+            if '--mux' in cmd:
+                raise OSError('injected failure')
+            return original(cmd, *args, **kwargs)
+
+        with patch.object(record.media_process, 'run_media', side_effect=fail_mux), redirect_stdout(StringIO()) as out:
+            self.assertNotEqual(record.record([str(self.root),'frames=180','fps=30','speed=max']), 0)
+        failed = json.loads(out.getvalue())
+        self.assertEqual(failed['message'], 'injected failure')
+        self.assertEqual(failed['display']['output']['capture']['contact_samples_planned'], 64)
+        self.assertFalse(list(Path(failed['dir']).glob('frame-*.png')))
+        self.assertEqual(record.recovery_options(self.root)['pending_encodes'][0]['resume_from'],'mux')
+        with patch.object(record,'run_engine',side_effect=AssertionError('unexpected simulation')), redirect_stdout(StringIO()) as out:
+            self.assertEqual(record.record(failed['retry_args'][1:]),0,out.getvalue())
+        self.assertEqual(json.loads(out.getvalue())['decoded']['frames'],90)
+
+    @unittest.skipUnless(record.exe_path().is_file() and record.exe_path().with_name('nova_mp4.exe').is_file(), 'build Nova first')
     def test_auto_audio_observes_real_late_mixer_silence_and_absence(self):
         (self.root / 'nova.json').write_text(json.dumps(dict(name='capture', entry='src/main.ts', window=dict(width=64, height=64))))
         entry = self.root / 'src/main.ts'
@@ -1166,6 +1190,13 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
         custom.write_text(entry.read_text().replace('}});', '} if(AudioSystem.current){AudioSystem.current.render(123);'
                                                    'AudioSystem.current.render(277);}});'))
         entry.write_text('throw new Error("wrong entry")')
+        half = invoke('entry=src/manual mix.ts', 'speed=max', 'input=events.json', 'fps=30')
+        self.assertEqual(half['media']['decode_progress']['frame'], 30)
+        self.assertEqual(half['media']['stream_frames'], 30)
+        self.assertEqual(half['media']['decoded_signal'], 'nonzero')
+        self.assertEqual(half['media']['video_duration_s'], 1.0)
+        self.assertEqual(Path(half['audio']['wav']).read_bytes(), reference)
+        self.assertFalse(list(Path(half['dir']).glob('frame-*.png')))
         active = invoke('entry=src/manual mix.ts', 'speed=max', 'input=events.json', 'pipeline=overlap')
         self.assertEqual(active['media']['pipeline'], 'overlap')
         self.assertEqual(active['media']['video_matrix'], 'bt709')
@@ -1237,7 +1268,11 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
         self.assertIn('801', failed['message'])
         self.assertEqual(manifest.read_bytes(), saved)
         entry.write_text('export {};')
-        serial = invoke()
+        direct = invoke()
+        self.assertEqual(direct['media']['pipeline'], 'stream')
+        self.assertFalse(list(Path(direct['dir']).glob('frame-*.png')))
+        self.assertEqual(direct['media']['sdr_png_bytes'], 0)
+        serial = invoke('storage=auto')
         self.assertEqual(serial['media']['pipeline'], 'serial')
         self.assertEqual(serial['media']['pipeline_requested'], 'auto')
         absent = invoke('pipeline=overlap')
@@ -1428,7 +1463,7 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
                     self.assertEqual(start.called, expected)
 
     def test_reject_conflicting_options(self):
-        for option in ('fps=30', 'entry=manual.ts', 'speed=2', 'pipeline=wrong', 'shots=1', 'headless=0', 'frames=9',
+        for option in ('fps=29', 'entry=manual.ts', 'speed=2', 'pipeline=wrong', 'shots=1', 'headless=0', 'frames=9',
                        'probe=1:2', 'probe=0:2:1', 'probe=1:3:1', 'probe=1:2:0', 'probe=2:1:1'):
             with redirect_stdout(StringIO()):
                 self.assertEqual(record.record([str(self.root), 'frames=2', 'audio=1', option]), 5)

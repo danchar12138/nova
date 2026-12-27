@@ -35,14 +35,14 @@ $map.members.Physics
 - `run` 等命令可加 `--async`。用 `nova job list` 找回任务，按 `status_args` 或 `wait_args` 查看结果。`nova doctor --json` 核对当前程序。
 - 从 `nova` 导入引擎能力。其他库由项目提供，不替换成引擎子集。可直接编写 Slang、GPU pass、材质和完整管线。检查其实际执行路径。项目对自动调度和资源层的显式接管优先。
 - `script.loaded` 记录启动和应用脚本指纹。`script.entry` 是本次选择的入口，`entry_source` 区分默认、配置、覆盖或归档。覆盖时 `configured_entry` 保留原入口。录制沿用同一入口选择。结合 `loads` 与 `faulted` 判断加载与故障，不能仅凭路径断言运行成功。
-- `display.requested` 对照 `display.window` 的实际客户区和 `display.output.last.target_px` 的帧尺寸。无窗口时没有 `window`。用 `onDisplayResize` 同步自绘目标与相机。
+- `display.requested` 对照 `display.window` 的实际客户区和 `display.output.last.target_px` 的帧尺寸。无窗口时没有 `window`。自绘从 `RenderSurface` 按帧取目标，按实际宽高更新投影。可独立取用空间采样、时域重建和等比呈现。自管资源用 `onDisplayResize`。开发默认窗口，打包默认桌面全屏，可设 `window.mode`。窗口实测用 `nova ctl window.resize width=960 height=720`。
 - `display.present` 看 SDR/HDR 实际来源、尺寸与缩放，`trace` 追查同帧写入和直接依赖；截断、未知或只提交命令都不是内容证明。`display.output` 查看首次提交 `first_blit`、原生处理器调用及抽样读回、实际采集帧。提交成功不等于屏幕显示，配置不等于重建生效。
 
 ## 观察与验收
 
 - 用 `nova check` 检查项目。`nova run headless=1 res=1280x720 frames=60 autoshot=30` 在第 30 帧截图，运行到第 60 帧。省略 `frames` 时截完即止。单张图无法说明运动、操控或完整玩法。
 - 用 `nova record frames=180` 录制。默认 `audio=auto`，有离线混音器就保留 WAV 并嵌入 AAC，没有则报告 `no-mixer`。必须有声轨用 `audio=1`，依次看 `mix_signal`、`audio.pcm_signal`、`media.decoded_signal` 判断浮点混音、WAV 和 MP4 是否静音。混音要求 60 Hz 和 `speed=1` 或 `speed=max`。静音视频用 `audio=0`。
-- 复现交互时，运行用 `record-input=操作.json`，录制时加 `input=操作.json`。回放没跑完会返回 `replay-incomplete`。打开返回的 `manifest` 查看实际输入副本、启动种子、回放断言、最终状态哈希和媒体证据。`probe=1:180:15` 只抽帧，不覆盖完整录像。从 600 帧起，离线 SDR 连续录制可在同次录制中用硬链接共享完全相同的 PNG。修改单帧请替换文件，原地编辑需在录制时指定 `storage=separate`。编码失败按 `retry_args` 重试，不重跑模拟。
+- 复现交互时，运行用 `record-input=操作.json`，录制时加 `input=操作.json`。回放没跑完会返回 `replay-incomplete`。打开返回的 `manifest` 查看实际输入副本、启动种子、回放断言、最终状态哈希和媒体证据。`probe=1:180:15` 只抽帧，不覆盖完整录像。默认 SDR 直录，不留逐帧 PNG。偶数模拟帧可用 `fps=30` 保持时长。无损帧用 `storage=separate`。播放器不支持 AAC 时用 `review.html` 同步播放 WAV，或装有 FFmpeg 时加 `preview=mp3`。封装失败看 `retry_args`，采集中断看 `rerun_args`。
 - 对照原始要求连续看画面、听声音、操作游戏。检查是否漏音、反向、遮挡或不同步。解码与信号检测可能遗漏背景声中的事件，不能替代听音。明确未观察和未覆盖项。
 - 工程断言由项目按需求定义。通过只表示对应范围。不存在通用审美分数或玩法门槛。工作模型自审与独立外评分开，未知、失败、未观察不得写成通过。
 

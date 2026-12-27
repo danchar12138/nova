@@ -73,6 +73,8 @@ public:
     void setTextInput(bool on);
     /// Enqueue a desktop fullscreen change, rejected if another request is outstanding.
     bool requestFullscreen(bool on);
+    /// Request client pixels on the SDL thread. Actual dimensions are reported by state().
+    bool requestSize(uint32_t width, uint32_t height);
     WindowState state() const;
 
     /// Native HWND as an opaque pointer (the rhi layer casts it).
@@ -104,9 +106,10 @@ private:
     void observeWindow();
     mutable std::mutex stateMutex_;
     WindowState state_;
+    uint32_t desiredWidth_ = 0, desiredHeight_ = 0;
     bool desiredFullscreen_ = false;
-    std::atomic<bool> fullscreenDirty_{false};
-    uint64_t fullscreenDeadline_ = 0;  // only used on the SDL thread
+    std::atomic<bool> changeDirty_{false};
+    uint64_t changeDeadline_ = 0;  // only used on the SDL thread
     std::mutex mutex_;
     std::vector<InputEvent> input_;
     // Hand-over of the creation result from the window thread.

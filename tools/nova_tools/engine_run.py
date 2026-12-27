@@ -1,5 +1,6 @@
 """Helpers for commands that run the engine (nova test, record, bench) and for the P3 acceptance checks."""
 import json
+import os
 import subprocess
 import time
 from pathlib import Path
@@ -35,7 +36,7 @@ def default_seed(args):
 def _capture_advanced(events, frames):
     advanced = False
     for line in events:
-        for prefix in (b'[info] app: stats: frame ', b'[info] image: contact sheet: frame ',
+        for prefix in (b'[info] app: video frame ', b'[info] app: stats: frame ', b'[info] image: contact sheet: frame ',
                        b'[info] gpu: screenshot written: '):
             if line.startswith(prefix):
                 value = line[len(prefix):].split(b' ', 1)[0] if b'frame ' in prefix else line.strip()
@@ -46,10 +47,24 @@ def _capture_advanced(events, frames):
     return advanced
 
 
-def _run_observed(command, log_path, timeout, test_progress=None):
+def _run_observed(command, log_path, timeout, test_progress=None, video_pipe=None):
     """A test advances by completed cases only. Frame and file messages belong to capture only."""
-    with log_path.open('wb') as sink, log_path.open('rb') as events, subprocess.Popen(
-            command, stdout=subprocess.PIPE, stderr=sink, encoding='utf-8', errors='replace') as proc:
+    def start(sink):
+        options = {}
+        if video_pipe is not None:
+            import msvcrt
+            handle = msvcrt.get_osfhandle(video_pipe.fileno())
+            startup = subprocess.STARTUPINFO()
+            startup.lpAttributeList = {'handle_list': [handle]}
+            options.update(startupinfo=startup, close_fds=True, env=dict(os.environ, NOVA_VIDEO_PIPE=str(handle)))
+            os.set_handle_inheritable(handle, True)
+        try:
+            return subprocess.Popen(command, stdout=subprocess.PIPE, stderr=sink, encoding='utf-8', errors='replace', **options)
+        finally:
+            if video_pipe is not None and not video_pipe.closed:
+                os.set_handle_inheritable(handle, False)
+
+    with log_path.open('wb') as sink, log_path.open('rb') as events, start(sink) as proc:
         last = time.monotonic()
         frames = {}
         completed = -1
@@ -79,11 +94,11 @@ def _run_observed(command, log_path, timeout, test_progress=None):
             raise
 
 
-def run_engine(project, args, root=REPO, config="dev", timeout=300, *, capture_log=None, test_progress=None):
+def run_engine(project, args, root=REPO, config="dev", timeout=300, *, capture_log=None, test_progress=None, video_pipe=None):
     """Runs `nova run` to completion. Returns (exit code, summary dict or None, stderr text)."""
     command = [str(exe_path(root, config)), "run", str(project), *args]
     if capture_log is not None and timeout is not None:
-        return _run_observed(command, capture_log, timeout, test_progress)
+        return _run_observed(command, capture_log, timeout, test_progress, video_pipe)
     try:
         proc = subprocess.run(command, capture_output=True,
                               encoding="utf-8", errors="replace", timeout=timeout)
