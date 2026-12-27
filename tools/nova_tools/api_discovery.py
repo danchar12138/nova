@@ -183,7 +183,7 @@ def observer(row):
 
 
 def candidate(row):
-    result = {k: row[k] for k in ('name', 'source', 'line', 'lookup_args', 'signature', 'summary', 'example', 'hint', 'via', 'terms', 'similarity') if row.get(k)}
+    result = {k: row[k] for k in ('name', 'source', 'line', 'lookup_args', 'signature', 'summary', 'example', 'hint', 'via', 'terms', 'similarity', 'test_site', 'static_calls') if row.get(k)}
     if row.get('via') and row.get('alignment'):
         result['alignment'] = row['alignment']
     result['availability'] = availability(row)

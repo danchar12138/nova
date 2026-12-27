@@ -213,6 +213,15 @@ class SourceEvidenceTests(unittest.TestCase):
 
 
 class TaskDiscoveryTests(unittest.TestCase):
+    def test_discovery_links_to_composable_operations_without_claiming_coverage(self):
+        from .api_discovery import discover_content
+        result = discover_content(b'EditableMesh.boolean', '<inline>', cmd_api.typescript_lookup)
+        item = result['items'][0]['implementation'][0]
+        self.assertEqual(item['name'],'EditableMesh.boolean')
+        self.assertEqual([v['name'] for v in item['static_calls']],
+                         ['EditableMesh.prepareBoolean','PreparedBoolean.solve','PreparedBoolean.assemble'])
+        self.assertIn('tests/projects/procgen/',item['test_site']['source'])
+
     def test_effect_discovery_preserves_other_goals_and_uncovered_text(self):
         from .api_discovery import discover_content
         text = '自动从多个机位截图，空气中的微粒散射光线，QZXQZXQZX'
@@ -796,6 +805,33 @@ export function size(value: Implementation): Implementation { return value; }
         patcher = patch.object(cmd_api, "REPO", self.root)
         patcher.start()
         self.addCleanup(patcher.stop)
+
+    def test_call_sites_use_symbol_identity_and_invalidate_on_test_edits(self):
+        (self.root / 'engine/index.ts').write_text("""export function read() { return 3; }
+export function store(value:number) { return value; }
+export function combine() { return store(read()); }
+export function later() { return () => read(); }
+export class Base { constructor() {} }
+export class Child extends Base {}
+""", encoding='utf8')
+        self.assertEqual([c['name'] for c in lookup('combine')['matches'][0]['static_calls']], ['read','store'])
+        self.assertNotIn('static_calls',lookup('later')['matches'][0])
+        test = self.root / 'tests/projects/sample/tests/compose.test.ts'
+        test.parent.mkdir(parents=True)
+        test.write_text("""import {read as source, store, combine, Child as C} from '../../../../engine/index';
+declare function it(name:string, run:()=>void):void;
+it('isolated',()=>{ const read = () => 1; combine(); read(); new C(); });
+it('together',()=>{ store(source()); });
+""", encoding='utf8')
+        match, = lookup('read')['matches']
+        self.assertEqual(match['test_site'],dict(source='tests/projects/sample/tests/compose.test.ts',line=4,also_calls=['store']))
+        self.assertEqual(match['next']['calls'],['api','batch','store'])
+        self.assertEqual(lookup('Child')['matches'][0]['test_site']['line'],3)
+        self.assertNotIn('test_site',lookup('Base')['matches'][0])
+        test.write_text('export const invalid = (', encoding='utf8')
+        self.assertNotIn('test_site', lookup('read')['matches'][0])
+        test.unlink()
+        self.assertNotIn('test_site', lookup('read')['matches'][0])
 
     def test_effects_and_signature_links_follow_live_symbols(self):
         path = self.root / 'engine/index.ts'

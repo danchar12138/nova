@@ -341,12 +341,12 @@ def ranked(query, result, groups, semantic, limit):
     for i, row in enumerate(result['matches'] or suggestions):
         exact = row['name'].lower() == query.lower()
         score = 180 if exact else (112 if result['matches'] else 52) - 7*i
-        item = {key:row[key] for key in ('name','source','line','lookup_args','matched') if key in row}
+        item = {key:row[key] for key in ('name','source','line','lookup_args','matched','test_site','static_calls') if key in row}
         item.update(kind='api', via='exact' if exact else 'catalog' if result['matches'] else 'semantic')
         scored.append((score, item))
     for row in result.get('alternatives', []):
         if row.get('via') == 'symbol phrase':
-            item = {key:row[key] for key in ('name','source','line','lookup_args','matched') if key in row}
+            item = {key:row[key] for key in ('name','source','line','lookup_args','matched','test_site','static_calls') if key in row}
             scored.append((114, dict(kind='api', via='symbol phrase', **item)))
     if result['matches']:
         covered = {w for hit in result['matches'] for w in hit.get('matched', [])}
@@ -357,7 +357,7 @@ def ranked(query, result, groups, semantic, limit):
                 scored.append((98, dict(kind='api', via='semantic', **item)))
                 covered.update(terms)
     for i, row in enumerate(result.get('effects', [])):
-        item = {key:row[key] for key in ('name','source','line','lookup_args','span','effect','alignment') if key in row}
+        item = {key:row[key] for key in ('name','source','line','lookup_args','span','effect','alignment','test_site','static_calls') if key in row}
         scored.append((110 - 4*i, dict(kind='api', via='effect', **item)))
     for kind, hits in groups.items():
         for neg, _, _, hit in sorted(hits, key=lambda h:h[:3])[:12]:

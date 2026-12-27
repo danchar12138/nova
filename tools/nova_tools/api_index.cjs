@@ -387,5 +387,101 @@ module.exports = function compile(ts, input, rootPath, references) {
     // Deduplication by source location should prefer the public declaring type over
     // whichever subclass happened to be exported first. Keep all qualified lookups.
     rows.sort((a,b) => Number(inherited.has(a)) - Number(inherited.has(b)));
+    // Only expose public call sites resolved by the checker. This is static evidence,
+    // not execution order. In particular, don't flatten callback bodies into their callers.
+    const declared = new Map();
+    const identity = decl => `${path.resolve(decl.getSourceFile().fileName)}:${decl.getStart()}`;
+    for (const row of rows) for (const decl of signatures.get(row) || []) {
+        if (!inherited.has(row) && !isHidden(decl) && row.module === 'nova' && !declared.has(identity(decl)))
+            declared.set(identity(decl),row);
+    }
+    function calls(body, resolver) {
+        const found = new Map();
+        function visit(node) {
+            if (ts.isFunctionLike(node)) return;
+            ts.forEachChild(node,visit);
+            if (!ts.isCallExpression(node) && !ts.isNewExpression(node)) return;
+            // An implicit constructor may resolve to its base class (or no signature).
+            // Bind `new` to the written class, including a renamed import.
+            let decl;
+            if (ts.isNewExpression(node)) {
+                let symbol = resolver.getSymbolAtLocation(node.expression);
+                if (symbol?.flags & ts.SymbolFlags.Alias) symbol = resolver.getAliasedSymbol(symbol);
+                decl = symbol?.valueDeclaration;
+                if (!decl || !ts.isClassDeclaration(decl)) return;
+            } else decl = resolver.getResolvedSignature(node)?.getDeclaration();
+            if (!decl || !decl.getSourceFile()) return;
+            const row = declared.get(identity(decl));
+            if (row && !found.has(row)) found.set(row,node.getSourceFile().getLineAndCharacterOfPosition(node.getStart()).line+1);
+        }
+        visit(body);
+        return found;
+    }
+    for (const row of rows) {
+        if (inherited.has(row) || row.module !== 'nova') continue;
+        for (const decl of signatures.get(row) || []) {
+            if (!ts.isFunctionLike(decl) || !decl.body || isHidden(decl)) continue;
+            const sites = [...calls(decl.body,checker)].filter(([other])=>other!==row);
+            if (!sites.length) continue;
+            row.static_calls = sites.slice(0,6).map(([other,line])=>({name:other.name,line}));
+            if (sites.length>6) row.more_calls = sites.length-6;
+        }
+    }
+    // Keep test globals and diagnostics out of the public program. Group by one
+    // literal-titled callback, never by file, and never execute a test during lookup.
+    const testFiles = ts.sys.readDirectory(path.join(rootPath,'tests/projects'),['.ts'],['**/.nova/**','**/node_modules/**'],['*/tests/**/*.test.ts']);
+    if (testFiles.length) {
+        const tests = ts.createProgram({rootNames:testFiles,options:parsed.options});
+        const resolver = tests.getTypeChecker(), groups = new Map();
+        for (const name of testFiles) {
+            const file = tests.getSourceFile(name);
+            if (!file || tests.getSyntacticDiagnostics(file).length) continue;
+            function visit(node) {
+                if (ts.isCallExpression(node) && node.arguments.length>=2 && ts.isStringLiteral(node.arguments[0])) {
+                    const callback = node.arguments[1];
+                    if (ts.isFunctionLike(callback) && callback.body) {
+                        const sites = calls(callback.body,resolver);
+                        for (const [row,line] of sites) {
+                            if (!groups.has(row)) groups.set(row,[]);
+                            groups.get(row).push({sites,line,source:path.relative(rootPath,name).split(path.sep).join('/')});
+                        }
+                    }
+                }
+                ts.forEachChild(node,visit);
+            }
+            visit(file);
+        }
+        // Index nearby operations once. Each test is ranked by overlap with real
+        // calls and with producer/consumer pairs from the public type graph.
+        const neighbors = new Map();
+        function link(key,others) {
+            if (!neighbors.has(key)) neighbors.set(key,new Set());
+            for (const name of others) if (name!==key) neighbors.get(key).add(name);
+        }
+        for (const member of rows) if (member.static_calls) {
+            const names = member.static_calls.map(c=>c.name);
+            link(member.name,names);
+            link(member.name.split('.')[0],names);
+            for (const name of names) link(name,names);
+        }
+        for (const {inputs,outputs} of Object.values(typeEdges)) {
+            if (inputs.length+outputs.length>12) continue;
+            for (const consumer of inputs) link(consumer,outputs);
+            for (const producer of outputs) link(producer,inputs);
+        }
+        for (const [row,examples] of groups) {
+            const owner = row.name.split('.')[0], related = neighbors.get(row.name);
+            function weight(peer) {
+                if (peer===row) return 0;
+                return (related?.has(peer.name) ? 6 : 0) + (peer.name.startsWith(owner+'.') ? 2 : 0) +
+                    (peer.effect ? 1 : 0) + 1/groups.get(peer).length;
+            }
+            const score = ({sites}) => [...sites.keys()].reduce((n,r)=>n+weight(r),0) / Math.sqrt(sites.size);
+            const best = examples.sort((a,b)=>score(b)-score(a) || a.sites.size-b.sites.size)[0];
+            const peers = [...best.sites.keys()].filter(r=>r!==row);
+            peers.sort((a,b)=>weight(b)-weight(a));
+            row.test_site = {source:best.source,line:best.line,also_calls:peers.slice(0,4).map(r=>r.name)};
+        }
+    }
     return {rows, settings, typeEdges, version:ts.version, nativeNames:[...seen]};
 };

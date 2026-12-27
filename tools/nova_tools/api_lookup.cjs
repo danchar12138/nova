@@ -129,6 +129,8 @@ function detail(row) {
     const next = {module:["api", "--module", group(row)], source:["api", "search", row.name, "--source"]};
     if (row.name === "InputEvent" || group(row) === "input") next.replay = ["run", "input", "-h", "--json"];
     const result = {...row, related, next};
+    const calls = [...new Set([...(row.static_calls || []).map(site=>site.name), ...(row.test_site?.also_calls || [])])];
+    if (calls.length) next.calls = ['api','batch',...calls.slice(0,input.batchLimit)];
     const ports = connections(row);
     if (ports.length) {
         result.signature_links = ports;
@@ -447,6 +449,8 @@ function card(row, expanded=false) {
     return {
         name:row.name, kind:row.kind, module:row.module, source:row.source, line:row.line,
         lookup_args:["api",row.name], type_users:row.type_users?.slice(0,3),
+        test_site:input.targets || input.outcomes ? row.test_site : undefined,
+        static_calls:input.targets || input.outcomes ? row.static_calls?.slice(0,3) : undefined,
         signature:row.signature.length > 400 ? row.signature.slice(0,397) + "..." : row.signature,
         signature_truncated:row.signature.length > 400,
         summary:expanded ? doc.split("@")[0].trim().slice(0,320) : headline(row).slice(0,180),
