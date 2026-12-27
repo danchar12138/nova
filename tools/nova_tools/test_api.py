@@ -3,13 +3,253 @@ import json
 import os
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import patch
 
 from . import cmd_api
 from .cmd_api import lookup, main
+
+
+class ApiRoutingTests(unittest.TestCase):
+    def assert_current_routes(self, value):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if key in ('next', 'help_args') or key.endswith('_args'):
+                    self.assert_current_route_tree(item)
+                self.assert_current_routes(item)
+        elif isinstance(value, list):
+            for item in value:
+                self.assert_current_routes(item)
+
+    def assert_current_route_tree(self, value):
+        if isinstance(value, dict):
+            for item in value.values():
+                self.assert_current_route_tree(item)
+        elif isinstance(value, list):
+            if value and value[0] == 'api':
+                self.assertNotIn(value[1:2], [['search'], ['discover'], ['batch']], value)
+                self.assertNotIn('--text', value)
+                self.assertNotIn('--live', value)
+            else:
+                for item in value:
+                    self.assert_current_route_tree(item)
+
+    def test_removed_syntax_is_usage_error_before_any_backend_call(self):
+        from . import api_discovery, api_sources, cli
+        cases = [[token, *tail] for token in ('search', 'discover', 'batch')
+                 for tail in ([], ['Camera'], ['Camera', '--source'], ['--task', 'missing.md'])]
+        cases += [['--json', 'search', 'Camera'], ['--project', '.', 'batch', 'Camera'],
+                  ['--source', 'discover', 'Camera']]
+        cases += [['--text', 'Camera'], ['Camera', '--text', 'near a wall'],
+                  ['Camera', '--live'], ['Camera', '--source', '--live']]
+        targets = [(cmd_api, name) for name in
+                   ('lookup', 'typescript_lookup', 'config_lookup', 'tool_contracts',
+                    'capability_map', 'discover_task')]
+        targets += [(api_discovery, name) for name in ('discover_content', 'evaluate')]
+        targets += [(api_sources, name) for name in ('source_project', 'evidence')]
+        targets.append((cmd_api.subprocess, 'run'))
+        with ExitStack() as stack:
+            backends = [stack.enter_context(patch.object(module, name)) for module, name in targets]
+            for rest in cases:
+                for entry in ('main', 'cli'):
+                    with self.subTest(rest=rest, entry=entry), redirect_stdout(io.StringIO()) as out:
+                        code = (main(SimpleNamespace(rest=rest)) if entry == 'main'
+                                else cli.main(['api', *rest]))
+                        self.assertEqual(code, cmd_api.EXIT_USAGE, out.getvalue())
+                        data = json.loads(out.getvalue())
+                        self.assertEqual(data['result'], 'usage-error')
+                        self.assertEqual(data['exit'], cmd_api.EXIT_USAGE)
+                        self.assertEqual(data['next']['help'], ['api', '-h', '--json'])
+                        self.assert_current_routes(data)
+                        for backend in backends:
+                            backend.assert_not_called()
+
+    def test_help_exposes_only_current_api_routes(self):
+        from . import cli
+        for args in ([], ['api', '-h', '--json'], ['api', '--help', '--json']):
+            with self.subTest(args=args), redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(cli.main(args), 0)
+                data = json.loads(out.getvalue())
+            self.assert_current_routes(data)
+            self.assertNotRegex(json.dumps(data), r'\bapi\s+(?:search|discover|batch)\b')
+            if args:
+                self.assertNotIn('--text', data['parameters'])
+                self.assertNotIn('--live', data['parameters'])
+                self.assertNotIn('--text', data['text'])
+                self.assertNotIn('--live', data['text'])
+                self.assertTrue({'words', '--source', '--task', '--all', '--project',
+                                 '--members', '--module', '--limit', '--offset'} <= data['parameters'].keys())
+
+    def test_generated_next_and_lookup_args_use_current_routes(self):
+        requests = [[], ['--all'], ['Camera'], ['Camera', 'Physics'],
+                    ['nova.json', '--limit', '2'], ['--members', 'Camera', '--limit', '2'],
+                    ['--module', 'scene', '--limit', '2'], ['Camera', '--source', '--limit', '1'],
+                    ['Camera near wall']]
+        for rest in requests:
+            with self.subTest(rest=rest), redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(main(SimpleNamespace(rest=rest)), 0, out.getvalue())
+                self.assert_current_routes(json.loads(out.getvalue()))
+
+    def test_explicit_pagination_keeps_totals_and_matches_across_all_pages(self):
+        def invoke(rest):
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(main(SimpleNamespace(rest=rest)), 0, out.getvalue())
+            return json.loads(out.getvalue())
+
+        with patch.dict(os.environ, NOVA_API_MODEL='off'):
+            for query in ('run', 'create', 'audio'):
+                with self.subTest(query=query):
+                    large = invoke([query, '--limit', '100'])
+                    total = large['total']
+                    expected = list(large['matches'])
+                    while page := large.get('next', {}).get('page'):
+                        large = invoke(page[1:])
+                        self.assertEqual(large['total'], total)
+                        expected.extend(large['matches'])
+                        self.assertLessEqual(len(expected), total)
+                    self.assertEqual(len(expected), total)
+                    self.assertGreater(total, 1)
+                    zero = invoke([query, '--offset', '0'])
+                    self.assertEqual(zero['total'], total)
+                    self.assertEqual(zero['matches'], expected[:20])
+                    rest = [query, '--limit', '1']
+                    actual = []
+                    while rest is not None:
+                        page = invoke(rest)
+                        self.assertEqual(page['query'], query)
+                        self.assertEqual(page['total'], total)
+                        self.assertEqual(page['offset'], len(actual))
+                        self.assertEqual(len(page['matches']), 1)
+                        actual.extend(page['matches'])
+                        self.assertLessEqual(len(actual), total)
+                        route = page.get('next', {}).get('page')
+                        rest = route[1:] if route else None
+                    self.assertEqual(actual, expected)
+                    identities = {(row['name'], row.get('kind'), tuple(row.get('lookup_args', ()))) for row in actual}
+                    self.assertEqual(len(identities), total)
+
+    def test_backend_value_errors_are_errors_for_exact_and_natural_queries(self):
+        from . import cli
+        with patch.object(cmd_api, 'node_exe', return_value=None):
+            for query in ('Camera', 'camera near wall'):
+                for entry in ('main', 'cli'):
+                    with self.subTest(query=query, entry=entry), redirect_stdout(io.StringIO()) as out:
+                        code = (main(SimpleNamespace(rest=[query])) if entry == 'main'
+                                else cli.main(['api', query]))
+                        self.assertEqual(code, cmd_api.EXIT_ERROR, out.getvalue())
+                        data = json.loads(out.getvalue())
+                        self.assertEqual((data['result'], data['exit']), ('error', 1))
+                        self.assertIn('local Node and TypeScript', data['message'])
+
+    def test_case_distinct_symbols_keep_their_identity_in_discovery_and_source(self):
+        from .api_discovery import discover_content
+        cases = [('windowState', 'FunctionDeclaration', 'windowState(): WindowState | null'),
+                 ('WindowState', 'InterfaceDeclaration', 'export interface WindowState')]
+        with patch.dict(os.environ, NOVA_API_MODEL='off'):
+            for query, kind, declaration in cases:
+                with self.subTest(query=query):
+                    exact, = lookup(query)['matches']
+                    found = discover_content(query.encode(), '<inline>', cmd_api.typescript_lookup)
+                    item, = found['items']
+                    self.assertEqual(item['status'], 'exact')
+                    card, = item['implementation']
+                    self.assertEqual(card['name'], query)
+                    self.assertEqual(card['lookup_args'], ['api', query])
+                    self.assertEqual((card['source'], card['line']), (exact['source'], exact['line']))
+                    self.assertIn(declaration, card['signature'])
+                    with redirect_stdout(io.StringIO()) as out:
+                        self.assertEqual(main(SimpleNamespace(rest=[query, '--source'])), 0)
+                    source = json.loads(out.getvalue())
+                    first = source['matches'][0]
+                    self.assertEqual((first['name'], first['kind']), (query, kind))
+                    self.assertEqual((first['source'], first['line']), (exact['source'], exact['line']))
+                    self.assertIn(declaration, first['signature'])
+                    ranked = source['ranked'][0]
+                    self.assertEqual((ranked['name'], ranked['via']), (query, 'exact'))
+                    self.assertEqual(ranked['lookup_args'], ['api', query])
+                    self.assertIn('groups', source['evidence'])
+
+    def test_short_queries_keep_concrete_member_identity_in_discovery_and_source(self):
+        from .api_discovery import discover_content
+        cases = [('how to read WindowState.fullscreen', 'WindowState.fullscreen'),
+                 ('how to use Physics.limitCamera', 'Physics.limitCamera')]
+        with patch.dict(os.environ, NOVA_API_MODEL='off'):
+            for query, name in cases:
+                with self.subTest(query=query):
+                    exact, = lookup(name)['matches']
+                    found = discover_content(query.encode(), '<inline>', cmd_api.typescript_lookup)
+                    item, = found['items']
+                    self.assertEqual(item['status'], 'exact')
+                    card, = item['implementation']
+                    self.assertEqual(card['name'], name)
+                    self.assertEqual(card['lookup_args'], ['api', name])
+                    self.assertEqual((card['source'], card['line']), (exact['source'], exact['line']))
+                    with redirect_stdout(io.StringIO()) as out:
+                        self.assertEqual(main(SimpleNamespace(rest=[query, '--source'])), 0)
+                    source = json.loads(out.getvalue())
+                    self.assertEqual(source['query'], query)
+                    self.assertEqual(source['matches'][0]['name'], name)
+                    self.assertIn(name, source['matches'][0]['matched'])
+                    self.assertEqual(source['ranked'][0]['name'], name)
+                    self.assertEqual(source['ranked'][0]['lookup_args'], ['api', name])
+                    self.assertIn('groups', source['evidence'])
+
+    def test_search_word_prefix_survives_paging_as_one_argument(self):
+        for query in ('search Camera', 'search render scene'):
+            with self.subTest(query=query):
+                first = lookup(query, search=True, limit=1)
+                self.assertGreater(first['total'], 1)
+                self.assertEqual(first['query'], query)
+                self.assertEqual(first['next']['page'],
+                                 ['api', query, '--offset', '1', '--limit', '1'])
+                self.assertEqual(first['next']['source'], ['api', query, '--source'])
+                with redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(main(SimpleNamespace(rest=first['next']['page'][1:])), 0)
+                second = json.loads(out.getvalue())
+                self.assertEqual(second['query'], query)
+                self.assertEqual(second['offset'], 1)
+                complete = lookup(query, search=True, limit=100)
+                self.assertEqual(first['matches'] + second['matches'], complete['matches'][:2])
+
+    def test_literal_search_prefix_does_not_select_internal_search(self):
+        query = 'search Camera'
+        for run in (lookup, cmd_api.typescript_lookup):
+            with self.subTest(run=run.__name__):
+                single = run(query)
+                self.assertEqual(single['query'], query)
+                self.assertEqual(single['mode'], 'search')
+                prefixed, exact = run([query, 'Camera'])['results']
+                self.assertEqual(prefixed['query'], query)
+                self.assertEqual(prefixed['mode'], 'search')
+                self.assertEqual(exact['mode'], 'exact')
+                self.assertEqual(exact['matches'][0]['name'], 'Camera')
+
+    def test_internal_search_flag_applies_to_the_whole_request(self):
+        for query in ('Camera', ['Camera', 'Physics']):
+            for search in (False, True):
+                with self.subTest(query=query, search=search):
+                    options = {'search': True} if search else {}
+                    with patch.object(cmd_api, 'typescript_lookup') as backend:
+                        backend.return_value = ({'results': [{'query': q, 'mode': 'exact'} for q in query]}
+                                                if isinstance(query, list) else {'mode': 'exact'})
+                        cmd_api.lookup(query, **options)
+                        backend.assert_called_once_with(query, **options)
+
+    def test_typescript_requests_preserve_literal_search_prefix(self):
+        for query in ('search Camera', ['search Camera', 'Physics']):
+            for search in (False, True):
+                with self.subTest(query=query, search=search), patch.object(cmd_api, 'node_exe', return_value='node'), \
+                        patch.object(cmd_api, 'tsc_js', return_value='tsc'), \
+                        patch.object(cmd_api, 'discovery_rows', return_value=[]), \
+                        patch.object(cmd_api.subprocess, 'run') as run:
+                    run.return_value = SimpleNamespace(returncode=0, stdout='{}')
+                    cmd_api.typescript_lookup(query, **({'search': True} if search else {}))
+                    payload = json.loads(run.call_args.kwargs['input'])
+                    self.assertEqual(payload['query'], query)
+                    self.assertEqual(payload.get('search', False), search)
+                    self.assertEqual('plans' in payload, search)
 
 
 class SourceEvidenceTests(unittest.TestCase):
@@ -167,6 +407,8 @@ class SourceEvidenceTests(unittest.TestCase):
             self.assertEqual(local['ranked'][0]['kind'], 'project')
             self.assertEqual(local['ranked'][0]['line'], 1)
             self.assertIn('evidence', local)
+            self.assertIn('matches', local)
+            self.assertIn('groups', local['evidence'])
             self.assertEqual(search('audio' + 'Init')['ranked'][0]['path'], 'native/script/src/api_audio.cpp')
             self.assertEqual(search('fogRect' + 'Angle')['ranked'][0]['kind'], 'shader')
             self.assertEqual(search('JPH::' + 'BodyID')['ranked'][0]['kind'], 'dependency')
@@ -198,7 +440,7 @@ class SourceEvidenceTests(unittest.TestCase):
         def invoke(*args):
             out = io.StringIO()
             with redirect_stdout(out):
-                code = main(SimpleNamespace(rest=['search', *args]))
+                code = main(SimpleNamespace(rest=list(args)))
             self.assertEqual(code, 0, out.getvalue())
             return json.loads(out.getvalue())
         with patch.object(CtlClient, 'connect_project') as connect, tempfile.TemporaryDirectory() as folder:
@@ -214,8 +456,8 @@ class SourceEvidenceTests(unittest.TestCase):
             client = connect.return_value.__enter__.return_value
             client.pipe = 'test'
             client.call.return_value = {'frame': 9, 'volumetricFog': False, 'unrelated': 1}
-            result = invoke('体积雾', '--project', folder, '--live', '--limit', '2')
-            self.assertFalse(any(arg == '--live' for arg in result['next']['page']))
+            result = invoke('体积雾', '--project', folder, '--source', '--limit', '2')
+            self.assertIn('--source', result['next']['page'])
             self.assertIn(folder, result['next']['page'])
             evidence = result['evidence']
             self.assertEqual(evidence['groups']['project']['snippets'][0]['line'], 2)
@@ -225,10 +467,10 @@ class SourceEvidenceTests(unittest.TestCase):
             client.call.assert_any_call('perf.get', {'sources': True})
             client.call.assert_called_with('graphics.get')
             self.assertEqual(evidence['live']['presentation']['status'], 'no-blit')
-            exact = invoke('Renderer.fog', '--limit', '1', '--project', folder, '--live')
+            exact = invoke('Renderer.fog', '--limit', '1', '--project', folder, '--source')
             self.assertEqual(exact['evidence']['live']['fields'], {'volumetricFog': False})
             connect.side_effect = CtlError(-1, 'offline')
-            live = invoke('体积雾', '--project', folder, '--live')['evidence']['live']
+            live = invoke('体积雾', '--project', folder, '--source')['evidence']['live']
             self.assertEqual(live['status'], 'unavailable')
 
     def test_last_blit_separates_commands_writers_overrides_and_unavailable_paths(self):
@@ -271,7 +513,7 @@ class SourceEvidenceTests(unittest.TestCase):
             file = root / 'main.ts'
             file.write_text(code)
             def refs(term='Renderer.fog'):
-                return lookup('search ' + term, project=folder)['references']
+                return lookup(term, project=folder, search=True)['references']
             data = refs()
             hit, = data['hits']
             self.assertEqual(hit['declaration']['name'], 'Renderer.fog')
@@ -317,7 +559,7 @@ class SourceEvidenceTests(unittest.TestCase):
     def test_control_methods_use_live_contracts(self):
         from .cmd_ctl import methods
         for method in ('time.pause', 'state.restore'):
-            row = lookup('search ' + method)['matches'][0]
+            row = lookup(method, search=True)['matches'][0]
             self.assertEqual(row['lookup_args'], ['ctl', method, '-h', '--json'])
             self.assertEqual(row['summary'], methods()[method]['description'])
 
@@ -369,6 +611,7 @@ class TaskDiscoveryTests(unittest.TestCase):
         from .api_discovery import evaluate
         calls = []
         def run(queries, **options):
+            self.assertIs(options.get('search'), True)
             calls.extend(queries)
             return cmd_api.typescript_lookup(queries, **options)
         with tempfile.TemporaryDirectory() as folder:
@@ -376,7 +619,7 @@ class TaskDiscoveryTests(unittest.TestCase):
             path.write_text(json.dumps([{'text':'NavMesh.findPath', 'expected':[['Absent', 'NavMesh.findPath'], ['Wrong']]},
                                         {'text':'NV-UNKNOWN-9999', 'expected':[]}]), encoding='utf8')
             stats = evaluate(path, run)
-            self.assertEqual(calls, ['search NavMesh.findPath', 'search NV-UNKNOWN-9999'])
+            self.assertEqual(calls, ['NavMesh.findPath', 'NV-UNKNOWN-9999'])
             self.assertEqual((stats['hits'],stats['goals'],stats['complete'],stats['negatives'],stats['false_positives']), (1,2,0,1,0))
             path.write_text(json.dumps([{'text':'NavMesh.findPath', 'expected':[['NavMesh.findPath']], 'forbidden':['NavMesh.findPath']}]), encoding='utf8')
             stats = evaluate(path, run)
@@ -390,7 +633,7 @@ class TaskDiscoveryTests(unittest.TestCase):
         request = '\u5bfc\u5165 glTF \u6a21\u578b\uff0c\u8ba9\u89d2\u8272\u81ea\u52a8\u5bfb\u8def\u5e76\u5904\u7406\u7269\u7406\u78b0\u649e\uff0c\u6dfb\u52a0\u4f53\u79ef\u96fe\u3001UI \u548c\u97f3\u9891\uff0c\u8fd0\u884c\u540e\u622a\u56fe\u5e76\u6d4b\u91cf\u6027\u80fd\u3002'
         output = io.StringIO()
         with redirect_stdout(output):
-            self.assertEqual(main(SimpleNamespace(rest=['discover', '--text', request, '--json'])), 0)
+            self.assertEqual(main(SimpleNamespace(rest=[request])), 0)
         data = json.loads(output.getvalue())
         self.assertEqual(data['mode'], 'discover')
         self.assertEqual(data['task'], '<inline>')
@@ -411,14 +654,14 @@ class TaskDiscoveryTests(unittest.TestCase):
         ]:
             out = io.StringIO()
             with redirect_stdout(out):
-                self.assertEqual(main(SimpleNamespace(rest=['discover', text, '--json'])), 0)
+                self.assertEqual(main(SimpleNamespace(rest=[text])), 0)
             actual = {c['name'] for row in json.loads(out.getvalue())['items'] for c in row['implementation']}
             self.assertFalse(expected - actual, (text, actual))
 
     def test_repeated_key_events_do_not_imply_replay(self):
         cases = [('按住键盘会反复触发，只在刚按下一帧怎么处理', 'input.wasPressed'),
                  ('动画播放到指定秒数时需要触发回调', 'Animator.onMarker')]
-        for (q, expected), row in zip(cases, lookup(['search '+q for q,_ in cases])['results']):
+        for (q, expected), row in zip(cases, lookup([q for q,_ in cases], search=True)['results']):
             self.assertFalse(row.get('intents'), q)
             self.assertIn(expected, [r['name'] for r in row['matches'][:5]], q)
 
@@ -481,7 +724,7 @@ class TaskDiscoveryTests(unittest.TestCase):
                        'generate voices from text', 'NV-UNKNOWN-9999', 'Physics.unknownMethod']
         for model in ('off', ''):
             with patch.dict(os.environ, NOVA_API_MODEL=model):
-                result = lookup(['search ' + q for q in [*cases, *unsupported]], limit=5)['results']
+                result = lookup([*cases, *unsupported], limit=5, search=True)['results']
             for (q, expected), row in zip(cases.items(), result):
                 self.assertIn(expected, [m['name'] for m in row['matches']], q)
                 if '第三人称' in q:
@@ -503,7 +746,7 @@ class TaskDiscoveryTests(unittest.TestCase):
                      'I need to update the mailing address on my credit card', 'I want to compare prices on two different cameras']
         for model in ('off', ''):
             with patch.dict(os.environ, NOVA_API_MODEL=model):
-                results = lookup(['search ' + q for q in [*cases, *negatives]])['results']
+                results = lookup([*cases, *negatives], search=True)['results']
             for (q, expected), result in zip(cases.items(), results):
                 hit = result['matches'][0]
                 self.assertEqual(hit['name'], expected, q)
@@ -529,7 +772,7 @@ class TaskDiscoveryTests(unittest.TestCase):
 9. 通过脑电波控制角色""", encoding='utf-8-sig')
             output = io.StringIO()
             with redirect_stdout(output):
-                self.assertEqual(main(SimpleNamespace(rest=['discover', '--task', str(path), '--json'])), 0)
+                self.assertEqual(main(SimpleNamespace(rest=['--task', str(path)])), 0)
             data = json.loads(output.getvalue())
             self.assertFalse(marker.exists())
             self.assertEqual(data['mode'], 'discover')
@@ -578,7 +821,7 @@ class ApiLookupTests(unittest.TestCase):
                      'how to set up automatic replies for vacation emails']
         for model in ('off', ''):
             with patch.dict(os.environ, NOVA_API_MODEL=model):
-                results = lookup(['search ' + q for q in [*questions, *unrelated]])['results']
+                results = lookup([*questions, *unrelated], search=True)['results']
             for q, result in zip(questions, results):
                 self.assertTrue(result['partial'], q)
                 hit = result['matches'][0]
@@ -590,9 +833,9 @@ class ApiLookupTests(unittest.TestCase):
 
     def test_action_results_disclose_interface_and_inflection_evidence(self):
         with patch.dict(os.environ, NOVA_API_MODEL='off'):
-            image, state, mesh = lookup(['search export packed RGB image to exr',
-                'search how to restore a snapshot of the random streams',
-                'search how can I cap simple planar openings'])['results']
+            image, state, mesh = lookup(['export packed RGB image to exr',
+                'how to restore a snapshot of the random streams',
+                'how can I cap simple planar openings'], search=True)['results']
         for result, action, term, source in [(image, 'encodeExrFloat', 'packed', 'FloatRgbImage'),
                 (state, 'restoreState', 'streams', 'StateSnapshot')]:
             hit = result['matches'][0]
@@ -613,7 +856,7 @@ class ApiLookupTests(unittest.TestCase):
         for model in ('off', ''):
             with patch.dict(os.environ, NOVA_API_MODEL=model):
                 queries = [q for q, _ in cases] + unrelated
-                results = lookup(['search ' + q for q in queries])['results']
+                results = lookup(list(queries), search=True)['results']
             for (q, expected), result in zip(cases, results):
                 hits = {m['name']: m for m in result['matches'][:5]}
                 self.assertIn(expected, hits, q)
@@ -628,7 +871,7 @@ class ApiLookupTests(unittest.TestCase):
         queries = ['怎么把布帘最上面一排点固定在弯曲的帘杆上？', '选角界面里怎么用 await 读入一个 glb 模型？',
                    'How can I keep an avocado from browning overnight?', 'How often should I water a potted basil plant?']
         with patch.dict(os.environ, NOVA_API_MODEL=''):
-            cloth, model, *others = lookup(['search ' + q for q in queries])['results']
+            cloth, model, *others = lookup(list(queries), search=True)['results']
         hit = next(m for m in cloth['semantic']['suggestions'] if m['name'] == 'Cloth.pinTopRow')
         self.assertIn('固定', hit['terms'])
         self.assertIn(['布帘', 'cloth'], hit['alignment'])
@@ -640,13 +883,13 @@ class ApiLookupTests(unittest.TestCase):
         for result in others:
             self.assertFalse(result['matches'] or result['semantic']['suggestions'])
         with patch.dict(os.environ, NOVA_API_MODEL='off'):
-            single, repeated = lookup(['search how to find the missing marker',
-                                       'search how to find the missing marker and markers'])['results']
+            single, repeated = lookup(['how to find the missing marker',
+                                       'how to find the missing marker and markers'], search=True)['results']
         self.assertEqual(single['matches'], repeated['matches'])
 
     def test_offline_semantics_are_traceable_and_separate_from_literal_matches(self):
         with patch.dict(os.environ, NOVA_API_MODEL=''):
-            rows = lookup(['search ' + term for term in ('sea waves', '天空', '风速', '体积雾', '倒角', '光追反射', '何以解忧')])['results']
+            rows = lookup([term for term in ('sea waves', '天空', '风速', '体积雾', '倒角', '光追反射', '何以解忧')], search=True)['results']
         for result, expected in zip(rows, ('Ocean.', 'Atmosphere.', 'WindField.speed')):
             self.assertEqual(result['matches'], [])
             info = result['semantic']
@@ -665,7 +908,7 @@ class ApiLookupTests(unittest.TestCase):
                    'temporal ghosting': 'Renderer.taaDepthRejection'}
         for model in ('off', ''):
             with patch.dict(os.environ, NOVA_API_MODEL=model):
-                results = lookup(['search ' + q for q in queries])['results']
+                results = lookup(list(queries), search=True)['results']
             for q, result in zip(queries, results):
                 self.assertEqual(result['matches'][0]['name'], queries[q], q)
                 self.assertFalse(result['semantic'].get('suggestions'), q)
@@ -676,7 +919,7 @@ class ApiLookupTests(unittest.TestCase):
                    '移动有残影': 'Renderer.taaDepthRejection', '按键松开之后': 'input.wasReleased'}
         for model in ('off', ''):
             with patch.dict(os.environ, NOVA_API_MODEL=model):
-                results = lookup(['search ' + q for q in queries])['results']
+                results = lookup(list(queries), search=True)['results']
             for q, result in zip(queries, results):
                 self.assertEqual(result['matches'][0]['name'], queries[q], q)
                 if queries[q] != 'AudioBus.volume':
@@ -688,7 +931,7 @@ class ApiLookupTests(unittest.TestCase):
                  '光追反射采样': ('reflectionSamples', 'reflectionSamples')}
         for model in ('off', ''):
             with patch.dict(os.environ, NOVA_API_MODEL=model):
-                rows = lookup(['search ' + term for term in terms])['results']
+                rows = lookup(list(terms), search=True)['results']
             for result, (setting, member) in zip(rows, terms.values()):
                 self.assertCountEqual([r['name'] for r in result['matches'][:2]],
                                       ['nova.json.render.' + setting, 'Renderer.' + member], (model, result['query']))
@@ -710,7 +953,7 @@ class ApiLookupTests(unittest.TestCase):
         unrelated = ['螺丝拧入木头的阻力曲线', 'what is for dinner', '何以解忧', '顶层谜题', 'xxyzzqq']
         def measure(model):
             with patch.dict(os.environ, NOVA_API_MODEL=model):
-                results = lookup(['search ' + q for q in [*questions, *unrelated]])['results']
+                results = lookup([*questions, *unrelated], search=True)['results']
             hits = set()
             for result, question in zip(results, [*questions, *unrelated]):
                 alternatives = result['semantic'].get('suggestions', [])
@@ -728,7 +971,7 @@ class ApiLookupTests(unittest.TestCase):
         queries = {'按键抬起':'input.wasReleased', '按键按下':'input.wasPressed', '半透明材质':'Material.transparent',
                    '镜头对焦距离':'focusDistance', 'mesh subtraction':'EditableMesh.boolean', 'pause simulation':'ctl.time.pause',
                    'ramp audio gain':'AudioBus.fade', 'surface roughness':'MeshStandardMaterial.roughness'}
-        results = lookup(['search ' + q for q in queries])['results']
+        results = lookup(list(queries), search=True)['results']
         for question, result in zip(queries, results):
             self.assertTrue(result['matches'][0]['name'].endswith(queries[question]), question)
 
@@ -741,15 +984,15 @@ class ApiLookupTests(unittest.TestCase):
                 for width in (4, 8):
                     model.write_bytes(b'NVEC1Q8\0' + struct.pack('<II', 1, width) + bytes([1]) * width +
                                       struct.pack('<ff', 1., -1.) + '▁ocean'.encode())
-                    result = lookup('search ocean')
+                    result = lookup('ocean', search=True)
                     self.assertEqual(result['semantic']['dim'], width)
                     self.assertTrue(result['matches'])
                 model.write_bytes(b'broken')
-                result = lookup('search ocean')
+                result = lookup('ocean', search=True)
                 self.assertEqual(result['semantic']['status'], 'unavailable')
                 self.assertTrue(result['matches'])
         with patch.dict(os.environ, NOVA_API_MODEL='off'):
-            result = lookup('search ocean')
+            result = lookup('ocean', search=True)
             self.assertEqual(result['semantic']['status'], 'disabled')
             self.assertTrue(result['matches'])
 
@@ -801,7 +1044,7 @@ class ApiLookupTests(unittest.TestCase):
         for model in ('off', ''):
             with patch.dict(os.environ, NOVA_API_MODEL=model):
                 terms = ['onGround', 'jumpSpeed', '判断角色是否着地', '弹跳系数', '降低音量', '一边录屏一边把游戏声音一起保存']
-                ground, jump, landed, bounce, volume, capture = lookup(['search ' + q for q in terms])['results']
+                ground, jump, landed, bounce, volume, capture = lookup(list(terms), search=True)['results']
             for result in (ground, landed):
                 top = result['matches'][0]
                 self.assertEqual(top['name'], 'CharacterState.onGround')
@@ -860,7 +1103,7 @@ class ApiLookupTests(unittest.TestCase):
         self.assertIn('sim', sim['members'])
         self.assertEqual(sim['tool']['kind'], 'command')
         self.assertEqual(invoke('record.input')['contract']['lookup_args'], ['record','input','-h','--json'])
-        batch = invoke('batch', 'sim', 'run.input', 'input.actions.released', 'nova.json.render.ao.radius')
+        batch = invoke('sim', 'run.input', 'input.actions.released', 'nova.json.render.ao.radius')
         self.assertFalse(batch['unresolved'])
         self.assertEqual(batch['results'][1]['mode'], 'tool')
         timing = {row['query']: row['tool'] for row in invoke('record.fps', 'record.audio', 'record.speed')['results']}
@@ -900,11 +1143,12 @@ class ApiLookupTests(unittest.TestCase):
         self.assertIn('physics', data['modules'])
         self.assertEqual(data['next']['all'], ['api', '--all'])
 
-    def test_search_and_native_contracts_in_one_compiler_pass(self):
-        result = lookup(['search xxx', 'search render scene', 'search 灯光', 'search 碰撞', 'search 水波',
-                         'Character.move', 'CharacterInput', 'CharacterInput.velocity', 'Renderer.renderScale',
-                         'GpuTexture.width', 'RendererOptions.present'])
-        unknown, render, lights, collision, waves, move, params, velocity, scale, width, present = result['results']
+    def test_search_and_native_contracts_preserve_declaration_details(self):
+        unknown, render, lights, collision, waves = lookup(
+            ['xxx', 'render scene', '灯光', '碰撞', '水波'], search=True)['results']
+        move, params, velocity, scale, width, present = lookup([
+            'Character.move', 'CharacterInput', 'CharacterInput.velocity', 'Renderer.renderScale',
+            'GpuTexture.width', 'RendererOptions.present'])['results']
         self.assertEqual((unknown['matches'], unknown['total']), ([], 0))
 
         def names(result):
@@ -1056,10 +1300,10 @@ export function accept(value: Partial<Payload>): void {}
         self.assertIn('采集',match['effect'])
         self.assertIn('@example',match['doc'])
         with patch.object(cmd_api,'discovery_rows',return_value=[]), patch.dict(os.environ,NOVA_API_MODEL='off'):
-            result = cmd_api.typescript_lookup('search 采集独立测量结果', outcomes=True)
+            result = cmd_api.typescript_lookup('采集独立测量结果', outcomes=True, search=True)
             self.assertEqual(result['effects'][0]['name'], 'sample')
             path.write_text('export const replacement = 1;', encoding='utf8')
-            self.assertFalse(cmd_api.typescript_lookup('search 采集独立测量结果', outcomes=True).get('effects'))
+            self.assertFalse(cmd_api.typescript_lookup('采集独立测量结果', outcomes=True, search=True).get('effects'))
 
     def test_method_overloads_exclude_the_implementation_signature(self):
         result = lookup("Sample.use")

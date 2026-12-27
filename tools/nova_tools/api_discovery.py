@@ -382,7 +382,7 @@ def resolve_tasks(tasks, lookup):
     targets = sorted(set(OBSERVERS.values()) | {'ctl.log.tail', 'check', 'test'})
     for start in range(0, len(requests), 64):
         chunk = requests[start:start + 64]
-        batch = lookup(['search ' + piece[1] for piece, _, _ in chunk], limit=5, targets=targets)
+        batch = lookup([piece[1] for piece, _, _ in chunk], search=True, limit=5, targets=targets)
         for (piece, result, merged), row in zip(chunk, batch['results'], strict=True):
             append_items(result, merged, [piece], dict(targets=batch['targets'], results=[row]))
 

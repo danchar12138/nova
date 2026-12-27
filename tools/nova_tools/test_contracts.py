@@ -183,8 +183,8 @@ print(json.dumps(list(root['commands'])))
             self.invoke('job', str(project), 'invalid', 'record', '--fps', '1001', expected=5)
 
     def test_declaration_navigation_and_misses(self):
-        result = cmd_api.lookup(['PointLight', 'SpotLight.angle', 'search 键盘', 'search 射线', 'search 照明', 'search 聚光灯', 'PointLight.unknown'])
-        light, angle, *rest = result['results']
+        light, angle, missing = cmd_api.lookup(['PointLight', 'SpotLight.angle', 'PointLight.unknown'])['results']
+        rest = cmd_api.lookup(['键盘', '射线', '照明', '聚光灯'], search=True)['results'] + [missing]
         nav = light['matches'][0]['next']
         self.assertEqual(nav['constructor'], ['api', 'PointLight.constructor'])
         self.assertIn('radians', angle['matches'][0]['owner_summary'])
@@ -205,7 +205,7 @@ print(json.dumps(list(root['commands'])))
         help_info = self.invoke('package', '-h', '--json')
         release = self.invoke(*help_info['config_args'])
         self.assertEqual(startup_frames({}), release['fields']['frames']['default'])
-        row = cmd_api.lookup('search nova.json.package.record')['matches'][0]
+        row = cmd_api.lookup('nova.json.package.record', search=True)['matches'][0]
         rule = self.invoke(*row['lookup_args'])
         self.assertEqual(rule['field'], 'package.record')
         self.assertEqual(row['source'], rule['source'])
@@ -226,8 +226,9 @@ print(json.dumps(list(root['commands'])))
                 self.assertIn('nova api nova.json.package', str(error.exception))
 
     def test_shadow_diagnosis_reaches_actual_snapshot_and_light_fields(self):
-        search, method, fields, maps, light, softness, hidden = cmd_api.lookup([
-            'search 阴影闪烁', 'Renderer.graphicsSnapshot', 'GraphicsSnapshot', 'GraphicsSnapshot.shadowMaps',
+        search = cmd_api.lookup('阴影闪烁', search=True)
+        method, fields, maps, light, softness, hidden = cmd_api.lookup([
+            'Renderer.graphicsSnapshot', 'GraphicsSnapshot', 'GraphicsSnapshot.shadowMaps',
             'DirectionalLight.shadow', 'DirectionalLight.shadow.softness', 'Renderer.collectGraphics'])['results']
         self.assertTrue({'Renderer.graphicsSnapshot', 'DirectionalLight.shadow'} <= {m['name'] for m in search['matches']})
         self.assertIn('GraphicsSnapshot', method['matches'][0]['related'])
@@ -244,7 +245,8 @@ print(json.dumps(list(root['commands'])))
     def test_natural_requests_distinguish_partial_evidence_from_complete_matches(self):
         requests = ['修改了哪些顶点', '网格局部更新', '怎么录制带声音的视频', '移动相机', '画面远景闪烁',
                     '怎么绘制中文文字', '查看碰撞形状', '运动模糊', '顶层谜题', '何以解忧', '如何全屏并录制带声音的视频']
-        results = cmd_api.lookup(requests + ['search ' + q for q in requests])['results']
+        results = (cmd_api.lookup(requests)['results'] +
+                   cmd_api.lookup(requests, search=True)['results'])
         for plain, explicit in zip(results, results[len(requests):]):
             self.assertEqual(plain['matches'], explicit['matches'])
             self.assertEqual(plain.get('partial'), explicit.get('partial'))
@@ -279,10 +281,10 @@ print(json.dumps(list(root['commands'])))
         queries = {'branch':'bench.branch', '同输入对照':'bench.branch', 'set-at':'run.set-at',
                    '定帧改参':'run.set-at', '混音断言':'record.audio-checks', '抽帧':'record.probe', 'record set-at':'record.set-at', 'record.audio':'record.audio',
                    'bench branch':'bench.branch', 'branch=12:render.reflectionSamples=4':'bench.branch', 'audio-checks':'record.audio-checks', 'sim.jobs':'sim.jobs'}
-        requests = ['search ' + q for q in queries]
+        requests = list(queries)
         for model in ('off', ''):
             with patch.dict('os.environ', NOVA_API_MODEL=model):
-                rows = cmd_api.lookup(requests)['results']
+                rows = cmd_api.lookup(requests, search=True)['results']
             for row, expected in zip(rows, queries.values()):
                 best = row['matches'][0]
                 self.assertEqual(best['name'], expected, row['query'])
@@ -294,9 +296,9 @@ print(json.dumps(list(root['commands'])))
                 self.assertEqual(topic['domain'], cli.runtime_options(command)[key])
                 self.assertNotIn('options', topic)
         for q in ('record.shots-dir', 'bench.set-at', 'review.mix', 'sim.run-dir'):
-            self.assertNotIn(q, [r['name'] for r in cmd_api.lookup('search ' + q)['matches']])
-        self.assertFalse(any(m['kind']=='option' for m in cmd_api.lookup('search branch',module='scene')['matches']))
-        self.assertEqual(cmd_api.lookup('search input')['matches'][0]['name'], 'input')
+            self.assertNotIn(q, [r['name'] for r in cmd_api.lookup(q, search=True)['matches']])
+        self.assertFalse(any(m['kind']=='option' for m in cmd_api.lookup('branch',module='scene', search=True)['matches']))
+        self.assertEqual(cmd_api.lookup('input', search=True)['matches'][0]['name'], 'input')
 
     def test_all_runtime_options_share_their_executable_contract(self):
         options = {f'{cmd}.{key}': (cmd, key, domain) for cmd in sorted(cli.RUNTIME)
@@ -320,7 +322,7 @@ print(json.dumps(list(root['commands'])))
             self.assertEqual(item['contract_source'], indexed[name]['source'])
             self.assertEqual(indexed[name]['signature'], f'{key}={domain}')
         for q in ('set-at', 'record set-at', 'state-log', 'bench.branch', 'audio-checks'):
-            self.assertEqual(cmd_api.lookup('search ' + q)['total'], 1)
+            self.assertEqual(cmd_api.lookup(q, search=True)['total'], 1)
 
     def test_search_routes_reach_the_declared_configuration_tool_and_api(self):
         start = self.invoke('api')['next']['config']
@@ -328,7 +330,7 @@ print(json.dumps(list(root['commands'])))
         catalog = self.invoke(*start)
         for section, row in catalog['sections'].items():
             self.assertEqual(self.invoke(*row['lookup_args'])['fields'], contracts.project_fields()[section])
-        results = cmd_api.lookup(['search ' + word for word in ('纹理', '网格', '全屏', '录制视频')])['results']
+        results = cmd_api.lookup([word for word in ('纹理', '网格', '全屏', '录制视频')], search=True)['results']
         for result, expected in zip(results, ('TextureLoader', 'EditableMesh', 'nova.json.window.mode', 'record')):
             by_name = {r['name']: r for r in result['matches']}
             info = self.invoke(*by_name[expected]['lookup_args'])
@@ -339,8 +341,8 @@ print(json.dumps(list(root['commands'])))
                 self.assertIn('requestFullscreen', by_name)
             else:
                 self.assertEqual(info['mode'], 'exact')
-        self.assertFalse(any(m['kind'] == 'command' for m in cmd_api.lookup('search record', module='scene')['matches']))
-        partial = cmd_api.lookup('search 如何让游戏全屏并录制视频')
+        self.assertFalse(any(m['kind'] == 'command' for m in cmd_api.lookup('record', module='scene', search=True)['matches']))
+        partial = cmd_api.lookup('如何让游戏全屏并录制视频', search=True)
         found = {hit['name'] for hit in partial['matches']}
         self.assertTrue({'record', 'nova.json.window.mode'} <= found)
         page = self.invoke('api', 'nova.json', '--limit', '2')

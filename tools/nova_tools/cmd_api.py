@@ -169,10 +169,10 @@ def typescript_lookup(query, **options):
     library = REPO / "engine"
     queries = query if isinstance(query, list) else [query]
     if not options.get('module') and not options.get('members') and any(
-            q.lower().startswith('search ') or not q.isascii() for q in queries):
+            options.get('search') or not q.isascii() for q in queries):
         from .api_discovery import search_plan
         options['discovery'] = list(discovery_rows())
-        options['plans'] = [search_plan(q.removeprefix('search ').strip()) for q in queries]
+        options['plans'] = [search_plan(q.strip()) for q in queries]
     payload = json.dumps({**options, "query": query, "batchLimit": BATCH_LIMIT,
                           "entry": str((library / "index.ts").resolve()),
                           "tsconfig": str((REPO / "engine" / "tsconfig.base.json").resolve()),
@@ -192,35 +192,20 @@ def discover_task(path, *, preview=False):
     from .api_discovery import discover
     return discover(Path(path), typescript_lookup, preview=preview)
 
-MODES = {'discover': 'Internal route for natural-language capability discovery.',
-         'batch': f'Internal route for resolving up to {BATCH_LIMIT} exact symbols.',
-         'search': 'Internal route for searching declarations, source and runtime evidence.'}
-
-def command_parser(mode=''):
+def command_parser():
     from .contracts import Parser
-    p = Parser(prog=('nova api ' + mode).strip(), description=MODES.get(mode,
+    p = Parser(prog='nova api', description=
                'One live capability entry. No arguments shows the current map. Plain-language goals find candidate operations, '
                'one or more symbols open exact contracts, and --source expands implementation and available runtime evidence. '
-               'No match does not prove the engine lacks support.'))
+               'No match does not prove the engine lacks support.')
     p.add_argument('--json', action='store_true', help='JSON is already the default')
-    if mode == 'discover':
-        p.add_argument('words', nargs='*', metavar='TEXT', help='inline requirements instead of a file')
-        p.add_argument('--text', metavar='TEXT', help='inline requirements, e.g. "导入模型，添加体积雾并截图"')
-        p.add_argument('--task', type=Path, metavar='FILE', help='local UTF-8 requirements. Clauses can describe separate effects')
-        p.add_argument('--evaluate', type=Path, metavar='JSON', help='measure top-5 retrieval on an external array of {text, expected:[[equivalent names], ...], forbidden?:[names]}. Empty expected means no candidates. No game execution or quality score.')
-        return p
-    p.add_argument('words', nargs='+' if mode else '*', metavar='TEXT' if mode == 'discover' else 'SYMBOL')
-    if mode == 'search':
-        p.add_argument('--source', action='store_true', help='expand declaration, project, engine, shader, dependency, test and live evidence')
-        p.add_argument('--project', metavar='DIR', help='project to include, defaults to cwd or paired project')
-        p.add_argument('--live', action='store_true', help='force runtime inspection when a project is running')
-    if not mode:
-        p.add_argument('--all', action='store_true', help='full generated capability and tool map with static project uses')
-        p.add_argument('--project', metavar='DIR', help='project to include, defaults to cwd or paired project')
-        p.add_argument('--members', metavar='SYMBOL', help='page through direct members, including inherited API')
-        p.add_argument('--source', action='store_true', help='include implementation and available live execution evidence')
-        p.add_argument('--task', type=Path, metavar='FILE', help='discover capabilities from a UTF-8 task file')
-        p.add_argument('--evaluate', type=Path, metavar='JSON', help=argparse.SUPPRESS)
+    p.add_argument('words', nargs='*', metavar='QUERY')
+    p.add_argument('--all', action='store_true', help='full generated capability and tool map with static project uses')
+    p.add_argument('--project', metavar='DIR', help='project to include, defaults to cwd or paired project')
+    p.add_argument('--members', metavar='SYMBOL', help='page through direct members, including inherited API')
+    p.add_argument('--source', action='store_true', help='include implementation and available live execution evidence')
+    p.add_argument('--task', type=Path, metavar='FILE', help='discover capabilities from a UTF-8 task file')
+    p.add_argument('--evaluate', type=Path, metavar='JSON', help=argparse.SUPPRESS)
     p.add_argument('--module', metavar='NAME', help='focus on one module from the map. Follow next.page for more')
     p.add_argument('--limit', type=int, help='1..100, default 20')
     p.add_argument('--offset', type=int, help='zero-based result offset')
@@ -229,129 +214,86 @@ def command_parser(mode=''):
 USAGE = command_parser().format_usage().strip()
 
 def help_topic(words, parser):
-    # Capability discovery, exact contracts and source/runtime evidence are one public entry.
-    # Legacy mode spellings still dispatch internally, but help exposes only the unified contract.
     return parser, {}, {}, []
 
 def main(args):
+    from .contracts import UsageError
     rest = list(args.rest)
     if len(rest) == 1 and rest[0].upper().startswith('NV-'):
         from .cmd_docs import explain
         return explain(rest[0])
+    parser = command_parser()
     try:
-        mode = rest.pop(0) if rest and rest[0] in MODES else ''
-        force_search = False
-        parser = command_parser(mode)
         opts = vars(parser.parse_intermixed_args(rest))
-        opts.pop('json', None)
-        if not mode:
-            task, evaluate = opts.pop('task'), opts.pop('evaluate')
-            words = opts['words']
-            scoped = any(opts.get(k) is not None for k in ('module', 'members', 'limit', 'offset'))
-            if sum((bool(words), task is not None, evaluate is not None)) > 1:
-                raise ValueError('provide TEXT, --task FILE or --evaluate JSON separately')
-            if opts['source']:
-                if opts['all'] or opts['members'] is not None or task is not None or evaluate is not None or opts['module'] is not None:
-                    raise ValueError('--source takes a query, optional --project and pagination')
-                mode = 'search'
-                for key in ('all', 'members'):
-                    opts.pop(key)
-                opts['live'] = False
-            elif task is not None or evaluate is not None or (words and not scoped and not opts['all'] and
-                    not all(re.fullmatch(r'[A-Za-z_$][\w.$:-]*', word) for word in words)):
-                if opts['all'] or scoped or opts['project'] is not None:
-                    raise ValueError('task discovery takes TEXT or --task FILE without map or pagination options')
-                mode = 'discover'
-                opts = dict(words=words, text=None, task=task, evaluate=evaluate)
-            elif (opts.get('offset') or 0) > 0 and words and opts.get('members') is None and opts.get('module') is None:
-                force_search = True
-            elif len(words) > 1 and not scoped and not opts['all']:
-                if opts['project'] is None:
-                    mode = 'batch'
-                    opts = dict(words=words, module=None, limit=None, offset=None)
-
-        if mode == 'discover':
-            words, text, path = opts['words'], opts['text'], opts['task']
-            if sum((bool(words), text is not None, path is not None, opts['evaluate'] is not None)) != 1:
-                raise ValueError('provide exactly one of TEXT, --text TEXT, --task FILE or --evaluate JSON')
-            if path is None and opts['evaluate'] is None:
-                text = ' '.join(words) if words else text
-                if not text.strip():
-                    raise ValueError('expected nonempty task text')
-        if not mode:
-            names, wide, project = opts['words'], opts.pop('all'), opts.pop('project')
-            scoped = any(opts[k] is not None for k in ('module','members','limit','offset'))
-            if (wide and names) or ((wide or project is not None) and scoped):
-                raise ValueError('use --all for the overview, --project with the overview or exact names')
-            if not scoped and (len(names) != 1 or project is not None):
-                mode = 'map'
-        if mode in ('map', 'discover'):
-            try:
-                if mode == 'map':
-                    if len(names) > BATCH_LIMIT:
-                        raise ValueError(f'provide up to {BATCH_LIMIT} names or --all')
-                    from .api_sources import source_project
-                    directory = source_project(project, False) if not names or project is not None else None
-                    result = capability_map(names, all_members=wide, project=directory)
-                    if names and result.get('status') == 'no-match' and len(names) == 1:
-                        from .api_discovery import discover_content
-                        result = discover_content(names[0].encode('utf-8'), '<inline>', typescript_lookup)
-                elif opts['evaluate'] is not None:
-                    from .api_discovery import evaluate
-                    result = evaluate(opts['evaluate'], typescript_lookup)
-                elif path is not None:
-                    result = discover_task(path)
-                else:
-                    from .api_discovery import discover_content
-                    result = discover_content(text.encode('utf-8'), '<inline>', typescript_lookup)
-            except (OSError, ValueError, subprocess.SubprocessError) as exc:
-                hint = ' Use --text TEXT for inline requirements.' if mode == 'discover' and isinstance(exc, OSError) else ''
-                return summary('api', 'error', EXIT_ERROR, mode=mode, message=str(exc) + hint)
-            return summary('api', result.pop('status', 'ok'), 0, **result)
-        words = opts.pop('words')
-        project = opts.pop('project', None)
-        live = opts.pop('live', False)
-        expand = opts.pop('source', False) or live
-        source = mode == 'search' and not opts.get('module')
-        if source and project is None:
-            from .api_sources import source_project
-            auto_project = source_project(None, False)
-            project = str(auto_project) if auto_project else None
-        if source and project:
-            live = True
-        if (source and not ' '.join(words).strip()) or (not source and (expand or project is not None)):
-            raise ValueError('source evidence requires a nonempty query without --module')
-        if source and opts.get('limit') is None:
-            opts['limit'] = 5
+        opts.pop('json')
+        words, wide, project, source, task, evaluation = (opts.pop(k) for k in
+            ('words', 'all', 'project', 'source', 'task', 'evaluate'))
+        if words and words[0] in ('search', 'discover', 'batch'):
+            raise UsageError('removed API subcommand. Use nova api QUERY, nova api SYMBOL ... or nova api QUERY --source')
         options = {k: v for k, v in opts.items() if v is not None}
         if not 1 <= options.get('limit', 20) <= 100 or not 0 <= options.get('offset', 0) <= 2**31 - 1:
-            raise ValueError(USAGE)
+            raise UsageError(USAGE)
+        if sum((bool(words), task is not None, evaluation is not None)) > 1:
+            raise UsageError('provide QUERY, --task FILE or --evaluate JSON separately')
         if 'members' in options and (words or 'module' in options):
-            raise ValueError('--members takes one symbol and optional pagination')
+            raise UsageError('--members takes one symbol and optional pagination')
+        if (wide and words) or ((wide or project is not None) and options and not source):
+            raise UsageError('use --all for the overview, --project with the overview or exact names')
         query = ' '.join(words).strip()
-        if force_search or (not mode and query == 'nova.json' and options.get('limit') is not None):
-            query = 'search ' + query
-        if mode == 'batch':
+        natural = bool(words) and not options and not wide and not all(
+            re.fullmatch(r'[A-Za-z_$][\w.$:-]*', word) for word in words)
+        if source:
+            if not query or wide or task is not None or evaluation is not None or 'module' in options or 'members' in options:
+                raise UsageError('--source takes a nonempty query, optional --project and pagination')
+            options.setdefault('limit', 5)
+            options.update(search=True, outcomes=True)
+        elif task is not None or evaluation is not None or natural:
+            if wide or options or project is not None:
+                raise UsageError('task discovery takes QUERY or --task FILE without map or pagination options')
+            from .api_discovery import discover_content, evaluate
+            if evaluation is not None:
+                result = evaluate(evaluation, typescript_lookup)
+            elif task is not None:
+                result = discover_task(task)
+            else:
+                if not query:
+                    raise UsageError('expected nonempty task text')
+                result = discover_content(query.encode('utf-8'), '<inline>', typescript_lookup)
+            return summary('api', result.pop('status', 'ok'), 0, **result)
+        elif not options and (wide or not words or project is not None):
             if len(words) > BATCH_LIMIT:
-                raise ValueError(MODES[mode])
+                raise UsageError(f'provide up to {BATCH_LIMIT} names or --all')
+            from .api_sources import source_project
+            directory = source_project(project) if not words or project is not None else None
+            result = capability_map(words, all_members=wide, project=directory)
+            if words and result.get('status') == 'no-match' and len(words) == 1:
+                from .api_discovery import discover_content
+                result = discover_content(words[0].encode('utf-8'), '<inline>', typescript_lookup)
+            return summary('api', result.pop('status', 'ok'), 0, **result)
+        elif len(words) > 1 and not options:
+            if len(words) > BATCH_LIMIT:
+                raise UsageError(f'provide up to {BATCH_LIMIT} symbols')
             query = words
-        elif mode == 'search':
-            query = 'search ' + query
-        if not query and options and not (options.get('module') or options.get('members')):
-            raise ValueError(USAGE)
-    except ValueError as exc:
+        elif not query and not (options.get('module') or options.get('members')):
+            raise UsageError(USAGE)
+        elif words and not (options.get('module') or options.get('members')) and any(
+                key in options for key in ('limit', 'offset')):
+            options['search'] = True
+    except UsageError as exc:
         return summary('api', 'usage-error', EXIT_USAGE, message=str(exc), usage=parser.format_usage().strip(),
-                       next={'help': ['api', *([mode] if mode else []), '-h', '--json']})
+                       next={'help': ['api', '-h', '--json']})
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return summary('api', 'error', EXIT_ERROR, message=str(exc))
     try:
         if source:
             from .api_sources import evidence, source_project
-            options["outcomes"] = True
-            directory = source_project(project, live)
-            if directory and expand:
+            directory = source_project(project)
+            live = directory is not None
+            if directory:
                 options['project'] = str(directory)
-        tool = tool_contracts([query]).get(query) if not mode and not options and not query.startswith('nova.json') else None
+        tool = tool_contracts([query]).get(query) if isinstance(query, str) and not options and not query.startswith('nova.json') else None
         if tool:
-            # In particular, sim is both a script export and a CLI command. Keep both identities.
+            # sim is both a script export and a CLI command. Expose both identities.
             if tool['kind'] == 'command' and node_exe() and tsc_js():
                 try:
                     script = typescript_lookup('', outline=dict(names=[query], all=False))
@@ -362,25 +304,19 @@ def main(args):
                                    next={'inspect':tool['lookup_args'], 'declaration':['api',query]})
             return summary('api', 'ok', 0, mode='tool', contract=tool, next={'inspect':tool['lookup_args']})
         result = lookup(query, **options)
-        if mode == 'batch' and result.get('status') in ('no-match', 'partial') and any(word.lower() in ENGLISH_INTENT_WORDS for word in words):
+        if isinstance(query, list) and result.get('status') in ('no-match', 'partial') and any(word.lower() in ENGLISH_INTENT_WORDS for word in words):
             from .api_discovery import discover_content
             discovered = discover_content(' '.join(words).encode('utf-8'), '<inline>', typescript_lookup)
             if discovered.get('items'):
                 return summary('api', discovered.pop('status', 'ok'), 0, **discovered)
         if source:
-            result['evidence'] = evidence(query[7:], result, directory, live)
+            result['evidence'] = evidence(query, result, directory, live)
             if page := result['next'].get('page'):
-                if expand:
-                    page.append('--source')
+                page.append('--source')
                 if project:
                     page.extend(['--project', project])
-            if expand:
-                result['next'].pop('source', None)
-            elif project and 'source' in result['next']:
-                result['next']['source'].extend(['--project', project])
-            if not live and 'project' in result['evidence']['indexes']:
-                result['next']['live'] = ['api', query[7:], '--source', '--project', result['evidence']['indexes']['project']['root']]
-        if (result.get('effects') or result.get('alternatives')) and not result['total']:
+            result['next'].pop('source', None)
+        if (result.get('effects') or result.get('alternatives')) and not result.get('total'):
             result['status'] = 'suggestions'
         if result.get('match_type') == 'ambiguous':
             result['status'] = 'ambiguous'
@@ -389,22 +325,6 @@ def main(args):
         if source and not result['total'] and (result['evidence']['groups'] or
                 result['evidence'].get('live', {}).get('presentation', {}).get('status') == 'matched'):
             result['status'] = 'source-matches'
-        if source and not expand:
-            report = result.pop('evidence')
-            status = report['semantic']
-            if result.get('status') != 'source-matches' and not result['total'] and status['suggestions']:
-                result['status'] = 'suggestions'
-            result['coverage'] = {k: {field:v[field] for field in ('files','skipped','fallback') if field in v}
-                                  for k,v in report['indexes'].items()}
-            result['coverage']['semantic'] = {k:v for k,v in status.items() if k != 'suggestions'}
-            result['public_total'] = result.pop('total')
-            result['total'] = len(result['ranked'])
-            result.pop('match_type', None)
-            if not result['ranked']:
-                result['status'] = 'no-match'
-            result['matches'] = result.pop('ranked')
-            for field in ('tokens','typescript_version','modules','semantic','effects','alternatives'):
-                result.pop(field, None)
         status = result.pop('status', 'no-match' if result.get('total') == 0 else 'partial' if result.get('partial') else 'ok')
         return summary('api', status, 0, **result)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:

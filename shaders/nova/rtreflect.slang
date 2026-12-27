@@ -165,7 +165,10 @@ float4 traceReflectionSample(RtScene sc, float3 position, float3 geometricNormal
 float4 traceReflectionEx(RtScene sc, float3 position, float3 geometricNormal, float3 normal, float3 viewDir, float roughness, float importance, uint2 pixel, FrameData f,
                          DdgiData dd, RcView rc, Texture2D<float4> dfg, SamplerState samp, out float hitDistance, uint2 projection = uint2(0, 1), uint materialFlags = 0u)
 {
-    Rng rng = makeRng(pixel, f.frameIndex);
+    // Keep raster reflection strata stable in screen space. The temporal resolve can
+    // then accumulate a moving surface without turning every frame into a new
+    // independent firefly pattern. Motion and projection still change the hit.
+    Rng rng = makeRng(pixel, 0u);
     float2 shift = float2(0, 0);
     if (roughness > 0.04)
         shift = float2(nextFloat(rng), nextFloat(rng));
@@ -200,7 +203,7 @@ float4 traceReflectionEx(RtScene sc, float3 position, float3 geometricNormal, fl
         {
             float radical = float(reversebits(path)) * (1.0 / 4294967296.0);
             u = frac(shift + float2(float(path) / total, radical));
-            rng = makeRng(pixel, f.frameIndex + path * 0x9e3779b9u);
+            rng = makeRng(pixel, path * 0x9e3779b9u);
         }
         float distance;
         float4 ray = traceReflectionSample(sc, position, geometricNormal, normal, viewDir, roughness, importance, u, rng, f, dd, rc, dfg, samp, distance);

@@ -333,7 +333,7 @@ def live_graphics(project, words, groups, query):
                 frame=graphics.get('frame'), fields=fields, execution=data.get('execution'))
 
 
-def source_project(directory, live):
+def source_project(directory):
     project = Path(directory).resolve() if directory else Path.cwd()
     if not directory and not (project / 'nova.json').is_file():
         project = REPO.parent / 'project' if LOCAL_TOOLS else None
@@ -341,8 +341,6 @@ def source_project(directory, live):
         if directory:
             raise ValueError(f'no nova.json in {project}')
         project = None
-    if live and not project:
-        raise ValueError('--live requires a project with nova.json, pass --project DIR')
     return project
 
 

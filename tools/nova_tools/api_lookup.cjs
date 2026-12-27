@@ -458,6 +458,9 @@ const identifiers = new Map([...publicRows].map(([name, row]) => [name.toLowerCa
 for (const row of input.discovery || []) {
     if (row.kind === 'control') identifiers.set(row.name.slice(4),row);
 }
+function identifier(name) {
+    return publicRows.get(name) || identifiers.get(name.toLowerCase());
+}
 function card(row, expanded=false) {
     if (row.lookup_args) return {...row, qualified_only:undefined};
     const doc = row.doc || "";
@@ -477,8 +480,8 @@ function applyPlan(phrase, plan, scored, base) {
     // A qualified identifier inside prose is stronger than an inferred intent. A missing
     // qualified key or error code must not degenerate into hits on its individual words.
     const refs = phrase.match(/\b(?:NV-[\w]+-\d+|[a-z_$][\w$-]*(?:\.[a-z_$][\w$-]*)+)\b/gi) || [];
-    const named = refs.map(key => identifiers.get(key.toLowerCase())).filter(Boolean);
-    const complete = identifiers.get(phrase.toLowerCase());
+    const named = refs.map(key => identifier(key)).filter(Boolean);
+    const complete = identifier(phrase);
     if (complete) named.unshift(complete);
     const routes = [];
     for (const route of plan?.routes || []) {
@@ -501,7 +504,7 @@ function applyPlan(phrase, plan, scored, base) {
             if (!found.has(row)) found.set(row,{row,matched,via,score:1000-found.size});
         };
         for (const row of named) {
-            const ref = complete === row ? phrase : refs.find(ref => identifiers.get(ref.toLowerCase()) === row);
+            const ref = complete === row ? phrase : refs.find(ref => identifier(ref) === row);
             add(row, [ref], 'identifier');
         }
         for (const role of ['implementation','verification']) {
@@ -779,7 +782,7 @@ function sameMember(unresolved) {
 
 function query(text, index=0) {
     const raw = text.trim();
-    if (!input.module && !input.members && (raw === renderPath || raw.startsWith(renderPath + "."))) {
+    if (!input.search && !input.module && !input.members && (raw === renderPath || raw.startsWith(renderPath + "."))) {
         const field = settingByName.get(raw);
         const base = {query:raw, scope:"render-script", mode:"project-config"};
         if (field) {
@@ -793,8 +796,8 @@ function query(text, index=0) {
         const section = fields.length || settings.some(r => ownerOf(r.name) === parent) ? parent : renderPath;
         return {...base, total:fields.length, script_fields:fields, next:{section:["api", section]}};
     }
-    const explicit = /^search(?:\s|$)/i.test(raw);
-    const phrase = raw.replace(/^search(?:\s+|$)/i, "");
+    const explicit = input.search === true;
+    const phrase = raw;
     const q = phrase.toLowerCase();
     const pool = input.members ? (children.get(input.members) || []) : input.module ? rows.filter(r => group(r) === input.module) : rows;
     let matches = explicit ? [] : pool.filter(r => r.name === phrase);
@@ -885,7 +888,7 @@ function query(text, index=0) {
     const multi = search && tokens.length > 1 && !base.partial;
     for (const hit of scored) {
         const row = hit.row;
-        hit.exact = row.name.toLowerCase() === q || (row.kind === "control" && row.name.slice(4) === q) ? 2 :
+        hit.exact = row.name === phrase ? 3 : row.name.toLowerCase() === q || (row.kind === "control" && row.name.slice(4) === q) ? 2 :
             multi && nameWords(row) === q ? 1 : 0;
         hit.phrase = Number(multi && headline(row).slice(0, 180).toLowerCase().includes(q));
     }
@@ -897,7 +900,7 @@ function query(text, index=0) {
     scored.sort((a,b) => b.exact - a.exact || b.score - a.score || b.phrase - a.phrase ||
         (b.similarity || 0) - (a.similarity || 0) || a.row.name.localeCompare(b.row.name));
     if (joint) {
-        base.match_type = scored[0]?.exact === 2 || direct.length ? 'exact' :
+        base.match_type = scored[0]?.exact >= 2 || direct.length ? 'exact' :
             base.clarify || base.intents?.some(route => route.ambiguous) ? 'ambiguous' :
             scored.length || base.semantic?.suggestions?.length ? 'approximate' : 'no-match';
     }
@@ -945,7 +948,7 @@ function query(text, index=0) {
         if (types.length) matches[0].related_types = types.slice(0,3);
     }
     if (next_offset !== null) next.page = ["api", ...(input.module ? ["--module", input.module] : []),
-        ...(input.members ? ["--members", input.members] : []), ...(raw ? raw.replace(/^search\s*/i, "").split(/\s+/) : []),
+        ...(input.members ? ["--members", input.members] : []), ...(raw ? [raw] : []),
         "--offset", String(next_offset), "--limit", String(limit)];
     if (!matches.length && !base.semantic?.suggestions?.length) {
         base.modules = Object.keys(catalog().modules);
@@ -1025,7 +1028,7 @@ if (input.project && (input.outline || result.mode === "search")) {
         const uses = load(path.join(input.project, ".nova/cache/api.refs"), indexer, config,
             (build, ts) => build.index(ts, config, rootPath));
         result.references = input.outline ? require(indexer).usage(uses, rows, input.outline.names, input.outline.all) :
-            require(indexer).select(uses, rows, result, input.query.slice(7));
+            require(indexer).select(uses, rows, result, input.query);
     } catch (error) {
         result.references = {status:"unavailable", reason:error.message.slice(0,240)};
     }

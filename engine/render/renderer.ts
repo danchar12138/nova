@@ -334,12 +334,13 @@ export class Renderer {
     /** Reduce temporal ghosting during disocclusion behind moving occluders (遮挡解除、运动拖影、残影) in point TAA. Off by default.
      * Rotates one extra depth32float attachment (4 bytes/render pixel) without an extra pass.
      * Depth comparisons can increase shimmer on foliage, angled surfaces or rapid
-     * camera motion. Does not apply to spatial averages, vendor upscalers or reference tracing.
+     * camera motion. The default is enabled for point TAA so moving occluders do not
+     * smear old coverage into the current frame. Does not apply to spatial averages, vendor upscalers or reference tracing.
      * Inspect taaDepthBound and taaDepthBytes in {@link Renderer.graphicsSnapshot}. Compare live via
      * `render.taaDepthRejection`. See {@link TemporalInputs.depthHistory} for custom resolves.
      * @example renderer.taaDepthRejection = true;
      */
-    taaDepthRejection = false;
+    taaDepthRejection = true;
     /**
      * Adapts the exposure to the scene brightness (off by default, like Three.js). When on, `toneMappingExposure` becomes an
      * exposure compensation and the scene's average luminance is moved toward mid grey over about 1 / `autoExposureSpeed` seconds.
