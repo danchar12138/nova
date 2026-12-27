@@ -15,9 +15,9 @@
 | 第一次使用 | 裸跑 `nova` 列出当前环境所有命令。`nova 命令 -h` 看参数，追加 `--json` 可沿 `help_args` 逐层展开。`nova run input -h` 给出回放格式。 |
 | 接手或忘记了上下文 | 重读需求、配置、当前改动。`nova api` 看模块、工具和静态使用位置，`nova api --project 目录` 指定项目。静态引用不保证实际执行。 |
 | 复杂需求、跨模块或打算自己重写 | 先看 `nova api --all` 的完整名称地图。对照输入、状态变化、输出及验证方法，回查依赖和禁止条件。`shared_with` 指向共用声明。 |
-| 只知道想达到的效果 | `nova api discover "需求原话"` 或 `nova api discover --task 需求.md` 补候选。`nova search 关键词` 跨层检索。语义相近可能方向相反，零命中也不能排除支持。 |
-| 要选型或写调用 | `nova api Physics Camera` 对比入口，`nova api Physics.limitCamera` 或 `nova api batch 符号 ...` 核对签名、单位、前置条件和失败行为。配置查 `nova api nova.json`，错误查 `nova api NV-IO-0001`。 |
-| 需要证据 | `nova search 名称 --source` 追到声明、实现、Shader、依赖和项目。`--live` 补充运行中的图形状态，`nova ctl` 离线查看控制方法。 |
+| 只知道想达到的效果 | `nova api "需求原话"` 或 `nova api --task 需求.md` 补候选。`nova api 关键词` 跨层检索。语义相近可能方向相反，零命中也不能排除支持。 |
+| 要选型或写调用 | `nova api Physics Camera` 对比入口，`nova api Physics.limitCamera` 或 `nova api 符号 ...` 核对签名、单位、前置条件和失败行为。配置查 `nova api nova.json`，错误查 `nova api NV-IO-0001`。 |
+| 需要证据 | `nova api 名称 --source` 追到声明、实现、Shader、依赖和项目，并自动尝试读取该项目的运行证据。未运行或未观测会明确标记。`nova ctl` 查看控制方法。 |
 
 **输出被截断时**，让 PowerShell 先保存完整对象，按需取字段。每次调用后工作区可能已变，改动后重新查询。
 

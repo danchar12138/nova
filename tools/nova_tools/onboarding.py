@@ -52,13 +52,13 @@ def tasks(root):
 
 
 # Shared by human help, machine help and workspace creation. Keep recurring output small.
-ORIENT = ('Start or resume with nova api (modules, tools, static uses). For complex tasks inspect nova api --all '
-          'across modules. nova api discover TEXT suggests candidates only. Check gaps, dependencies and exclusions '
-          'against nova api SYMBOL and nova search NAME --source.')
+ORIENT = ('Start with nova api. Give it a goal in plain language for candidates, one or more symbols for exact contracts, or add --source for implementation and available runtime evidence. Use nova api --all for the full map. '
+          'No match or a short result does not establish that Nova lacks a capability. Check gaps, dependencies and exclusions '
+          'against nova api SYMBOL --source and the original project result.')
 
 
 def entry_points():
-    return dict(map_args=['api'], all_args=['api', '--all'], task_args=['api', 'discover', '-h', '--json'], expand=ORIENT)
+    return dict(map_args=['api'], all_args=['api', '--all'], task_args=['api', '--task', 'FILE'], expand=ORIENT)
 
 
 def introduction(root, *, initial=True):
@@ -70,7 +70,7 @@ def introduction(root, *, initial=True):
     if not paths:
         return item
     first = paths[0]
-    item['task'] = {'file':first.relative_to(root).as_posix(), 'expand_args':['api','discover','--task',str(first)]}
+    item['task'] = {'file':first.relative_to(root).as_posix(), 'expand_args':['api','--task',str(first)]}
     if len(paths)>1:
         item['task'].update(candidates=[p.relative_to(root).as_posix() for p in paths],
                             selection='workspace before project, then ' + ' > '.join(TASK_NAMES))
@@ -134,7 +134,7 @@ def gpu_limit(text):
               if re.search(r'\bkMaxParamBytes\s*=', line)] if path.is_file() else []
     return dict(code='NV-GPU-0007', operation=found[1].removeprefix('NV-GPU-0007').strip(),
                 actual_bytes=int(found[2]), limit_bytes=int(found[3]), source=src, candidate_lines=checks,
-                lookup_args=['api','batch','MaxGpuParamBytes','createBuffer','GpuBuffer'],
+                lookup_args=['api','MaxGpuParamBytes','createBuffer','GpuBuffer'],
                 action='Move large data into a buffer and pass its handle.')
 
 

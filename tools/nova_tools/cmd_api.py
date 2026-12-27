@@ -1,18 +1,19 @@
 """Return compact API details directly from TypeScript declarations and JSDoc."""
+import argparse
 import json
+import re
 from pathlib import Path
 import subprocess
 
 from .cmd_check import node_exe, tsc_js
 from .common import EXIT_ERROR, EXIT_USAGE, REPO, summary
 
-
 BATCH_LIMIT = 32
+ENGLISH_INTENT_WORDS = frozenset('a an and around as behind between by close create for from in into make near of off on or over through to under use using while with without'.split())
 
 # Domain-only bindings do not say what the option selects. Keep these short search
 # glosses separate from the runtime rules, and only apply to registered keys.
 OPTION_TERMS = {'sim.jobs': 'parallel simulations', 'run.adapter': 'select GPU'}
-
 
 def config_lookup(query, script=None):
     from .contracts import RUN, project_fields, project_source
@@ -63,7 +64,6 @@ def config_lookup(query, script=None):
             data['next'].update(script['next'])
     return data
 
-
 def command_rows():
     """Traverse the help tree. Exclude methods and run bindings, indexed separately below."""
     from .cli import RUNTIME, build_parser, contract
@@ -94,7 +94,6 @@ def command_rows():
                     continue
                 yield dict(name=path + '.' + key[2:], kind='option', summary=rule['description'],
                            signature=key, source=origin, lookup_args=route)
-
 
 def discovery_rows():
     from .cli import RUNTIME, handler, runtime_binding, runtime_options
@@ -133,7 +132,6 @@ def discovery_rows():
             yield dict(name=name, kind='setting', summary=rule.get('description', ''), source=project_source(section),
                        signature=json.dumps(rule, ensure_ascii=False), lookup_args=['api', name])
 
-
 def tool_contracts(words):
     from .cli import build_parser
     from .contracts import children
@@ -142,7 +140,6 @@ def tool_contracts(words):
     if not any(word.partition('.')[0] in registry or word.startswith('NV-') for word in requested):
         return {}
     return {row['name']:row for row in discovery_rows() if row['name'] in requested}
-
 
 def lookup(query, **options):
     if isinstance(query, str) and (query == 'nova.json' or query.startswith('nova.json.')) and not options:
@@ -164,7 +161,6 @@ def lookup(query, **options):
         missing = len(result['unresolved'])
         result['status'] = 'no-match' if missing and missing == len(rows) else 'partial' if missing else 'ok'
     return result
-
 
 def typescript_lookup(query, **options):
     node, tsc = node_exe(), tsc_js()
@@ -188,27 +184,24 @@ def typescript_lookup(query, **options):
         raise ValueError(result.stderr.strip() or f"TypeScript API lookup exited {result.returncode}")
     return json.loads(result.stdout)
 
-
 def capability_map(names=(), *, all_members=False, project=None):
     from .api_discovery import build_map
     return build_map(typescript_lookup, discovery_rows, names, all_members=all_members, project=project)
-
 
 def discover_task(path, *, preview=False):
     from .api_discovery import discover
     return discover(Path(path), typescript_lookup, preview=preview)
 
-
-MODES = {'discover': 'Pair implementation and verification candidates from quoted text, --text TEXT or --task FILE (UTF-8). No task commands are executed.',
-         'batch': f'Resolve up to {BATCH_LIMIT} symbols in one compiler pass.',
-         'search': 'Rank public capabilities, engine, shaders, dependencies and project sources. --source expands grouped evidence. --live adds graphics observations. Local semantic.suggestions are approximate. NOVA_API_MODEL accepts a replacement NVEC1Q8 file or off.'}
-
+MODES = {'discover': 'Internal route for natural-language capability discovery.',
+         'batch': f'Internal route for resolving up to {BATCH_LIMIT} exact symbols.',
+         'search': 'Internal route for searching declarations, source and runtime evidence.'}
 
 def command_parser(mode=''):
     from .contracts import Parser
     p = Parser(prog=('nova api ' + mode).strip(), description=MODES.get(mode,
-               'Overview and static project uses. For complex tasks inspect --all first. One name opens details, several compare. '
-               'Use batch for declarations, search --source for evidence, discover for suggestions. No match does not rule out support.'))
+               'One live capability entry. No arguments shows the current map. Plain-language goals find candidate operations, '
+               'one or more symbols open exact contracts, and --source expands implementation and available runtime evidence. '
+               'No match does not prove the engine lacks support.'))
     p.add_argument('--json', action='store_true', help='JSON is already the default')
     if mode == 'discover':
         p.add_argument('words', nargs='*', metavar='TEXT', help='inline requirements instead of a file')
@@ -216,30 +209,29 @@ def command_parser(mode=''):
         p.add_argument('--task', type=Path, metavar='FILE', help='local UTF-8 requirements. Clauses can describe separate effects')
         p.add_argument('--evaluate', type=Path, metavar='JSON', help='measure top-5 retrieval on an external array of {text, expected:[[equivalent names], ...], forbidden?:[names]}. Empty expected means no candidates. No game execution or quality score.')
         return p
-    p.add_argument('words', nargs='+' if mode else '*', metavar='SYMBOL' if mode != 'search' else 'WORD')
+    p.add_argument('words', nargs='+' if mode else '*', metavar='TEXT' if mode == 'discover' else 'SYMBOL')
     if mode == 'search':
-        p.add_argument('--source', action='store_true', help='show TypeScript declaration references plus project, engine, dependency, shader and test text')
-        p.add_argument('--project', metavar='DIR', help='include sources of this project (defaults to current or paired workspace project)')
-        p.add_argument('--live', action='store_true', help='read graphics.get fields and match shader paths to recorded programs and texture writers via perf.get sources=true')
+        p.add_argument('--source', action='store_true', help='expand declaration, project, engine, shader, dependency, test and live evidence')
+        p.add_argument('--project', metavar='DIR', help='project to include, defaults to cwd or paired project')
+        p.add_argument('--live', action='store_true', help='force runtime inspection when a project is running')
     if not mode:
-        p.add_argument('--all', action='store_true', help='full name map with shared declarations listed once and all static use sites')
-        p.add_argument('--project', metavar='DIR', help='show static project uses in the overview or for selected names')
+        p.add_argument('--all', action='store_true', help='full generated capability and tool map with static project uses')
+        p.add_argument('--project', metavar='DIR', help='project to include, defaults to cwd or paired project')
         p.add_argument('--members', metavar='SYMBOL', help='page through direct members, including inherited API')
+        p.add_argument('--source', action='store_true', help='include implementation and available live execution evidence')
+        p.add_argument('--task', type=Path, metavar='FILE', help='discover capabilities from a UTF-8 task file')
+        p.add_argument('--evaluate', type=Path, metavar='JSON', help=argparse.SUPPRESS)
     p.add_argument('--module', metavar='NAME', help='focus on one module from the map. Follow next.page for more')
     p.add_argument('--limit', type=int, help='1..100, default 20')
     p.add_argument('--offset', type=int, help='zero-based result offset')
     return p
 
-
 USAGE = command_parser().format_usage().strip()
 
-
 def help_topic(words, parser):
-    from .contracts import help_args
-    if words and words[0] in MODES:
-        return command_parser(words[0]), {}, {}, []
-    return parser, {}, {k: help_args('api', k) for k in MODES}, []
-
+    # Capability discovery, exact contracts and source/runtime evidence are one public entry.
+    # Legacy mode spellings still dispatch internally, but help exposes only the unified contract.
+    return parser, {}, {}, []
 
 def main(args):
     rest = list(args.rest)
@@ -248,9 +240,36 @@ def main(args):
         return explain(rest[0])
     try:
         mode = rest.pop(0) if rest and rest[0] in MODES else ''
+        force_search = False
         parser = command_parser(mode)
         opts = vars(parser.parse_intermixed_args(rest))
         opts.pop('json', None)
+        if not mode:
+            task, evaluate = opts.pop('task'), opts.pop('evaluate')
+            words = opts['words']
+            scoped = any(opts.get(k) is not None for k in ('module', 'members', 'limit', 'offset'))
+            if sum((bool(words), task is not None, evaluate is not None)) > 1:
+                raise ValueError('provide TEXT, --task FILE or --evaluate JSON separately')
+            if opts['source']:
+                if opts['all'] or opts['members'] is not None or task is not None or evaluate is not None or opts['module'] is not None:
+                    raise ValueError('--source takes a query, optional --project and pagination')
+                mode = 'search'
+                for key in ('all', 'members'):
+                    opts.pop(key)
+                opts['live'] = False
+            elif task is not None or evaluate is not None or (words and not scoped and not opts['all'] and
+                    not all(re.fullmatch(r'[A-Za-z_$][\w.$:-]*', word) for word in words)):
+                if opts['all'] or scoped or opts['project'] is not None:
+                    raise ValueError('task discovery takes TEXT or --task FILE without map or pagination options')
+                mode = 'discover'
+                opts = dict(words=words, text=None, task=task, evaluate=evaluate)
+            elif (opts.get('offset') or 0) > 0 and words and opts.get('members') is None and opts.get('module') is None:
+                force_search = True
+            elif len(words) > 1 and not scoped and not opts['all']:
+                if opts['project'] is None:
+                    mode = 'batch'
+                    opts = dict(words=words, module=None, limit=None, offset=None)
+
         if mode == 'discover':
             words, text, path = opts['words'], opts['text'], opts['task']
             if sum((bool(words), text is not None, path is not None, opts['evaluate'] is not None)) != 1:
@@ -274,6 +293,9 @@ def main(args):
                     from .api_sources import source_project
                     directory = source_project(project, False) if not names or project is not None else None
                     result = capability_map(names, all_members=wide, project=directory)
+                    if names and result.get('status') == 'no-match' and len(names) == 1:
+                        from .api_discovery import discover_content
+                        result = discover_content(names[0].encode('utf-8'), '<inline>', typescript_lookup)
                 elif opts['evaluate'] is not None:
                     from .api_discovery import evaluate
                     result = evaluate(opts['evaluate'], typescript_lookup)
@@ -291,6 +313,12 @@ def main(args):
         live = opts.pop('live', False)
         expand = opts.pop('source', False) or live
         source = mode == 'search' and not opts.get('module')
+        if source and project is None:
+            from .api_sources import source_project
+            auto_project = source_project(None, False)
+            project = str(auto_project) if auto_project else None
+        if source and project:
+            live = True
         if (source and not ' '.join(words).strip()) or (not source and (expand or project is not None)):
             raise ValueError('source evidence requires a nonempty query without --module')
         if source and opts.get('limit') is None:
@@ -301,6 +329,8 @@ def main(args):
         if 'members' in options and (words or 'module' in options):
             raise ValueError('--members takes one symbol and optional pagination')
         query = ' '.join(words).strip()
+        if force_search or (not mode and query == 'nova.json' and options.get('limit') is not None):
+            query = 'search ' + query
         if mode == 'batch':
             if len(words) > BATCH_LIMIT:
                 raise ValueError(MODES[mode])
@@ -329,14 +359,19 @@ def main(args):
                     return summary('api', 'partial', 0, mode='tool', contract=tool, reason=str(exc)[:180], next={'inspect':tool['lookup_args']})
                 if script.get('contracts'):
                     return summary('api', 'ok', 0, mode='map', tool=tool, **script,
-                                   next={'inspect':tool['lookup_args'], 'declaration':['api','batch',query]})
+                                   next={'inspect':tool['lookup_args'], 'declaration':['api',query]})
             return summary('api', 'ok', 0, mode='tool', contract=tool, next={'inspect':tool['lookup_args']})
         result = lookup(query, **options)
+        if mode == 'batch' and result.get('status') in ('no-match', 'partial') and any(word.lower() in ENGLISH_INTENT_WORDS for word in words):
+            from .api_discovery import discover_content
+            discovered = discover_content(' '.join(words).encode('utf-8'), '<inline>', typescript_lookup)
+            if discovered.get('items'):
+                return summary('api', discovered.pop('status', 'ok'), 0, **discovered)
         if source:
             result['evidence'] = evidence(query[7:], result, directory, live)
             if page := result['next'].get('page'):
                 if expand:
-                    page.append('--live' if live else '--source')
+                    page.append('--source')
                 if project:
                     page.extend(['--project', project])
             if expand:
@@ -344,7 +379,7 @@ def main(args):
             elif project and 'source' in result['next']:
                 result['next']['source'].extend(['--project', project])
             if not live and 'project' in result['evidence']['indexes']:
-                result['next']['live'] = ['api', 'search', query[7:], '--live', '--project', result['evidence']['indexes']['project']['root']]
+                result['next']['live'] = ['api', query[7:], '--source', '--project', result['evidence']['indexes']['project']['root']]
         if (result.get('effects') or result.get('alternatives')) and not result['total']:
             result['status'] = 'suggestions'
         if result.get('match_type') == 'ambiguous':

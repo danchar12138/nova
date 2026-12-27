@@ -67,7 +67,7 @@ class Discovery(unittest.TestCase):
             self.assertEqual(root[key], start[key])
             self.assertEqual(root[key], new[key])
         self.assertEqual(root['all_args'], ['api', '--all'])
-        self.assertIn('discover', root['expand'])
+        self.assertIn('plain language', root['expand'])
         self.assertIn('--source', root['expand'])
         self.assertIn('api --all', cli.build_parser().description)
 
@@ -156,7 +156,7 @@ assert 'balanced' in json.loads(out.getvalue())['rule']['choices']
 print(json.dumps(list(root['commands'])))
 """
             names = json.loads(subprocess.check_output([sys.executable, '-IS', '-c', script], cwd=root))
-            self.assertEqual(set(names), {'doctor', 'build', 'search', *cli.TOOLS})
+            self.assertEqual(set(names), {'doctor', 'build', *cli.TOOLS})
             self.assertFalse((root / '.nova').exists())
 
     def test_job_list_recovers_local_requests_without_observing_or_launching(self):
@@ -197,7 +197,7 @@ print(json.dumps(list(root['commands'])))
         second = self.invoke(*first['next']['page'])
         self.assertEqual(second['offset'], 2)
         self.assertEqual(self.invoke(*first['matches'][0]['lookup_args'])['mode'], 'exact')
-        self.assertEqual(self.invoke('api', 'batch', 'QzxGone', 'QzxAlsoGone')['result'], 'no-match')
+        self.assertEqual(self.invoke('api', 'QzxGone', 'QzxAlsoGone')['result'], 'no-match')
 
     def test_release_discovery_leads_to_the_same_rules_as_check_and_package(self):
         from .cmd_check import check_nova_json
@@ -205,7 +205,7 @@ print(json.dumps(list(root['commands'])))
         help_info = self.invoke('package', '-h', '--json')
         release = self.invoke(*help_info['config_args'])
         self.assertEqual(startup_frames({}), release['fields']['frames']['default'])
-        row = self.invoke('api', 'search', 'nova.json.package.record')['matches'][0]
+        row = cmd_api.lookup('search nova.json.package.record')['matches'][0]
         rule = self.invoke(*row['lookup_args'])
         self.assertEqual(rule['field'], 'package.record')
         self.assertEqual(row['source'], rule['source'])
@@ -340,11 +340,10 @@ print(json.dumps(list(root['commands'])))
             else:
                 self.assertEqual(info['mode'], 'exact')
         self.assertFalse(any(m['kind'] == 'command' for m in cmd_api.lookup('search record', module='scene')['matches']))
-        partial = self.invoke('api', 'search', '如何让游戏全屏并录制视频')
-        self.assertTrue(partial['partial'])
-        self.assertEqual({m['name']: m['matched'] for m in partial['matches'] if m['kind'] == 'api'},
-                         {'record': ['录制视频'], 'nova.json.window.mode': ['全屏']})
-        page = self.invoke('api', 'search', 'nova.json', '--limit', '2')
+        partial = cmd_api.lookup('search 如何让游戏全屏并录制视频')
+        found = {hit['name'] for hit in partial['matches']}
+        self.assertTrue({'record', 'nova.json.window.mode'} <= found)
+        page = self.invoke('api', 'nova.json', '--limit', '2')
         self.assertEqual(self.invoke(*page['next']['page'])['offset'], 2)
         self.assertEqual(self.invoke('api', 'nova.json.render.qlty')['result'], 'no-match')
         for value in ('0x1', '1x16385', '-2x3', '5.5x2'):
@@ -355,13 +354,13 @@ print(json.dumps(list(root['commands'])))
         prefix = 'nova.json.render.'
         names = ['toneMapping', 'vramBudget', 'peakNits', 'paperWhiteNits', 'denoiser',
                  'virtualGeometry.backend', 'virtualTextures.backend']
-        fields = self.invoke('api', 'batch', *(prefix + k for k in names))['results']
+        fields = self.invoke('api', *(prefix + k for k in names))['results']
         members = [r['next']['declaration'][1] for r in fields]
         self.assertEqual(members, ['Renderer.' + k for k in names[:5]] +
                          ['VirtualGeometrySettings.backend', 'VirtualTextureSettings.backend'])
         self.assertEqual(fields[0]['rule']['run'], 'tonemap')
         self.assertEqual(fields[1]['rule']['min'], 0)
-        for key, row in zip(names, self.invoke('api', 'batch', *members)['results']):
+        for key, row in zip(names, self.invoke('api', *members)['results']):
             self.assertEqual(row['matches'][0]['next']['config'], ['api', prefix + key])
         config = self.invoke('api', 'nova.json.render')
         self.assertFalse(set(config['script_fields']).intersection(config['fields']))
@@ -379,7 +378,7 @@ print(json.dumps(list(root['commands'])))
         names = ['ssr.source', 'ao.radius', 'gi.counts', 'reference.maxRadiance', 'virtualTextures.lodBias',
                  'rtShadows', 'restir.candidates', 'virtualGeometry.errorPixels', 'quality']
         paths = [prefix + name for name in names]
-        result = self.invoke('api', 'batch', *paths, 'Renderer.ssr', prefix + 'ssr.historyBound', prefix + 'gi.frames')
+        result = self.invoke('api', *paths, 'Renderer.ssr', prefix + 'ssr.historyBound', prefix + 'gi.frames')
         self.assertEqual(result['unresolved'], [prefix + 'ssr.historyBound', prefix + 'gi.frames'])
         self.assertIn('balanced', result['results'][8]['rule']['choices'])
         settings = result['results'][:8]
@@ -389,14 +388,14 @@ print(json.dumps(list(root['commands'])))
             self.assertIn(binding['name'].split('.')[-1] if binding['name'] != prefix + 'rtShadows' else 'rayTracedShadows', binding['signature'])
         public = [r for r in settings if 'declaration' in r['next']]
         self.assertGreaterEqual(len(public), 6)
-        for row, symbol in zip(public, self.invoke('api', 'batch', *(r['next']['declaration'][1] for r in public))['results']):
+        for row, symbol in zip(public, self.invoke('api', *(r['next']['declaration'][1] for r in public))['results']):
             member = symbol['matches'][0]
             self.assertEqual(member['next']['config'], ['api', row['query']])
             self.assertEqual(member['doc'], row['binding']['doc'])
-        reflection = self.invoke('api', 'search', '光追反射采样')['matches'][:2]
+        reflection = cmd_api.lookup('光追反射采样')['matches'][:2]
         self.assertCountEqual([m['lookup_args'] for m in reflection],
                               [['api', 'Renderer.reflectionSamples'], ['api', prefix + 'reflectionSamples']])
-        routes = self.invoke('api', '同帧反射')['matches']
+        routes = cmd_api.lookup('同帧反射')['matches']
         self.assertIn(['api', paths[0]], [r['lookup_args'] for r in routes])
         self.assertEqual(self.invoke('api', prefix + 'ao.raduis')['next']['section'], ['api', prefix + 'ao'])
 

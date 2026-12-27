@@ -30,7 +30,7 @@ class CheckDiagnostics(unittest.TestCase):
                       'keys.isDown("W"); keys.isDown("S");\n'
                       'make({file:"nova/post_bloom.slang",entry:"down"});\n')
             related = check(source)
-            self.assertEqual(related['lookup_args'], ['api', 'batch', 'Bloom', 'viewRelative'])
+            self.assertEqual(related['lookup_args'], ['api', 'Bloom', 'viewRelative'])
             self.assertEqual([c['at'] for c in related['candidates']], ['main.ts:3', 'main.ts:2'])
             self.assertIn('nova/post_bloom.slang', related['candidates'][0]['relation'])
             self.assertIsNone(check(source + 'new Bloom(); viewRelative(new Vector3(0,0,1),1,0);'))

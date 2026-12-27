@@ -161,7 +161,7 @@ def main(args):
         api = d.get('api') or {}
         args = api.get('lookup_args', [])
         if len(args) == 2 and args[0] == 'api':
-            api['source_args'] = ['api', 'search', args[1], '--project', str(project.resolve())]
+            api['source_args'] = ['api', args[1], '--source', '--project', str(project.resolve())]
         location = 'compiler' if d.get('scope') == 'compiler' else f"{d['file']}:{d['line']}:{d['column']}"
         log(f"{location}: {d['severity']} {d['code']}: {d['message']}")
         api = d.get('api')

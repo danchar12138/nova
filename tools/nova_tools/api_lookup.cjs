@@ -126,7 +126,7 @@ function detail(row) {
         if (name !== row.name && byName.has(name) && !related.includes(name)) related.push(name);
     }
     const owner = ownerOf(row.name), fields = children.get(row.name) || [];
-    const next = {module:["api", "--module", group(row)], source:["api", "search", row.name, "--source"]};
+    const next = {module:["api", "--module", group(row)], source:["api", row.name, "--source"]};
     if (row.name === "InputEvent" || group(row) === "input") next.replay = ["run", "input", "-h", "--json"];
     const result = {...row, related, next};
     // Inline compact option records at their point of use, retaining the full declarations as authority.
@@ -144,13 +144,13 @@ function detail(row) {
     }
     if (Object.keys(inputs).length) result.parameter_fields = inputs;
     const calls = [...new Set([...(row.static_calls || []).map(site=>site.name), ...(row.test_site?.also_calls || [])])];
-    if (calls.length) next.calls = ['api','batch',...calls.slice(0,input.batchLimit)];
+    if (calls.length) next.calls = ['api',...calls.slice(0,input.batchLimit)];
     const ports = connections(row);
     if (ports.length) {
         result.signature_links = ports;
-        next.connected = ["api", "batch", ...new Set(ports.flatMap(p=>p.entries))];
+        next.connected = ["api", ...new Set(ports.flatMap(p=>p.entries))];
     }
-    if (row.type_users?.length) next.type_users = ["api", "batch", ...row.type_users.slice(0, input.batchLimit)];
+    if (row.type_users?.length) next.type_users = ["api", ...row.type_users.slice(0, input.batchLimit)];
     if (row.settings) next.config = ["api", row.settings[0]];
     if (row.kind === "InterfaceDeclaration" && fields.length <= 12) {
         const types = new Map();
@@ -174,7 +174,7 @@ function detail(row) {
     }
     for (let start = 0; start < related.length; start += input.batchLimit) {
         const key = start ? `related_${1 + start/input.batchLimit}` : "related";
-        next[key] = ["api", "batch", ...related.slice(start, start+input.batchLimit)];
+        next[key] = ["api", ...related.slice(start, start+input.batchLimit)];
     }
     if (row.kind === "InterfaceDeclaration") {
         if (fields.length <= 24) result.members = fields.map(r => r.name.slice(row.name.length + 1));
@@ -939,13 +939,13 @@ function query(text, index=0) {
     }
     const next_offset = offset + limit < scored.length ? offset + limit : null;
     const next = {catalog:["api"]};
-    if (phrase && !input.module && !input.members) next.source = ["api", "search", phrase, "--source"];
+    if (phrase && !input.module && !input.members) next.source = ["api", phrase, "--source"];
     if (matches.length && matches[0].name === phrase && byName.has(phrase)) {
         const types = references(byName.get(phrase).signature).filter(name => name !== phrase && /^[A-Z]/.test(name) && roots.has(name));
         if (types.length) matches[0].related_types = types.slice(0,3);
     }
     if (next_offset !== null) next.page = ["api", ...(input.module ? ["--module", input.module] : []),
-        ...(input.members ? ["--members", input.members] : []), ...(raw ? raw.split(/\s+/) : []),
+        ...(input.members ? ["--members", input.members] : []), ...(raw ? raw.replace(/^search\s*/i, "").split(/\s+/) : []),
         "--offset", String(next_offset), "--limit", String(limit)];
     if (!matches.length && !base.semantic?.suggestions?.length) {
         base.modules = Object.keys(catalog().modules);

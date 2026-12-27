@@ -91,7 +91,6 @@ def build_parser():
     p = register("doctor", help="environment and hardware self-check (环境和硬件自检)")
     p.add_argument("--json", action="store_true", help="print the full report as JSON")
 
-    register("search", help="Find capabilities and code across engine, dependencies and project. Add --source for details.")
     for name, purpose in TOOLS.items():
         p = register(name, help=purpose)
         p.add_argument("rest", nargs=argparse.REMAINDER)
@@ -311,9 +310,6 @@ def main(argv, *, run_started=None):
     argv = list(argv) or ['--help', '--json']
     name = argv[0]
     try:
-        # A spelling has one implementation. Resolve before help, validation and dispatch.
-        if name == 'search':
-            argv = ['api', 'search', *argv[1:]]
         name = argv[0]
         help_requested = bool({'-h','--help'}.intersection(argv))
         if help_requested or argv == ['--json']:

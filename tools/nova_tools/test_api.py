@@ -13,6 +13,116 @@ from .cmd_api import lookup, main
 
 
 class SourceEvidenceTests(unittest.TestCase):
+    def test_graph_evidence_distinguishes_registered_and_measured_passes(self):
+        from .api_sources import graph_observations
+        graphs = [{"passes": [
+            {"name": "fog integrate", "kind": "compute", "pipeline": "nova/fog.slang", "timing_status": "measured", "gpu_ms": 0.4, "timing_invocations": 2},
+            {"name": "present", "kind": "present", "timing_status": "not_observed", "gpu_ms": None},
+        ]}]
+        result = graph_observations(graphs, {"fog": "declaration Fog"})
+        self.assertEqual(result['status'], 'matched')
+        self.assertEqual(result['passes'][0]['name'], 'fog integrate')
+        self.assertEqual(result['passes'][0]['timing_status'], 'measured')
+        self.assertIn('Neither proves pixels changed', result['scope'])
+        self.assertEqual(graph_observations(graphs, {"shadow": "declaration Shadow"})['status'], 'no-name-match')
+
+    def test_plain_language_and_exact_names_share_api_entry(self):
+        from . import cli
+        def invoke(args):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = cli.main(['api', *args])
+            self.assertEqual(code, 0, out.getvalue())
+            return json.loads(out.getvalue())
+        natural = invoke(['\u7b2c\u4e09\u4eba\u79f0\u89c6\u89d2\u9760\u8fd1\u5899\u58c1'])
+        self.assertIn('items', natural)
+        exact = invoke(['Renderer.fog'])
+        self.assertEqual(exact['mode'], 'exact')
+        pair = invoke(['Physics', 'Camera'])
+        self.assertEqual(len(pair['results']), 2)
+        self.assertEqual(pair['unresolved'], [])
+        english = invoke(['Camera', 'near', 'wall'])
+        self.assertEqual(english['mode'], 'discover')
+        self.assertTrue(english.get('items'))
+        source = invoke(['Renderer.fog', '--source'])
+        self.assertIn('evidence', source)
+
+    def test_live_graph_is_read_automatically_with_source_query(self):
+        from .api_sources import CtlClient
+        with tempfile.TemporaryDirectory() as folder, patch.object(CtlClient, 'connect_project') as connect, patch.dict(os.environ, NOVA_API_MODEL='off'):
+            root = Path(folder)
+            (root / 'nova.json').write_text('{}')
+            client = connect.return_value.__enter__.return_value
+            client.pipe = 'test'
+            def call(method, params=None):
+                return {'graph.get': [{'timing_id': 'g7', 'timing_frame': 14, 'passes': [
+                    {'name': 'fog', 'kind': 'compute', 'timing_key': 'g7/0', 'timing_status': 'measured', 'gpu_ms': .2}]}],
+                        'graphics.get': {'frame': 15, 'fog': True}, 'perf.get': {}}[method]
+            client.call.side_effect = call
+            with redirect_stdout(io.StringIO()) as out:
+                code = main(SimpleNamespace(rest=['fog', '--source', '--project', folder]))
+            self.assertEqual(code, 0, out.getvalue())
+            live = json.loads(out.getvalue())['evidence']['live']
+            self.assertEqual(live['execution']['measured_passes'], 1)
+            self.assertEqual(live['execution']['passes'][0]['timing_frame'], 14)
+            self.assertEqual(live['execution']['passes'][0]['timing_key'], 'g7/0')
+            self.assertEqual(live['frame'], 15)
+            client.call.assert_any_call('graph.get')
+
+    def test_missing_graph_method_does_not_hide_graphics(self):
+        from .api_sources import CtlClient, CtlError, live_graphics
+        with patch.object(CtlClient, 'connect_project') as connect:
+            client = connect.return_value.__enter__.return_value
+            client.pipe = 'test'
+            def call(method, params=None):
+                if method == 'graph.get':
+                    raise CtlError(-1, 'unsupported')
+                return {'frame': 3, 'fog': False}
+            client.call.side_effect = call
+            result = live_graphics(Path('.'), {'fog': 'literal'}, {}, 'fog')
+            self.assertEqual(result['fields'], {'fog': False})
+            self.assertEqual(result['execution']['status'], 'unavailable')
+
+    def test_declared_pass_alone_is_not_observed_execution(self):
+        from .api_sources import CtlClient, live_graphics
+        with patch.object(CtlClient, 'connect_project') as connect:
+            client = connect.return_value.__enter__.return_value
+            client.pipe = 'test'
+            client.call.side_effect = [[{'passes': [{'name': 'fog', 'timing_status': 'not_observed'}]}], {'frame': 4}]
+            result = live_graphics(Path('.'), {'fog': 'literal'}, {}, 'fog')
+            self.assertEqual(result['status'], 'graph-declared')
+            self.assertEqual(result['execution']['measured_passes'], 0)
+
+    def test_search_pages_keep_unified_route_without_internal_mode_token(self):
+        from . import cli
+        def invoke(args):
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(cli.main(['api', *args]), 0)
+            return json.loads(out.getvalue())
+        first = invoke(['nova.json', '--limit', '2'])
+        self.assertEqual(first['next']['page'], ['api', 'nova.json', '--offset', '2', '--limit', '2'])
+        second = invoke(first['next']['page'][1:])
+        self.assertEqual(second['offset'], 2)
+        self.assertNotEqual(first['matches'][0]['name'], second['matches'][0]['name'])
+
+    def test_graph_empty_unavailable_and_truncated_are_distinct(self):
+        from .api_sources import graph_observations
+        self.assertEqual(graph_observations(None, {})['status'], 'unavailable')
+        self.assertEqual(graph_observations([], {})['status'], 'no-name-match')
+        passes = [{'name': 'fog ' + str(i), 'timing_status': 'not_observed'} for i in range(20)]
+        result = graph_observations([{'passes': passes}], {'fog': 'literal'})
+        self.assertEqual(result['matched_passes'], 20)
+        self.assertEqual(result['omitted'], 8)
+        self.assertEqual(result['measured_passes'], 0)
+
+    def test_unified_router_rejects_conflicting_options(self):
+        for args in (['Camera', '--task', 'task.txt'], ['--source', '--all'],
+                     ['fog', '--source', '--module', 'render'], ['--all', '--task', 'task.txt']):
+            with self.subTest(args=args), redirect_stdout(io.StringIO()) as out:
+                code = main(SimpleNamespace(rest=args))
+                self.assertEqual(code, cmd_api.EXIT_USAGE, out.getvalue())
+                self.assertEqual(json.loads(out.getvalue())['result'], 'usage-error')
+
     def test_same_time_edits_rename_delete_isolation_and_corruption(self):
         from .api_sources import sources
         with tempfile.TemporaryDirectory() as folder:
@@ -47,20 +157,20 @@ class SourceEvidenceTests(unittest.TestCase):
         from . import cli
         def search(*args):
             with redirect_stdout(io.StringIO()) as out:
-                self.assertEqual(cli.main(['search', *args]), 0)
+                self.assertEqual(cli.main(['api', *args, '--source']), 0)
             return json.loads(out.getvalue())
         with patch.dict(os.environ, NOVA_API_MODEL='off'), tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / 'nova.json').write_text('{}')
             (root / 'main.ts').write_text('export function localWaterEmitter() {}')
             local = search('localWaterEmitter', '--project', folder, '--limit', '1')
-            self.assertEqual(local['matches'][0]['kind'], 'project')
-            self.assertEqual(local['matches'][0]['line'], 1)
-            self.assertNotIn('evidence', local)
-            self.assertEqual(search('audio' + 'Init')['matches'][0]['path'], 'native/script/src/api_audio.cpp')
-            self.assertEqual(search('fogRect' + 'Angle')['matches'][0]['kind'], 'shader')
-            self.assertEqual(search('JPH::' + 'BodyID')['matches'][0]['kind'], 'dependency')
-            self.assertEqual(search('api_audio.cpp')['matches'][0]['via'], 'filename')
+            self.assertEqual(local['ranked'][0]['kind'], 'project')
+            self.assertEqual(local['ranked'][0]['line'], 1)
+            self.assertIn('evidence', local)
+            self.assertEqual(search('audio' + 'Init')['ranked'][0]['path'], 'native/script/src/api_audio.cpp')
+            self.assertEqual(search('fogRect' + 'Angle')['ranked'][0]['kind'], 'shader')
+            self.assertEqual(search('JPH::' + 'BodyID')['ranked'][0]['kind'], 'dependency')
+            self.assertEqual(search('api_audio.cpp')['ranked'][0]['via'], 'filename')
 
     def test_semantic_block_uses_project_content_and_rebuilds_after_edits(self):
         from .api_sources import semantic_sources
@@ -105,7 +215,7 @@ class SourceEvidenceTests(unittest.TestCase):
             client.pipe = 'test'
             client.call.return_value = {'frame': 9, 'volumetricFog': False, 'unrelated': 1}
             result = invoke('体积雾', '--project', folder, '--live', '--limit', '2')
-            self.assertIn('--live', result['next']['page'])
+            self.assertFalse(any(arg == '--live' for arg in result['next']['page']))
             self.assertIn(folder, result['next']['page'])
             evidence = result['evidence']
             self.assertEqual(evidence['groups']['project']['snippets'][0]['line'], 2)
@@ -352,7 +462,7 @@ class TaskDiscoveryTests(unittest.TestCase):
         self.assertIn('position',chosen['members']['Mesh'].split())
         self.assertEqual(chosen['unresolved'],['Mesh.positions'])
         self.assertEqual(chosen['lookup']['run.input'],['run','input','-h','--json'])
-        self.assertEqual(chosen['next']['inspect'],['api','batch','Mesh','Mesh.position',setting])
+        self.assertEqual(chosen['next']['inspect'],['api','Mesh','Mesh.position',setting])
         self.assertTrue(chosen['contracts']['Mesh.position']['signature'])
         self.assertIn('last held side',cmd_api.capability_map(['input.wasReleased'])['contracts']['input.wasReleased']['summary'])
         self.assertEqual(cmd_api.capability_map(['NoSuchApi'])['status'],'no-match')
@@ -706,7 +816,7 @@ class ApiLookupTests(unittest.TestCase):
         self.assertEqual(public['next']['module'], ['api', '--module', 'physics'])
         self.assertEqual(native['import'], 'import type { BodyDesc } from "nova-native"')
         self.assertEqual((public['source'], public['line']), (native['source'], native['line']))
-        self.assertEqual(ground['next']['type_users'], ['api', 'batch', *ground['type_users']])
+        self.assertEqual(ground['next']['type_users'], ['api', *ground['type_users']])
         self.assertEqual(ground['import'], 'import type { CharacterState } from "nova-native"')
 
     def test_constructor_uses_the_class_construct_signature(self):
@@ -753,7 +863,7 @@ class ApiLookupTests(unittest.TestCase):
         batch = invoke('batch', 'sim', 'run.input', 'input.actions.released', 'nova.json.render.ao.radius')
         self.assertFalse(batch['unresolved'])
         self.assertEqual(batch['results'][1]['mode'], 'tool')
-        timing = invoke('record.fps', 'record.audio', 'record.speed')['contracts']
+        timing = {row['query']: row['tool'] for row in invoke('record.fps', 'record.audio', 'record.speed')['results']}
         mix = timing['record.audio']['constraints']['mix']
         rates = timing['record.fps']['constraints']
         self.assertEqual(rates['default'], mix['fps'])
@@ -765,9 +875,9 @@ class ApiLookupTests(unittest.TestCase):
         self.assertIn('Object3D.localToWorld', absent['next']['compare'])
         compact = invoke('input.actions.pressed','input.actions.released','Unknown.localToWorld')
         self.assertEqual(compact['unresolved'], ['Unknown.localToWorld'])
-        self.assertIn('Object3D.localToWorld', compact['same_member']['Unknown.localToWorld'])
-        self.assertIn('last held',compact['contracts']['input.actions.released']['summary'])
-        self.assertIn('first down',compact['contracts']['input.actions.pressed']['summary'])
+        self.assertIn('Object3D.localToWorld', compact['results'][2]['same_member']['Unknown.localToWorld'])
+        self.assertIn('last held', compact['results'][1]['matches'][0]['doc'])
+        self.assertIn('first down', compact['results'][0]['matches'][0]['doc'])
         fields = invoke('input.actions.bindAxis')['matches'][0]['local_types']
         self.assertIn('negative?',next(row for row in fields if row['name']=='AxisBinding')['signature'])
 
@@ -922,7 +1032,7 @@ it('together',()=>{ store(source()); });
 """, encoding='utf8')
         match, = lookup('read')['matches']
         self.assertEqual(match['test_site'],dict(source='tests/projects/sample/tests/compose.test.ts',line=4,also_calls=['store']))
-        self.assertEqual(match['next']['calls'],['api','batch','store'])
+        self.assertEqual(match['next']['calls'],['api','store'])
         self.assertEqual(lookup('Child')['matches'][0]['test_site']['line'],3)
         self.assertNotIn('test_site',lookup('Base')['matches'][0])
         test.write_text('export const invalid = (', encoding='utf8')
@@ -942,7 +1052,7 @@ export function accept(value: Partial<Payload>): void {}
 /** @internal */ export function hidden(value: Payload): void {}
 """, encoding='utf8')
         match, = lookup('sample')['matches']
-        self.assertEqual(match['next']['connected'], ['api','batch','accept'])
+        self.assertEqual(match['next']['connected'], ['api','accept'])
         self.assertIn('采集',match['effect'])
         self.assertIn('@example',match['doc'])
         with patch.object(cmd_api,'discovery_rows',return_value=[]), patch.dict(os.environ,NOVA_API_MODEL='off'):
@@ -1002,8 +1112,11 @@ export function accept(value: Partial<Payload>): void {}
             with redirect_stdout(output):
                 self.assertEqual(main(SimpleNamespace(rest=args)), 0)
             batch = json.loads(output.getvalue())
-            self.assertEqual(batch['unresolved'], [])
-            reached.extend(row['matches'][0]['name'] for row in batch['results'])
+            if 'results' in batch:
+                self.assertEqual(batch['unresolved'], [])
+                reached.extend(row['matches'][0]['name'] for row in batch['results'])
+            else:
+                reached.extend(row['name'] for row in batch['matches'])
         self.assertEqual(reached, names)
 
     def test_index_follows_source_bytes_new_resolution_targets_and_removals(self):

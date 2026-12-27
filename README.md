@@ -47,12 +47,12 @@ Set-Location nova
 从源码或工作区根目录开始。裸跑 `.\nova.cmd` 能看到当前环境的工具，沿 `help_args` 展开子命令。`.\nova.cmd api` 查看模块和静态调用。复杂任务优先用 `api --all` [分读全图](ENGINE-GUIDE.md)，再用需求原话补候选。
 
 ```powershell
-.\nova.cmd api discover "第三人称视角靠近墙壁"
+.\nova.cmd api "第三人称视角靠近墙壁"
 .\nova.cmd api Physics.limitCamera
-.\nova.cmd search Physics.limitCamera --source
+.\nova.cmd api Physics.limitCamera --source
 ```
 
-第一条命令只提供候选。没找到或输出被截断时，回到全图检查相邻模块。打开 [Physics.limitCamera](engine/physics.ts) 可以看到它从支点向期望机位做球形扫掠。
+三个调用沿同一入口从需求展开到契约和证据。需求匹配提供候选，源码展开自动补充可用的运行观测。没找到或输出被截断时，回到全图检查相邻模块。打开 [Physics.limitCamera](engine/physics.ts) 可以看到它从支点向期望机位做球形扫掠。
 
 ```ts
 const { position, hit } = physics.limitCamera(pivot, desired, 0.12, { ignore: player })

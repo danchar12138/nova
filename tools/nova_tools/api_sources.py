@@ -264,8 +264,42 @@ def presentation(perf, paths, query):
     return data
 
 
+def graph_observations(graphs, words):
+    """Compact graph.get evidence without conflating registration with measured execution."""
+    if not isinstance(graphs, list):
+        return dict(status='unavailable', scope='graph.get did not return a graph list')
+    all_passes = []
+    for graph_index, graph in enumerate(graphs):
+        if not isinstance(graph, dict) or not isinstance(graph.get('passes'), list):
+            continue
+        for index, row in enumerate(graph['passes']):
+            if not isinstance(row, dict):
+                continue
+            text = ' '.join(str(row.get(k, '')) for k in ('name', 'kind', 'pipeline')).lower()
+            score = sum(1 for word in words if len(word) >= 2 and word.lower() in text)
+            if not words or score:
+                item = {key: row[key] for key in ('name', 'kind', 'pipeline', 'timing_key', 'timing_status',
+                                                    'timing_invocations', 'gpu_ms') if key in row}
+                item['graph'] = graph_index
+                item['timing_id'] = graph.get('timing_id')
+                item['timing_frame'] = graph.get('timing_frame')
+                item['order'] = index
+                item['matched_terms'] = [word for word in words if len(word) >= 2 and word.lower() in text]
+                all_passes.append((score, graph_index, index, item))
+    if not all_passes:
+        return dict(status='no-name-match', graphs=len(graphs), passes=sum(
+            len(g.get('passes', [])) for g in graphs if isinstance(g, dict) and isinstance(g.get('passes'), list)),
+            scope='Pass names are labels. A missing name match does not prove the operation did not run.')
+    all_passes.sort(key=lambda row: (-row[0], row[1], row[2]))
+    chosen = [row[3] for row in all_passes[:12]]
+    measured = sum(row.get('timing_status') == 'measured' for row in chosen)
+    return dict(status='matched', graphs=len(graphs), matched_passes=len(all_passes), passes=chosen,
+                omitted=max(0, len(all_passes) - len(chosen)), measured_passes=measured,
+                scope='Presence means the graph declared the pass. timing_status=measured is GPU timestamp evidence. Neither proves pixels changed or reached the display.')
+
+
 def live_graphics(project, words, groups, query):
-    data = dict(method='graphics.get', status='unavailable')
+    data = dict(method='graphics.get + graph.get', status='unavailable')
     paths = {}
     for kind in ('shader', 'project'):
         for _, path, _, item in sorted(groups.get(kind, []), key=lambda h:h[:3]):
@@ -276,6 +310,10 @@ def live_graphics(project, words, groups, query):
     try:
         with CtlClient.connect_project(project, timeout=2, wait=0.25) as client:
             data['pipe'] = client.pipe
+            try:
+                data['execution'] = graph_observations(client.call('graph.get'), words)
+            except (CtlError, OSError, ValueError) as exc:
+                data['execution'] = dict(status='unavailable', reason=str(exc)[:240])
             if paths or query.lower().endswith(('.slang', '.hlsl')):
                 try:
                     data['presentation'] = presentation(client.call('perf.get', {'sources': True}), paths, query)
@@ -288,7 +326,11 @@ def live_graphics(project, words, groups, query):
         return dict(data, reason='no presented renderer')
     fields = {k: v for k, v in graphics.items() if k.lower() in words or any(
         len(w) >= 3 and k.lower().startswith(w) for w in words)}
-    return dict(data, status='observed' if fields else 'no-related-field', frame=graphics.get('frame'), fields=fields)
+    execution = data.get('execution', {})
+    state = ('observed' if fields or execution.get('measured_passes', 0) > 0 else
+             'graph-declared' if execution.get('status') == 'matched' else 'no-related-field')
+    return dict(data, status=state,
+                frame=graphics.get('frame'), fields=fields, execution=data.get('execution'))
 
 
 def source_project(directory, live):

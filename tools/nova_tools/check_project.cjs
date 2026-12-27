@@ -198,7 +198,7 @@ function neighbours() {
     }
     if (!items.size) return;
     const candidates = [...items.values()].slice(0, 3);
-    return { candidates, omitted: items.size - candidates.length, lookup_args: ["api", "batch", ...candidates.map(c => c.symbol)] };
+    return { candidates, omitted: items.size - candidates.length, lookup_args: ["api", ...candidates.map(c => c.symbol)] };
 }
 
 function inspectText(file) {

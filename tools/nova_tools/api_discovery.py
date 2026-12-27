@@ -135,7 +135,7 @@ def build_map(lookup, discovery_rows, names=(), *, all_members=False, project=No
         # Keep recovery visible even if a terminal clips the map or project references.
         result['expand'] = ('Read modules and members in slices. Shared declarations appear once. ' if all_members else
                             'For complex tasks or gaps inspect api --all. ') + (
-            'Compare via api NAME ... or verify via api batch SYMBOL ... If clipped use api --module NAME '
+            'Compare via api SYMBOL ... or verify with api SYMBOL --source. If clipped use api --module NAME '
             'or api --members SYMBOL and follow next.page.')
     try:
         for row in discovery_rows():
@@ -164,7 +164,7 @@ def build_map(lookup, discovery_rows, names=(), *, all_members=False, project=No
             result['next']['uses'] = ['api','--project',str(project),'--all']
         result['project'] = dict(root=str(project), scope='First static use per declaration in tsconfig, including unexecuted code', **refs)
     if not names:
-        result['next'].update(config=['api','nova.json'], discover=['api','discover','-h','--json'])
+        result['next'].update(config=['api','nova.json'], map=['api','--all'])
         cli = {}
         for name,row in tools.items():
             if row['kind'] == 'error' or row.get('qualified_only'):
@@ -182,7 +182,7 @@ def build_map(lookup, discovery_rows, names=(), *, all_members=False, project=No
         return result
     resolved = result.get('contracts',{})
     if resolved:
-        result['next']['inspect'] = ['api','batch',*resolved]
+        result['next']['inspect'] = ['api',*resolved]
     if routes := {n:tools[n]['lookup_args'] for n in names if n in tools}:
         result['lookup'] = routes
         for name in routes:
