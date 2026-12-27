@@ -80,6 +80,8 @@ const { position, hit } = physics.limitCamera(pivot, desired, 0.12, { ignore: pl
 
 [Windows 图标](native/app/nova.ico) · [矢量横幅](.github/assets/nova.svg) · [分享封面](.github/assets/social.png)
 
+在 Windows 上用 `python .github/brand.py` 从[同一份绘制源码](.github/brand.py)生成三种素材。需要本机 Edge，追加 `--check` 可只比较文件。
+
 开发版窗口使用 NV 图标。打包游戏时可用 `package.icon` 设置自己的图标，游戏画面没有强制品牌标识。
 
 本仓库未声明开源许可证。对外分发前请核对项目授权及[第三方组件](third_party/components.json)、模型和运行库的各自条款。
