@@ -17,10 +17,12 @@ Set-Location ..\MyGame
 .\nova.cmd run
 ```
 
-从 `project/src/main.ts` 开始。初始入口只有一个空的帧回调。工作区里的引擎源码可以就地阅读和修改，项目内的 `ENGINE-GUIDE.md` 对应你下载的版本。需要了解某个功能时，可以直接给出想实现的效果。
+从 `project/src/main.ts` 开始。初始入口只有一个空的帧回调。工作区里的引擎源码可以就地阅读和修改，项目内的 `ENGINE-GUIDE.md` 对应你下载的版本。先看当前引擎提供哪些操作，再按需核对声明和源码。
 
 ```powershell
-.\nova.cmd api discover "让跟拍镜头在靠墙时自动拉近"
+.\nova.cmd api map
+.\nova.cmd api map Physics Camera
+.\nova.cmd api Physics.limitCamera
 .\nova.cmd search Physics.limitCamera --source
 ```
 

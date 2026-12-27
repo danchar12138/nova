@@ -39,6 +39,7 @@ function checksum(text: string): string {
 }
 
 /** Save slots on disk (JSON with a version number and checksum); old versions are migrated on load.
+ * Slot names must be nonempty and contain only ASCII letters, digits, `_`, `-` or `.`. Paths are not accepted.
  * @example const saves = new SaveGames();
  */
 export class SaveGames {
@@ -57,7 +58,7 @@ export class SaveGames {
         return `${this.directory}/${slot}.json`;
     }
 
-    /** Store a JSON-serialisable checkpoint (保存进度、存档) in a named slot. Read it with {@link SaveGames.read}. */
+    /** Store a JSON-serialisable checkpoint (保存进度、存档) in a named slot. See {@link SaveGames} for permitted slot names and {@link SaveGames.read} for retrieval. */
     write(slot: string, data: unknown): void {
         const body = JSON.stringify(data);
         const file = `{"format":1,"version":${this.version},"checksum":"${checksum(body)}","data":${body}}`;

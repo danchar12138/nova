@@ -58,7 +58,7 @@ def runtime_binding(command, key, domain):
 
 
 def build_parser():
-    parser = Parser(prog="nova", description="Nova tools. Use nova search WORDS for capabilities and source, nova api map for an overview. Pair implementation and verification with nova api discover TEXT or nova api discover --task FILE.",
+    parser = Parser(prog="nova", description="Nova tools. Start with nova api map. Expand several roots with nova api map ROOT ... or use --all across modules. Verify with nova api SYMBOL. nova search WORDS finds sources. nova api discover TEXT suggests candidates.",
                     epilog="nova COMMAND -h for details. Add --json for a machine-readable contract.", allow_abbrev=False)
     parser.add_argument("--version", action="store_true", help="print the source engine version as JSON")
     sub = parser.add_subparsers(dest="command", metavar="<command>")
@@ -334,7 +334,7 @@ def main(argv, *, run_started=None):
             elif name in ('--help', '-h', '--json'):
                 info = dict(map_args=['api','map'], task_args=['api','discover','-h','--json'], commands={key: p.description for key,p in commands.items()},
                             help_args={k: help_args(k) for k in commands},
-                            guide='../project/ENGINE-GUIDE.md' if LOCAL_TOOLS else 'ENGINE-GUIDE.md', api='nova api', runtime='nova ctl list', background=list(BACKGROUND))
+                            guide='../project/ENGINE-GUIDE.md' if LOCAL_TOOLS else 'ENGINE-GUIDE.md', api='nova api map', runtime='nova ctl list', background=list(BACKGROUND))
             else:
                 raise ValueError(f'unknown command {name}')
             if '--json' in argv:

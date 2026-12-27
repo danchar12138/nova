@@ -2,8 +2,6 @@
 import re
 import subprocess
 
-from .engine_run import exe_path
-
 
 # Independent object/action clues work in either order, including mixed-language requests.
 # Only the evidence actually found in the request is returned to the caller.
@@ -42,16 +40,16 @@ CLUES = {
 # Map broad topics only in combination. A single noun must not displace a
 # more precise member, a specialised route or an unsupported-action check.
 TOPICS = {
-    '资产导入': (r'\b(?:gltf|glb)\b|导入模型', 'ctl.scene.dump', '加载后核对场景中的实例和节点。'),
-    '角色移动': (r'角色(?:移动|自动寻路|行走)|\bcharacters?\b', 'Character.state', '检查移动后的角色状态。'),
-    '导航寻路': (r'寻路|导航网格|\b(?:navigation|navmesh|path[ -]?finding)\b', 'DebugView.nav', '核对导航网格范围和路径端点。'),
-    '物理碰撞': (r'物理(?:碰撞|模拟)|\bphysics\b', 'DebugView.physics', '核对碰撞体与可见模型是否对齐。'),
-    '动画混合': (r'动画混合|\banimation blending\b', 'DebugView.skeleton', '检查过渡期间的骨骼姿态。'),
-    '体积雾': (r'体积雾|雾[里中]|[浓薄云烟迷]雾|雾气|\b(?:volumetric )?fog\b', 'ctl.graphics.get', '核对运行中的雾开关和画面。'),
-    'UI 布局': (r'界面布局|\b(?:ui|hud)\b', 'run.autoshot', '在目标分辨率下截图核对布局。'),
-    '音频混音': (CLUES['sound'], 'DebugView.audio', '检查混音器和活动声源。'),
-    '性能测量': (r'测量性能|性能(?:测试|测量|检查|分析)|\bbenchmarks?\b', 'ctl.perf.get', '固定输入和帧区间再比较耗时。'),
-    '发布打包': (r'打包发布|发布打包|\bpackag(?:e|ing)\b', 'check', '先检查项目，再验证发布产物。'),
+    '资产导入': ('GLTFLoader', r'\b(?:gltf|glb)\b|导入模型', 'ctl.scene.dump', '加载后核对场景中的实例和节点。'),
+    '角色移动': ('Character.move', r'角色(?:移动|自动寻路|行走)|\bcharacters?\b', 'Character.state', '检查移动后的角色状态。'),
+    '导航寻路': ('NavMesh.findPath', r'寻路|导航网格|\b(?:navigation|navmesh|path[ -]?finding)\b', 'DebugView.nav', '核对导航网格范围和路径端点。'),
+    '物理碰撞': ('Physics', r'物理(?:碰撞|模拟)|\bphysics\b', 'DebugView.physics', '核对碰撞体与可见模型是否对齐。'),
+    '动画混合': ('Animator', r'动画混合|\banimation blending\b', 'DebugView.skeleton', '检查过渡期间的骨骼姿态。'),
+    '体积雾': ('VolumetricFog', r'体积雾|雾[里中]|[浓薄云烟迷]雾|雾气|\b(?:volumetric )?fog\b', 'ctl.graphics.get', '核对运行中的雾开关和画面。'),
+    'UI 布局': ('UI', r'界面布局|\b(?:ui|hud)\b', 'run.autoshot', '在目标分辨率下截图核对布局。'),
+    '音频混音': ('AudioSystem', CLUES['sound'], 'DebugView.audio', '检查混音器和活动声源。'),
+    '性能测量': ('bench', r'测量性能|性能(?:测试|测量|检查|分析)|\bbenchmarks?\b', 'ctl.perf.get', '固定输入和帧区间再比较耗时。'),
+    '发布打包': ('package', r'打包发布|发布打包|\bpackag(?:e|ing)\b', 'check', '先检查项目，再验证发布产物。'),
 }
 
 
@@ -101,32 +99,21 @@ def search_plan(text):
               '按下沿只触发一次，按住状态另查 input.isDown。核对触发前后的混音窗口。')
     if plans and 'video' in clues and ('save' in clues or re.search(r'有声|留[下存]|录屏|录像|with (?:sound|audio)', text, re.I)):
         offer('video', '音画录制', 'record', 'record.audio', '需要声轨时使用 audio=1。检查解码结果与回放完整性，生成不等于观看或听音。')
-    topics = {goal: m[0] for goal, (pattern, _, _) in TOPICS.items()
+    topics = {goal: m[0] for goal, (_, pattern, _, _) in TOPICS.items()
               if (m := re.search(pattern, text, re.I | re.ASCII))}
     shot = re.search(r'截图|截屏|\bscreen[ -]?shots?\b', text, re.I | re.ASCII)
     if any(p['goal'] in ('输入触发声音', '混音回读') for p in plans):
         topics.pop('音频混音', None)
     if len(topics) + bool(shot) + bool(plans) >= 2 or topics.get('体积雾') in ('雾里', '雾中'):
         for goal, term in topics.items():
-            _, check, constraint = TOPICS[goal]
-            plans.append(dict(goal=goal, matched=[term], implementation=[GOALS[goal]],
+            name, _, check, constraint = TOPICS[goal]
+            plans.append(dict(goal=goal, matched=[term], implementation=[name],
                               verification=[check], constraints=[constraint], ambiguous=False))
         if shot and not any(p['goal'] == '多机位检查' for p in plans):
             offer('capture', '单帧截图', 'run.autoshot', 'look', '帧号从 1 开始，检查项目 .nova/shots 下的图像。')
     if not plans and re.fullmatch(r'(?:请|怎么|如何|帮我)?(?:录制|录下来|回放|重放|记录|打滑|recording|replay|sliding)[?？]?', text, re.I):
         return dict(ambiguous='请明确对象，例如输入事件、音画、角色移动或骨骼动画。')
     return dict(routes=plans)
-
-
-# The map is only navigation. A removed export or command cannot appear available.
-GOALS = {
-    '场景组织': 'Scene.add', '几何编辑': 'EditableMesh', '资产导入': 'GLTFLoader',
-    '角色移动': 'Character.move', '动画混合': 'Animator', '物理碰撞': 'Physics',
-    '导航寻路': 'NavMesh.findPath', '渲染画面': 'Renderer.render', '体积雾': 'VolumetricFog', '材质分层': 'layerMaterials',
-    '音频混音': 'AudioSystem', 'UI 布局': 'UI', 'GPU 缓冲': 'createBuffer',
-    '工程检查': 'check', '实时调试': 'ctl.perf.get', '输入回放': 'run.input',
-    '性能测量': 'bench', '多机位检查': 'shots', '音画录制': 'record', '发布打包': 'package',
-}
 
 
 def availability(row):
@@ -139,25 +126,51 @@ def availability(row):
     return 'declared'
 
 
-def build_map(lookup, discovery_rows):
-    commands = {r['name']: r for r in discovery_rows() if r['name'] in GOALS.values()}
-    result = dict(mode='map', categories=[], availability={
-        'declared': '已索引声明，未测试运行环境', 'live': '需运行中的项目和 ctl',
-        'project': '需项目及相应工具链，执行需对应构建', 'unavailable': '本地索引未找到或无法读取'},
-        dev_executable=exe_path().is_file(), next={'discover': ['api', 'discover', '-h', '--json']})
+def build_map(lookup, discovery_rows, names=(), *, all_members=False):
+    """Let the caller select operations, then verify exact identities against this checkout."""
+    names = list(dict.fromkeys(names))
+    tools = {}
+    result = dict(mode='map', scope='Declarations only. Check constraints before use. No runtime validation.',
+                  next={'discover':['api','discover','-h','--json']})
     try:
-        targets = lookup('', targets=list(GOALS.values()), discovery=list(commands.values()))['targets']
+        for row in discovery_rows():
+            tools[row['name']] = row
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
-        targets = commands
-        result['reason'] = str(exc)[:240]
-    for goal, name in GOALS.items():
-        row = targets.get(name)
-        entry = dict(goal=goal, name=name, availability=availability(row))
-        if row:
-            entry['lookup_args'] = row['lookup_args']
+        result.update(status='partial', tools_error=str(exc)[:240])
+    try:
+        result.update(lookup('', outline=dict(names=names, all=all_members)))
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        result.update(status='partial', reason=str(exc)[:240], unresolved=names)
+    if not names:
+        cli = {}
+        for name,row in tools.items():
+            if row['kind'] == 'error' or row.get('qualified_only'):
+                continue
+            cli.setdefault(row['kind'],[]).append(name)
+        settings = result.pop('settings',[])
+        if settings:
+            cli.setdefault('setting',[]).extend(name for name in settings if name not in tools)
+        result['tools'] = {kind:' '.join(items) for kind,items in cli.items()}
+        result['tool_scope'] = 'Shared runtime options listed once under run. Use command help for all options.'
+        result['expand'] = 'api map ROOT ... → members including inherited. api map NAME ... → exact contracts and tool help. api batch ROOT.member ... → full declarations.'
+        if not all_members:
+            result['next']['all'] = ['api','map','--all']
         else:
-            result['status'] = 'partial'
-        result['categories'].append(entry)
+            result['shared'] = 'Shared declarations shown once. shared_with lists other owners, not interchangeable types. Expand a root for exact membership.'
+        return result
+    resolved = result.get('contracts',{})
+    if resolved:
+        result['next']['inspect'] = ['api','batch',*resolved]
+    if routes := {n:tools[n]['lookup_args'] for n in names if n in tools}:
+        result['lookup'] = routes
+        for name in routes:
+            row = tools[name]
+            result.setdefault('contracts',{}).setdefault(name, {k:row[k] for k in
+                ('kind','source','line','summary','signature') if row.get(k)})
+    missing = [n for n in result.pop('unresolved',[]) if n not in tools]
+    if missing:
+        result['unresolved'] = missing
+        result['status'] = 'partial' if result.get('contracts') or result.get('status') == 'partial' else 'no-match'
     return result
 
 
@@ -227,7 +240,8 @@ def discover_content(data, origin, lookup, *, preview=False):
         raise ValueError('expected a UTF-8 text task of at most 1 MiB')
     from itertools import islice
     pieces = list(islice(segments(data.decode('utf-8-sig')), 33 if preview else None))
-    result = dict(mode='discover', task=origin, items=[], next={'map': ['api', 'map']})
+    result = dict(mode='discover', task=origin, items=[], next={'map': ['api', 'map']},
+                  scope='Local suggestions only. Split goals and constraints yourself. Inspect api map for missing or conflicting operations.')
     if preview and len(pieces) > 32:
         result['truncated'] = True
         pieces = pieces[:32]
@@ -235,6 +249,11 @@ def discover_content(data, origin, lookup, *, preview=False):
         return dict(result, status='no-match')
     merged = {}
     resolve_tasks([(pieces, result, merged)], lookup)
+    roots = list(dict.fromkeys(hit['name'].split('.')[0] for item in result['items']
+                              for hit in item.get('implementation',[]) if hit.get('availability') == 'declared'
+                              and hit.get('source','').startswith('engine/')))
+    if roots:
+        result['next']['expand'] = ['api','map',*roots[:5]]
     # This is a lexical coverage check, not an assertion that a goal was fulfilled.
     states = {item['status'] for item in result['items']}
     gaps = result.get('unresolved_clauses') or result.get('effect_window_limited') or states & {'no-match', 'ambiguous'}

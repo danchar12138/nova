@@ -912,8 +912,56 @@ function query(text, index=0) {
     }
     return {...base, mode:input.members ? "members" : "search", total:scored.length, offset, limit, tokens, matches, next_offset, next};
 }
+// A model can reason over the names without first knowing what to search for.
+// Store only one spelling of shared declarations in the wide view. A focused
+// view always expands the selected owner, even when its members are inherited.
+function outline({names,all}) {
+    const modules = new Map(), members = new Map(), aliases = new Map(), owners = new Map();
+    const wanted = new Set(names), unresolved = new Set(names);
+    const contracts = new Map();
+    for (const name of wanted) {
+        const row = byName.get(name) || settingByName.get(name);
+        if (!row) continue;
+        unresolved.delete(name);
+        // An exact symbol is a checkpoint, not permission to infer a nearby one.
+        const {signature,signature_truncated,source,line} = card(row);
+        const description = (row.doc || '').split(/(?:^|\n)\s*@/)[0].trim();
+        contracts.set(name,{signature, ...(signature_truncated && {signature_truncated}),
+            summary:description.slice(0,320), ...(description.length > 320 && {summary_truncated:true}), source,line});
+    }
+    function add(map,key,value) {
+        if (!map.has(key)) map.set(key,new Set());
+        map.get(key).add(value);
+    }
+    for (const row of rows) {
+        const dot = row.name.indexOf('.');
+        if (dot === -1) {
+            if (!names.length) add(modules,group(row),row.name);
+            continue;
+        }
+        const owner = row.name.slice(0,dot), member = row.name.slice(dot+1);
+        if (!all && !wanted.has(owner)) continue;
+        const id = `${row.source}:${row.line}:${row.column}:${member}`;
+        if (all && owners.has(id) && owners.get(id)!==owner) {
+            add(aliases,owner,owners.get(id));
+            continue;
+        }
+        owners.set(id,owner);
+        add(members,owner,member);
+    }
+    const pack = map => Object.fromEntries([...map].map(([name,values])=>[name,[...values].join(' ')]));
+    const output = {};
+    if (modules.size) output.modules = pack(modules);
+    if (members.size) output.members = pack(members);
+    if (aliases.size) output.shared_with = pack(aliases);
+    if (contracts.size) output.contracts = Object.fromEntries(contracts);
+    if (unresolved.size) output.unresolved = [...unresolved];
+    if (!names.length) output.settings = settings.map(r=>r.name);
+    return output;
+}
 let result;
-if (Array.isArray(input.query)) {
+if (input.outline) result = outline(input.outline);
+else if (Array.isArray(input.query)) {
     result = {mode:"batch", results:input.query.map(query)};
 } else result = input.query || input.module || input.members ? query(input.query || "") : catalog();
 if (input.targets) {

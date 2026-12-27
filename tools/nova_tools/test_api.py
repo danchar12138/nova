@@ -302,15 +302,33 @@ class TaskDiscoveryTests(unittest.TestCase):
     def test_map_resolves_exports_and_degrades_without_compiler(self):
         catalog = cmd_api.capability_map()
         self.assertEqual(catalog['mode'], 'map')
-        self.assertLess(len(json.dumps(catalog, ensure_ascii=False)), 3000)
-        rows = {r['name']: r for r in catalog['categories']}
-        self.assertTrue({'Scene.add', 'UI', 'VolumetricFog', 'bench', 'check', 'run.input', 'ctl.perf.get', 'package'} <= rows.keys())
-        self.assertTrue(all(r['lookup_args'] and r['availability'] != 'unavailable' for r in rows.values()))
+        self.assertNotIn('members',catalog)
+        self.assertLess(len(json.dumps(catalog, ensure_ascii=False)), 18000)
+        self.assertIn('VolumetricFog',catalog['modules']['render'].split())
+        self.assertIn('check',catalog['tools']['command'].split())
+        self.assertIn('ctl.perf.get',catalog['tools']['control'].split())
         with patch.object(cmd_api, 'node_exe', return_value=None):
             degraded = cmd_api.capability_map()
         self.assertEqual(degraded['status'], 'partial')
         self.assertIn('Node', degraded['reason'])
-        self.assertTrue(any(r['name'] == 'check' and r['lookup_args'] for r in degraded['categories']))
+        self.assertIn('check',degraded['tools']['command'].split())
+        self.assertNotIn('modules',degraded)
+
+    def test_outline_is_exact_and_follows_declarations_across_kinds(self):
+        full = cmd_api.capability_map(all_members=True)
+        self.assertIn('Object3D',full['shared_with']['Mesh'].split())
+        self.assertNotIn('position',full['members']['Mesh'].split())
+        self.assertIn('actions.pressed',full['members']['input'].split())
+        setting = 'nova.json.render.ao.radius'
+        self.assertIn(setting,full['tools']['setting'].split())
+        chosen = cmd_api.capability_map(['Mesh','Mesh.position','Mesh.positions','Mesh',setting,'run.input','ctl.perf.get'])
+        self.assertIn('position',chosen['members']['Mesh'].split())
+        self.assertEqual(chosen['unresolved'],['Mesh.positions'])
+        self.assertEqual(chosen['lookup']['run.input'],['run','input','-h','--json'])
+        self.assertEqual(chosen['next']['inspect'],['api','batch','Mesh','Mesh.position',setting])
+        self.assertTrue(chosen['contracts']['Mesh.position']['signature'])
+        self.assertIn('last held side',cmd_api.capability_map(['input.wasReleased'])['contracts']['input.wasReleased']['summary'])
+        self.assertEqual(cmd_api.capability_map(['NoSuchApi'])['status'],'no-match')
 
     def test_actions_and_objects_in_either_language_with_and_without_vectors(self):
         cases = {
@@ -805,6 +823,22 @@ export function size(value: Implementation): Implementation { return value; }
         patcher = patch.object(cmd_api, "REPO", self.root)
         patcher.start()
         self.addCleanup(patcher.stop)
+
+    def test_outline_tracks_new_and_removed_exports_without_terms_or_embeddings(self):
+        src = self.root / 'engine/index.ts'
+        with patch.dict(os.environ,NOVA_API_MODEL='off'):
+            src.write_text('export class Invented { apply() {} private intern() {} }', encoding='utf8')
+            overview = cmd_api.capability_map(all_members=True)
+            self.assertEqual(overview['status'],'partial')
+            self.assertIn('tools_error',overview)
+            self.assertIn('Invented',overview['modules']['index'].split())
+            members = overview['members']['Invented'].split()
+            self.assertIn('apply',members)
+            self.assertNotIn('intern',members)
+            src.write_text('export const different = 2;',encoding='utf8')
+            expanded = cmd_api.capability_map(['different','Invented.apply'])
+            self.assertEqual(expanded['unresolved'],['Invented.apply'])
+            self.assertIn('different',expanded['contracts'])
 
     def test_call_sites_use_symbol_identity_and_invalidate_on_test_edits(self):
         (self.root / 'engine/index.ts').write_text("""export function read() { return 3; }

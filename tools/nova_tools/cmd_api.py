@@ -171,9 +171,9 @@ def typescript_lookup(query, **options):
     return json.loads(result.stdout)
 
 
-def capability_map():
+def capability_map(names=(), *, all_members=False):
     from .api_discovery import build_map
-    return build_map(typescript_lookup, discovery_rows)
+    return build_map(typescript_lookup, discovery_rows, names, all_members=all_members)
 
 
 def discover_task(path, *, preview=False):
@@ -181,7 +181,7 @@ def discover_task(path, *, preview=False):
     return discover(Path(path), typescript_lookup, preview=preview)
 
 
-MODES = {'map': 'Show goals and local entry points. Runtime prerequisites are not execution evidence.',
+MODES = {'map': 'Start with live public roots and tools. Expand selected roots together with api map ROOT ... or show all members once with --all.',
          'discover': 'Pair implementation and verification candidates from quoted text, --text TEXT or --task FILE (UTF-8). No task commands are executed.',
          'batch': f'Resolve up to {BATCH_LIMIT} symbols in one compiler pass.',
          'search': 'Rank public capabilities, engine, shaders, dependencies and project sources. --source expands grouped evidence. --live adds graphics observations. Local semantic.suggestions are approximate. NOVA_API_MODEL accepts a replacement NVEC1Q8 file or off.'}
@@ -193,6 +193,9 @@ def command_parser(mode=''):
                'No arguments lists live modules. Query nova.json[.section.field], SYMBOL, Class.member, NV-... or use map / discover / search / batch.'))
     p.add_argument('--json', action='store_true', help='JSON is already the default')
     if mode in ('map', 'discover'):
+        if mode == 'map':
+            p.add_argument('names', nargs='*', metavar='NAME', help='exact roots, members or tool keys')
+            p.add_argument('--all', action='store_true', help='include deduplicated members for cross-module discovery')
         if mode == 'discover':
             p.add_argument('words', nargs='*', metavar='TEXT', help='inline requirements instead of a file')
             p.add_argument('--text', metavar='TEXT', help='inline requirements, e.g. "导入模型，添加体积雾并截图"')
@@ -243,7 +246,9 @@ def main(args):
         if mode in ('map', 'discover'):
             try:
                 if mode == 'map':
-                    result = capability_map()
+                    if len(opts['names']) > BATCH_LIMIT or (opts['all'] and opts['names']):
+                        raise ValueError(f'provide up to {BATCH_LIMIT} names or --all')
+                    result = capability_map(opts['names'], all_members=opts['all'])
                 elif opts['evaluate'] is not None:
                     from .api_discovery import evaluate
                     result = evaluate(opts['evaluate'], typescript_lookup)

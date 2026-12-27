@@ -81,4 +81,4 @@ def main(args):
     log(f"created {target} as a blank project with the Nova guide ({len(created)} files)")
     log(f'next: nova check "{target}"; nova run "{target}"')
     return summary("new", "ok", 0, template=template, path=str(target), files=created, guide="ENGINE-GUIDE.md",
-                   api="nova api", discover=["--help", "--json"], source=str(REPO / "engine/index.ts"))
+                   api="nova api map", map_args=["api", "map"], discover=["--help", "--json"], source=str(REPO / "engine/index.ts"))

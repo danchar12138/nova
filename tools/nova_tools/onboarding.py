@@ -52,10 +52,9 @@ def tasks(root):
 
 def introduction(root, *, initial=True):
     from .cmd_api import discover_task
-    from .api_discovery import GOALS
     item = {'map_args':['api','map']}
     if initial:
-        item['areas'] = list(GOALS)
+        item['expand'] = 'api map ROOT ... → members, api batch SYMBOL ... → declarations'
     if os.environ.get('NOVA_HINTS') == 'off':
         return item
     paths = tasks(root)
