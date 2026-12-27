@@ -99,20 +99,27 @@ class AssessmentTests(unittest.TestCase):
             self.assertFalse((project / ".nova").exists())
 
     def test_error_lookups_do_not_diagnose_bad_parameters_as_gpu_failures(self):
-        for spelling in ("docs", "api"):
-            for code, expected in (("0001", "input"), ("0006", "GPU")):
-                with contextlib.redirect_stdout(io.StringIO()) as output:
-                    self.assertEqual(cli.main([spelling, "NV-RENDER-" + code]), 0)
-                report = json.loads(output.getvalue())
-                self.assertEqual(report["nova"], "api")
-                self.assertIn(expected, report["message"])
+        for code, expected in (("0001", "input"), ("0006", "GPU")):
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(cli.main(["api", "NV-RENDER-" + code]), 0)
+            report = json.loads(output.getvalue())
+            self.assertEqual(report["nova"], "api")
+            self.assertIn(expected, report["message"])
+
+    def test_empty_invocation_is_the_current_tool_directory(self):
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(cli.main([]), 0)
+        info = json.loads(output.getvalue())
+        self.assertEqual(info['map_args'], ['api'])
+        self.assertEqual(set(info['commands']), set(cli.children(cli.build_parser())))
+        self.assertEqual(set(info['commands']), set(info['help_args']))
 
     def test_new_workspace_is_only_the_executable_starter(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "project"
             instantiate("blank", root)
-            self.assertFalse((root / "AGENTS.md").exists())
-            self.assertEqual(len([p for p in root.rglob("*") if p.is_file()]), 4)
+            self.assertTrue((root / "AGENTS.md").is_file())
+            self.assertEqual(len([p for p in root.rglob("*") if p.is_file()]), 5)
             self.assertTrue((root / "ENGINE-GUIDE.md").is_file())
 
     def test_package_verification_report_keeps_its_technical_scope(self):

@@ -58,7 +58,7 @@ def runtime_binding(command, key, domain):
 
 
 def build_parser():
-    parser = Parser(prog="nova", description="Nova tools. Start with nova api map. Expand several roots with nova api map ROOT ... or use --all across modules. Verify with nova api SYMBOL. nova search WORDS finds sources. nova api discover TEXT suggests candidates.",
+    parser = Parser(prog="nova", description="Nova tools. Start with nova api. Compare with nova api NAME ... or use --all across modules. Verify with nova api SYMBOL. nova search WORDS finds sources. nova api discover TEXT suggests candidates.",
                     epilog="nova COMMAND -h for details. Add --json for a machine-readable contract.", allow_abbrev=False)
     parser.add_argument("--version", action="store_true", help="print the source engine version as JSON")
     sub = parser.add_subparsers(dest="command", metavar="<command>")
@@ -307,24 +307,13 @@ def main(argv, *, run_started=None):
         sys.stderr.reconfigure(encoding='utf-8')
     from .onboarding import context
     context.set(None)
-    argv = list(argv)
-    name = argv[0] if argv else 'nova'
+    argv = list(argv) or ['--help', '--json']
+    name = argv[0]
     try:
         # A spelling has one implementation. Resolve before help, validation and dispatch.
-        aliases = {'search':['api','search'], 'docs':['api'], 'capabilities':['api'], 'cook':['asset','cook'], 'audit':['package','audit'],
-                   'crash':['package','crash'], 'brief':['trial','brief'], 'workspace':['new','--workspace']}
-        if name in aliases:
-            argv = aliases[name] + argv[1:]
-        elif name == 'inspect':
-            method = {'graphics':'graphics.get','scene':'scene.render'}.get(argv[1] if len(argv)>1 else '')
-            if not method and not {'-h','--help'}.intersection(argv):
-                raise ValueError('use nova ctl graphics.get or nova ctl scene.render')
-            rest = argv[2:]
-            project = rest.pop(0) if rest and '=' not in rest[0] and not rest[0].startswith('-') else '.'
-            argv = ['ctl','--project',project,method or 'list',*rest]
-            if not method:
-                argv.append('--help')
-        name = argv[0] if argv else 'nova'
+        if name == 'search':
+            argv = ['api', 'search', *argv[1:]]
+        name = argv[0]
         help_requested = bool({'-h','--help'}.intersection(argv))
         if help_requested or argv == ['--json']:
             root = build_parser()
@@ -332,9 +321,9 @@ def main(argv, *, run_started=None):
             if name in commands:
                 info = contract(name, argv[1:], commands[name])
             elif name in ('--help', '-h', '--json'):
-                info = dict(map_args=['api','map'], task_args=['api','discover','-h','--json'], commands={key: p.description for key,p in commands.items()},
+                info = dict(map_args=['api'], task_args=['api','discover','-h','--json'], commands={key: p.description for key,p in commands.items()},
                             help_args={k: help_args(k) for k in commands},
-                            guide='../project/ENGINE-GUIDE.md' if LOCAL_TOOLS else 'ENGINE-GUIDE.md', api='nova api map', runtime='nova ctl list', background=list(BACKGROUND))
+                            guide='project/ENGINE-GUIDE.md' if LOCAL_TOOLS else 'ENGINE-GUIDE.md', api='nova api', runtime='nova ctl list', background=list(BACKGROUND))
             else:
                 raise ValueError(f'unknown command {name}')
             if '--json' in argv:

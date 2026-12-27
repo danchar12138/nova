@@ -255,7 +255,7 @@ def branch(project, rest):
         if len(args) != len(rest):
             raise UsageError('use one branch option with a JSON array for multiple values, and each other option once')
         unsupported = set(args) & {'speed', 'fps', 'windowed', 'runs', 'sim', 'record-input', 'run-dir', 'state-log',
-                                   'shots', 'shots-dir', 'mix', 'autoshot', 'deterministic', 'inject', 'crash-test', 'inspect'}
+                                   'shots', 'shots-dir', 'share-shots', 'mix', 'autoshot', 'deterministic', 'inject', 'crash-test', 'inspect'}
         if unsupported:
             raise UsageError('branch owns replay and capture settings, remove ' + ', '.join(sorted(unsupported)))
         when, _, setting = args['branch'].partition(':')

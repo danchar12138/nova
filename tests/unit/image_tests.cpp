@@ -7,6 +7,8 @@
 #include <iterator>
 #include <vector>
 
+#include "nova/asset/image.h"
+#include "nova/core/file_io.h"
 #include "nova/core/image_io.h"
 
 using namespace nova;
@@ -59,6 +61,76 @@ TEST_CASE("PNG replacement preserves a complete prior frame on failure and leave
     fs::remove_all(dir, ec);
 }
 
+TEST_CASE("PNG omits only fully opaque alpha and ignores padding outside the crop") {
+    constexpr uint32_t width = 3, height = 2, pitch = 17;
+    const auto file = fs::temp_directory_path() / "nova-png-crop.png";
+    // No padding after the last pixel. The first row's padding includes a zero in the alpha lane.
+    std::vector<uint8_t> src(pitch + width * 4, 0);
+    std::vector<uint8_t> expected{1, 2, 3, 255, 50, 60, 70, 255, 240, 250, 0, 255,
+                                  2, 3, 4, 255, 51, 61, 71, 255, 241, 251, 1, 255};
+    const uint8_t alphas[] = {255, 254, 0};
+    for (uint8_t alpha : alphas) {
+        CAPTURE(alpha);
+        expected.back() = alpha;
+        for (size_t y = 0; y < height; ++y)
+            std::copy_n(expected.data() + y * width * 4, width * 4, src.data() + y * pitch);
+        auto encoded = encodePng(width, height, src.data(), pitch);
+        REQUIRE(encoded.ok());
+        REQUIRE(encoded.value().size() > 25);
+        CHECK(encoded.value()[24] == 8);
+        CHECK(encoded.value()[25] == (alpha == 255 ? 2 : 6));
+        REQUIRE(writePng(file, width, height, src.data(), pitch).ok());
+        CHECK(readAll(file) == encoded.value());
+        auto image = readPng(file);
+        REQUIRE(image.ok());
+        CHECK(image.value().rgba == expected);
+        auto assetImage = asset::decodeImageMemory(encoded.value(), "crop.png");
+        REQUIRE(assetImage.ok());
+        CHECK(assetImage.value().data == expected);
+    }
+    std::error_code ec;
+    fs::remove(file, ec);
+}
+
+TEST_CASE("PNG compresses alternating vertical and two-neighbor predictions without changing samples") {
+    constexpr uint32_t width = 513, height = 64, pitch = width * 4;
+    std::vector<uint8_t> src(height * pitch);
+    uint32_t seed = 23;
+    for (size_t i = 0; i < pitch; ++i) {
+        seed = seed * 1664525u + 1013904223u;
+        src[i] = static_cast<uint8_t>(seed >> 24);
+    }
+    // Every row differs. Alternate small vertical steps with predictions from the left and above.
+    for (size_t y = 1; y < height; ++y) {
+        auto* row = src.data() + y * pitch;
+        const auto* above = row - pitch;
+        for (size_t i = 0; i < pitch; ++i) {
+            const int left = i < 4 ? 0 : row[i - 4];
+            row[i] = static_cast<uint8_t>(y % 2 ? above[i] + 1 + i % 3 : (left + above[i]) / 2);
+        }
+    }
+    for (bool opaque : {false, true}) {
+        CAPTURE(opaque);
+        if (opaque) {
+            for (size_t i = 3; i < src.size(); i += 4) src[i] = 255;
+        }
+        auto encoded = encodePng(width, height, src.data(), pitch);
+        REQUIRE(encoded.ok());
+        CHECK(encoded.value().size() < src.size() / 8);
+        auto decoded = asset::decodeImageMemory(encoded.value(), "columns.png");
+        REQUIRE(decoded.ok());
+        CHECK(decoded.value().data == src);
+    }
+}
+
+TEST_CASE("PNG rejects invalid layouts before scanning alpha") {
+    const uint8_t pixel[] = {1, 2, 3, 255};
+    CHECK_FALSE(encodePng(1, 1, nullptr, 4).ok());
+    CHECK_FALSE(encodePng(2, 1, pixel, 4).ok());
+    CHECK_FALSE(encodePng(1, 3, pixel, INT32_MAX).ok());
+    CHECK_FALSE(encodePng(1, 1u << 28, pixel, 4).ok());
+}
+
 TEST_CASE("streamed PNG keeps incompressible padded rows, alpha and trailing bytes") {
     constexpr uint32_t width = 513, height = 113, pitch = width * 4 + 7;
     std::vector<uint8_t> src(pitch * height - 7);
@@ -89,6 +161,7 @@ TEST_CASE("HDR PNG keeps PQ metadata and expands 10-bit channels in RGB order") 
     const auto bytes = readAll(file);
     REQUIRE(bytes.size() > 45);
     CHECK(bytes[24] == 16);
+    CHECK(bytes[25] == 2);
     const std::vector<uint8_t> cicp = {'c', 'I', 'C', 'P', 9, 16, 0, 1};
     CHECK(std::equal(cicp.begin(), cicp.end(), bytes.begin() + 37));
     auto decoded = readPng(file);
@@ -146,6 +219,53 @@ TEST_CASE("incremental and file-backed contact sheets match in request order") {
     REQUIRE(grid.ok());
     CHECK(grid.value().rgba[(200 * grid.value().width + 100) * 4] == 255);
     CHECK(grid.value().rgba[(200 * grid.value().width + 600) * 4 + 2] == 255);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+TEST_CASE("publication refuses occupied destinations and unlinks a replaced shared frame") {
+    const auto dir = fs::temp_directory_path() / "nova-test-shared-frame";
+    fs::create_directories(dir);
+    const auto file = dir / "a", other = dir / "b";
+    const std::vector<uint8_t> first{1, 2}, second{4, 5};
+    REQUIRE(publishBytes(file, first, true).ok());
+    CHECK_FALSE(publishBytes(file, second, false).ok());
+    CHECK(readAll(file) == first);
+    std::error_code ec;
+    fs::create_hard_link(file, other, ec);
+    REQUIRE(publishBytes(file, second, true).ok());
+    CHECK(readAll(file) == second);
+    if (!ec)
+        CHECK(readAll(other) == first);
+    fs::remove_all(dir, ec);
+}
+
+TEST_CASE("PNG sharing is scoped to one batch and checks all bytes before linking") {
+    const auto dir = fs::temp_directory_path() / "nova-test-shared-png";
+    fs::create_directories(dir);
+    PngStore store, next;
+    PngTiming timing;
+    std::vector<uint8_t> pixels(128 * 4, 128);
+    auto write = [&](const char* name, PngStore& batch) {
+        REQUIRE(writePng(dir / name, 128, 1, pixels.data(), 512, &timing, &batch).ok());
+    };
+    write("a.png", store);
+    const auto bytes = readAll(dir / "a.png");
+    write("b.png", store);
+    CHECK(timing.shared + timing.skipped == 1);
+    if (timing.shared) {
+        CHECK(fs::equivalent(dir / "a.png", dir / "b.png"));
+        CHECK(timing.sharedBytes == bytes.size());
+    }
+    write("c.png", next);
+    CHECK_FALSE(fs::equivalent(dir / "c.png", dir / "a.png"));
+    auto changed = bytes;
+    changed[0] ^= 1;
+    REQUIRE(publishBytes(dir / "c.png", changed, true).ok());
+    write("d.png", next);
+    CHECK(timing.shared == 0);
+    CHECK(readAll(dir / "d.png") == bytes);
+    CHECK(readAll(dir / "c.png") == changed);
     std::error_code ec;
     fs::remove_all(dir, ec);
 }

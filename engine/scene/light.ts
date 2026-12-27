@@ -48,7 +48,6 @@ export class Light extends Object3D {
     getLightDirection(out = new Vector3()): Vector3 {
         const target = (this as unknown as { target?: Object3D }).target;
         if (target) {
-            target.updateWorldMatrix(true, false);
             this.getWorldPosition(out);
             out.negate().add(target.getWorldPosition(new Vector3()));
             if (out.lengthSq() > 1e-12) return out.normalize();
@@ -71,9 +70,9 @@ export class DirectionalLight extends Light {
     /** Angular diameter of the light source in radians (sun: 0.0093); drives shadow softness. */
     angularSize = 0.0093;
     /** Camera cascades when `castShadow` is true. 级联阴影闪烁时，从 {@link GraphicsSnapshot.shadowMaps} 核对实际覆盖与每纹素米数。
-     * Use {@link fitShadowCascades} and {@link DirectionalShadowMaps} for custom passes and splits. */
+     * {@link fitShadowCascades} uses the same settings independently of castShadow. */
     shadow = {
-        /** Square resolution of each cascade in texels, x = y >= 2. */
+        /** Square resolution in texels. Use mapSize.setScalar(side), 2..16384 for GPU maps. */
         mapSize: new Vector2(2048, 2048),
         /** Shadow grid angle in radians about the light axis. Default π/8 spreads thin vertical edges
          * across rows at the same resolution. Use 0 for the unrotated basis. See {@link fitShadowCascades}. */
@@ -82,8 +81,12 @@ export class DirectionalLight extends Light {
         normalBias: 0,
         /** Offset toward the light, in texels. Excess separates near shadows. See {@link GraphicsSnapshot.shadowMaps}. */
         bias: 0.25,
-        /** Far receiver depth in meters, capped by camera.far and required to exceed camera.near. */
+        /** Automatic coverage in meters, capped by camera.far. Used only when splits is null. */
         distance: 150,
+        /** Increasing camera depths in meters beyond camera.near, one per map. The last sets coverage directly.
+         * Null selects four splits through distance (35% uniform + 65% logarithmic). Each map costs
+         * 4 × side² depth bytes per set and one cull and draw. See {@link Renderer.shadowCascades}. */
+        splits: null as readonly number[] | Float32Array | Float64Array | null,
         /** Fraction [0,1] of each non-final cascade used to blend into the next. Zero uses one map per receiver. */
         transition: 0.1,
         /** 阴影边缘柔化，半影半径倍率。Penumbra scale: 1 = physical (PCSS, blocker distance times the light's angular size), 0 = fixed 4x4 comparisons. See {@link DirectionalShadowMaps}. */

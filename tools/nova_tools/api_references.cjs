@@ -89,4 +89,30 @@ function select(index, rows, result, phrase) {
         scope:'Static declaration identity in project tsconfig. No type validation or execution implied.',
         files:index.files, uses_engine_entry:index.imported, syntax_errors:index.syntaxErrors, hits};
 }
-module.exports = {index,select};
+// At handoff, recover actual use sites by compiler identity, even after renamed imports.
+// Imports, type annotations and text matches alone never count as uses.
+function usage(index, rows, names, all) {
+    const sites = [], seen = new Set(), focus = new Set(names);
+    for (const row of rows) {
+        if (names.length && !focus.has(row.name) && !focus.has(row.name.split('.')[0])) continue;
+        const id = key(row.source,row.line,row.column);
+        if (seen.has(id)) continue;
+        const entry = index.uses[id]?.examples.find(item => item.rank === 0);
+        if (!entry || (entry.role === 'new' && row.name.endsWith('.constructor') && !focus.has(row.name))) continue;
+        seen.add(id);
+        sites.push({name:row.name, path:entry.path, line:entry.line, role:entry.role});
+    }
+    sites.sort((a,b) => a.path.localeCompare(b.path) || a.line-b.line || a.name.localeCompare(b.name));
+    // Elide receiver-only references (input, input.actions) if the same line already shows the member.
+    const receivers = new Set();
+    for (const {name,path,line} of sites) {
+        for (let dot = name.lastIndexOf('.'); dot >= 0; dot = name.lastIndexOf('.',dot-1))
+            receivers.add(`${path}:${line}:${name.slice(0,dot)}`);
+    }
+    const active = sites.filter(s => s.role !== 'reference' || !receivers.has(`${s.path}:${s.line}:${s.name}`));
+    const selected = all ? active : active.slice(0,24);
+    return {status:index.syntaxErrors || !index.imported ? 'partial' : 'ok', files:index.files,
+        uses_engine_entry:index.imported, syntax_errors:index.syntaxErrors, total:active.length,
+        sites:selected, omitted:active.length-selected.length};
+}
+module.exports = {index,select,usage};

@@ -39,10 +39,10 @@ export function exists(path: string): boolean {
     return native.fsExists(path);
 }
 
-/** Writes a file (strings are UTF-8) under `.nova/` or `saves/`. Directories are created. */
-export function writeFile(path: string, data: string | ArrayBuffer | ArrayBufferView): void {
+/** Writes a file (strings are UTF-8) under `.nova/` or `saves/`. Directories are created. Pass `{ overwrite: false }` to refuse an existing file at publication. The default replaces the destination after closing the new file. */
+export function writeFile(path: string, data: string | ArrayBuffer | ArrayBufferView, options: { overwrite?: boolean } = {}): void {
     const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
-    native.fsWrite(path, bytes);
+    native.fsWrite(path, bytes, options.overwrite ?? true);
 }
 
 /** Names of the entries in a directory; sub-directories end with "/". */

@@ -14,6 +14,7 @@ from .provenance import ORIGIN, _digest, _git, _read, inspect_build, runtime_dir
 from .version import source_version
 
 OMIT = {'README.md', 'AGENTS.md', 'DEVELOPMENT-ROADMAP.md', '.gitattributes', '.githooks/pre-commit'}
+GAME_RULES = 'sdk/AGENTS.md'
 PAYLOAD = ('runtime/', 'third_party/vendor/')
 
 
@@ -86,7 +87,9 @@ def snapshot(root, *, missing_build=None):
         if not spec.startswith(('100644 blob ', '100755 blob ')) or rel.startswith('runtime/') or rel == 'SDK.json':
             raise ValueError('unexpected source entry: ' + rel)
         if rel not in OMIT and not rel.startswith('third_party/vendor/'):
-            files[rel] = checked(root, rel)
+            files['AGENTS.md' if rel == GAME_RULES else rel] = checked(root, rel)
+    if 'AGENTS.md' not in files:
+        raise ValueError('missing tracked game instructions: ' + GAME_RULES)
     manifest = dict(schema=1, platform='Windows-x64', version=version, commit=head, builds=builds,
                     contracts=contracts, dependencies='third_party/components.json', locks='third_party/bootstrap.json',
                     files={name:file_digest(path) for name,path in files.items()})

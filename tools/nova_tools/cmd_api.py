@@ -114,7 +114,11 @@ def discovery_rows():
                 from .contracts import replay_help
                 description = replay_help()['note']
             name = f'{command}.{key}'
+            # Include cross-option requirements from the same binding used by CLI help and validation.
+            constraints = {k:v for k,v in rule.items() if k not in
+                           ('description','type','min','max','choices','format','lookup_args')}
             yield dict(name=name, kind='option', summary=description or OPTION_TERMS.get(name, ''),
+                       **({'constraints':constraints} if constraints else {}),
                        signature=f'{key}={domain}', lookup_args=help_args(command, key),
                        qualified_only=not custom and command != 'run',
                        source=f'tools/nova_tools/cmd_{command}.py' if key in module.EXTRA else RUN)
@@ -130,21 +134,35 @@ def discovery_rows():
                        signature=json.dumps(rule, ensure_ascii=False), lookup_args=['api', name])
 
 
+def tool_contracts(words):
+    from .cli import build_parser
+    from .contracts import children
+    requested = set(words)
+    registry = children(build_parser())
+    if not any(word.partition('.')[0] in registry or word.startswith('NV-') for word in requested):
+        return {}
+    return {row['name']:row for row in discovery_rows() if row['name'] in requested}
+
+
 def lookup(query, **options):
     if isinstance(query, str) and (query == 'nova.json' or query.startswith('nova.json.')) and not options:
         return config_lookup(query)
     result = typescript_lookup(query, **options)
     if isinstance(query, list):
-        # Resolve mixed symbol, native and script settings in a single compiler pass.
+        # One pass handles public declarations, configuration and command contracts.
+        tools = tool_contracts(query) if not options else {}
+        rows = result['results']
         for i, word in enumerate(query):
             if not options and (word == 'nova.json' or word.startswith('nova.json.')):
-                result['results'][i] = config_lookup(word, result['results'][i])
-        rows = result['results']
-        result['unresolved'] = [r['query'] for r in rows if r['mode'] != 'exact' and
+                rows[i] = config_lookup(word, rows[i])
+            elif word in tools:
+                if rows[i]['mode'] != 'exact':
+                    rows[i] = dict(mode='tool', query=word, total=1)
+                rows[i]['tool'] = tools[word]
+        result['unresolved'] = [r['query'] for r in rows if r['mode'] not in ('exact','tool') and
                                 (r['mode'] != 'project-config' or r.get('total') == 0)]
-        result['status'] = 'ok'
-        if result['unresolved']:
-            result['status'] = 'no-match' if all(r.get('total') == 0 for r in rows) else 'partial'
+        missing = len(result['unresolved'])
+        result['status'] = 'no-match' if missing and missing == len(rows) else 'partial' if missing else 'ok'
     return result
 
 
@@ -171,9 +189,9 @@ def typescript_lookup(query, **options):
     return json.loads(result.stdout)
 
 
-def capability_map(names=(), *, all_members=False):
+def capability_map(names=(), *, all_members=False, project=None):
     from .api_discovery import build_map
-    return build_map(typescript_lookup, discovery_rows, names, all_members=all_members)
+    return build_map(typescript_lookup, discovery_rows, names, all_members=all_members, project=project)
 
 
 def discover_task(path, *, preview=False):
@@ -181,8 +199,7 @@ def discover_task(path, *, preview=False):
     return discover(Path(path), typescript_lookup, preview=preview)
 
 
-MODES = {'map': 'Start with live public roots and tools. Expand selected roots together with api map ROOT ... or show all members once with --all.',
-         'discover': 'Pair implementation and verification candidates from quoted text, --text TEXT or --task FILE (UTF-8). No task commands are executed.',
+MODES = {'discover': 'Pair implementation and verification candidates from quoted text, --text TEXT or --task FILE (UTF-8). No task commands are executed.',
          'batch': f'Resolve up to {BATCH_LIMIT} symbols in one compiler pass.',
          'search': 'Rank public capabilities, engine, shaders, dependencies and project sources. --source expands grouped evidence. --live adds graphics observations. Local semantic.suggestions are approximate. NOVA_API_MODEL accepts a replacement NVEC1Q8 file or off.'}
 
@@ -190,17 +207,13 @@ MODES = {'map': 'Start with live public roots and tools. Expand selected roots t
 def command_parser(mode=''):
     from .contracts import Parser
     p = Parser(prog=('nova api ' + mode).strip(), description=MODES.get(mode,
-               'No arguments lists live modules. Query nova.json[.section.field], SYMBOL, Class.member, NV-... or use map / discover / search / batch.'))
+               'Live names and static project use. One name opens details, several compare contracts. Use batch for full details, search for source, discover for suggestions.'))
     p.add_argument('--json', action='store_true', help='JSON is already the default')
-    if mode in ('map', 'discover'):
-        if mode == 'map':
-            p.add_argument('names', nargs='*', metavar='NAME', help='exact roots, members or tool keys')
-            p.add_argument('--all', action='store_true', help='include deduplicated members for cross-module discovery')
-        if mode == 'discover':
-            p.add_argument('words', nargs='*', metavar='TEXT', help='inline requirements instead of a file')
-            p.add_argument('--text', metavar='TEXT', help='inline requirements, e.g. "导入模型，添加体积雾并截图"')
-            p.add_argument('--task', type=Path, metavar='FILE', help='local UTF-8 requirements. Clauses can describe separate effects')
-            p.add_argument('--evaluate', type=Path, metavar='JSON', help='measure top-5 retrieval on an external array of {text, expected:[[equivalent names], ...]}. Empty expected means no candidates. No game execution or quality score.')
+    if mode == 'discover':
+        p.add_argument('words', nargs='*', metavar='TEXT', help='inline requirements instead of a file')
+        p.add_argument('--text', metavar='TEXT', help='inline requirements, e.g. "导入模型，添加体积雾并截图"')
+        p.add_argument('--task', type=Path, metavar='FILE', help='local UTF-8 requirements. Clauses can describe separate effects')
+        p.add_argument('--evaluate', type=Path, metavar='JSON', help='measure top-5 retrieval on an external array of {text, expected:[[equivalent names], ...], forbidden?:[names]}. Empty expected means no candidates. No game execution or quality score.')
         return p
     p.add_argument('words', nargs='+' if mode else '*', metavar='SYMBOL' if mode != 'search' else 'WORD')
     if mode == 'search':
@@ -208,6 +221,8 @@ def command_parser(mode=''):
         p.add_argument('--project', metavar='DIR', help='include sources of this project (defaults to current or paired workspace project)')
         p.add_argument('--live', action='store_true', help='read graphics.get fields and match shader paths to recorded programs and texture writers via perf.get sources=true')
     if not mode:
+        p.add_argument('--all', action='store_true', help='include shared members and all project use sites in the overview')
+        p.add_argument('--project', metavar='DIR', help='show static project uses in the overview or for selected names')
         p.add_argument('--members', metavar='SYMBOL', help='page through direct members, including inherited API')
     p.add_argument('--module', metavar='NAME')
     p.add_argument('--limit', type=int, help='1..100, default 20')
@@ -243,12 +258,21 @@ def main(args):
                 text = ' '.join(words) if words else text
                 if not text.strip():
                     raise ValueError('expected nonempty task text')
+        if not mode:
+            names, wide, project = opts['words'], opts.pop('all'), opts.pop('project')
+            scoped = any(opts[k] is not None for k in ('module','members','limit','offset'))
+            if (wide and names) or ((wide or project is not None) and scoped):
+                raise ValueError('use --all for the overview, --project with the overview or exact names')
+            if not scoped and (len(names) != 1 or project is not None):
+                mode = 'map'
         if mode in ('map', 'discover'):
             try:
                 if mode == 'map':
-                    if len(opts['names']) > BATCH_LIMIT or (opts['all'] and opts['names']):
+                    if len(names) > BATCH_LIMIT:
                         raise ValueError(f'provide up to {BATCH_LIMIT} names or --all')
-                    result = capability_map(opts['names'], all_members=opts['all'])
+                    from .api_sources import source_project
+                    directory = source_project(project, False) if not names or project is not None else None
+                    result = capability_map(names, all_members=wide, project=directory)
                 elif opts['evaluate'] is not None:
                     from .api_discovery import evaluate
                     result = evaluate(opts['evaluate'], typescript_lookup)
@@ -294,6 +318,18 @@ def main(args):
             directory = source_project(project, live)
             if directory and expand:
                 options['project'] = str(directory)
+        tool = tool_contracts([query]).get(query) if not mode and not options and not query.startswith('nova.json') else None
+        if tool:
+            # In particular, sim is both a script export and a CLI command. Keep both identities.
+            if tool['kind'] == 'command' and node_exe() and tsc_js():
+                try:
+                    script = typescript_lookup('', outline=dict(names=[query], all=False))
+                except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                    return summary('api', 'partial', 0, mode='tool', contract=tool, reason=str(exc)[:180], next={'inspect':tool['lookup_args']})
+                if script.get('contracts'):
+                    return summary('api', 'ok', 0, mode='map', tool=tool, **script,
+                                   next={'inspect':tool['lookup_args'], 'declaration':['api','batch',query]})
+            return summary('api', 'ok', 0, mode='tool', contract=tool, next={'inspect':tool['lookup_args']})
         result = lookup(query, **options)
         if source:
             result['evidence'] = evidence(query[7:], result, directory, live)
@@ -308,10 +344,6 @@ def main(args):
                 result['next']['source'].extend(['--project', project])
             if not live and 'project' in result['evidence']['indexes']:
                 result['next']['live'] = ['api', 'search', query[7:], '--live', '--project', result['evidence']['indexes']['project']['root']]
-        if result['mode'] == 'catalog':
-            result.update(usage=USAGE, tools='nova --help --json', runtime='nova ctl list',
-                          example='nova api --module scene', guide='ENGINE-GUIDE.md',
-                          expand='nova api --module NAME | --members SYMBOL | SYMBOL | map | discover TEXT | discover --task FILE | search WORDS [--source|--live] | batch SYMBOL ...')
         if (result.get('effects') or result.get('alternatives')) and not result['total']:
             result['status'] = 'suggestions'
         if result.get('match_type') == 'ambiguous':

@@ -35,7 +35,7 @@ import { VirtualGeometrySystem } from "./vgeo";
 import { HybridTargets } from "./hybrid";
 import { PtAccumulator, PtSettings } from "./pt";
 import { RestirDI, type EmissiveMaterial, type RestirSettings } from "./restir";
-import { CASCADES, CascadedShadows } from "./shadows";
+import { DepthRaster, DirectionalShadowMaps, fitSun, type ShadowCascade, type ShadowPass } from "./shadows";
 import { ReferenceTracer } from "./reference";
 import { inspectMaterialSupport, inspectSceneMaterials, type SceneMaterialSupport } from "./material-support";
 import { SceneAccel, type ReferenceMesh } from "./accel";
@@ -171,6 +171,18 @@ export interface RendererOptions {
  * model, not a guarantee of physical accuracy. `mode=` on the command line selects the startup mode.
  */
 export type RenderMode = "raster" | "hybrid" | "pt" | "reference";
+
+// Called only after the graph has recorded all passes. An idle table can retain its targets for one frame.
+function shadowSnapshot(table: DirectionalShadowMaps, passes: readonly ShadowPass[], supplement = false) {
+    const depthBytes = table.ownedDepthBytes;
+    if (!depthBytes) return null;
+    const cascades = passes.map(p => Object.freeze({
+        rotationRadians: p.rotation ?? null, size: p.size, farMeters: Math.fround(p.far), blendStartMeters: Math.fround(p.blendStart),
+        texelMeters: Math.fround(p.texelWorld), depthRangeMeters: Math.fround(p.depthRange),
+    }));
+    return Object.freeze({ role: !passes.length ? "idle" : supplement ? "untraced" : "full",
+        depthBytes, receiverSettings: table.receiverSettings, cascades: Object.freeze(cascades) } as const);
+}
 
 interface CoverageLayers {
     color: GpuTexture[];
@@ -468,10 +480,14 @@ export class Renderer {
     private reflectionsActive = false;
     /** Sun shadows come from rays in the resolve pass instead of the shadow maps (set in prepare, needs ray tracing hardware). */
     private rtSun = false;
-    // Forward receivers and explicitly map-shaded fog need all casters even when resolve uses rays.
-    private fullSunMaps: CascadedShadows | null = null;
-    private needFullSunMaps = false;
-    private get receiverMaps(): CascadedShadows { return this.needFullSunMaps ? this.fullSunMaps! : this.shadows; }
+    // Resolve can use only untraced casters while forward receivers and map-shaded fog still need all casters.
+    private readonly shadowRaster = new DepthRaster();
+    private readonly shadows = new DirectionalShadowMaps();
+    private shadowPasses: readonly ShadowPass[] = [];
+    private fullSunMaps?: DirectionalShadowMaps;
+    private fullPasses: readonly ShadowPass[] = [];
+    private get receiverMaps(): DirectionalShadowMaps { return this.fullPasses.length ? this.fullSunMaps! : this.shadows; }
+    private contactShadows = false;
     private sunRayActive = false;
     private traceActive = false;
     /** The fog traces rays this frame (sun and local light visibility, per-pixel fog diagnostic): the acceleration structure is kept up to date for it. */
@@ -739,7 +755,6 @@ export class Renderer {
     private surfaceHaze = false;
     private haze: ForwardHaze | null = null;
     private forwardList: Array<{ params?: Record<string, unknown>; index: number; indexCount: number; material: Material; distance: number }> = [];
-    private shadows!: CascadedShadows;
     private instanceCount = 0;
     private instanceSignature = "";
     private instStore = new Float32Array(INSTANCE_FLOATS * 64);
@@ -753,15 +768,14 @@ export class Renderer {
     private untracedCasters = 0;
     private cachedTriangles = 0;
     private forwardCache: Array<{ index: number; indexCount: number; material: Material; center: Vector3; radius: number }> = [];
-    private cullCapacity = 0;
-    private cullViews = 1;
     private cullPipeline!: ComputePipeline;
     private cullResetPipeline!: ComputePipeline;
     private cullArgs: GpuBuffer | null = null;
     private cullVisible: GpuBuffer | null = null;
     private cullCounters: GpuBuffer | null = null;
     private cullPlaneBuffer: GpuBuffer | null = null;
-    private readonly cullPlanes = new Float32Array((1 + CASCADES) * 24);
+    private cullPlanes = new Float32Array(24);
+    private get cullViews(): number { return this.cullPlanes.length / 24; }
     /** Virtualized geometry (`VirtualMesh`): settings and statistics. */
     readonly virtualGeometry = new VirtualGeometrySystem();
     /** Virtual textures : the page pool shared by every renderer, its settings and statistics. */
@@ -856,7 +870,8 @@ export class Renderer {
         this.createPipelines();
         this.createTargets();
         this.environments = new EnvironmentCache();
-        this.shadows = new CascadedShadows();
+        this.shadows.update([]);
+        this.shadowRaster.prepare(false);
         this.envBuffer = createBuffer({ size: ENV_DATA_BYTES, stride: ENV_DATA_BYTES, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova env" });
         this.graph = new RenderGraph()
             .custom("vtstream", () => { for (const system of VirtualTextureSystem.all) system.update(); })
@@ -971,6 +986,18 @@ export class Renderer {
 
     /** Directional sun shadows in playable modes. Does not control local lights or reference tracing. */
     sunShadows = true;
+
+    /** Replace directional map fitting once per render when maps are needed. Null uses {@link fitShadowCascades}.
+     * Read the live camera and light without editing them. Casters is a private copy of world x,y,z,radius
+     * spheres in meters (16 bytes per caster).
+     * Return one or more contiguous {@link ShadowCascade} records. Their sizes, planes and projections drive
+     * both map sets. The light still supplies receiver settings. Each view including the camera uses one
+     * indirect record per instance (at most 65535 × 64 records total). Use sunShadows to disable shadows.
+     * @example
+     * renderer.shadowCascades = (camera, sun, bounds) => fitShadowCascades(camera, sun, select(bounds));
+     * // Or skip fitting entirely with renderer.shadowCascades = () => projections
+     */
+    shadowCascades: ((camera: PerspectiveCamera, sun: DirectionalLight, casters: Float32Array) => readonly ShadowCascade[]) | null = null;
 
     /** Resizes the output in pixels (integers in 1..16384), retaining an explicit renderScale. Takes over display sizing even at the current size. */
     resize(width: number, height: number): void {
@@ -1475,8 +1502,9 @@ export class Renderer {
              * Cascades report draws before GPU culling, size in texels, depth range and blend start through far distance in meters.
              * 阴影精度取决于投影范围。遮挡物投影窄于 texelMeters 时可能漏失。See {@link DirectionalLight.shadow}.
              * receiverSettings gives {@link DirectionalShadowMaps.receiverSettings} as uploaded, not which taps actually ran.
-             * Does not count surviving casters or sampled pixels. */
-            shadowMaps: Object.freeze([this.shadows.snapshot(), this.fullSunMaps?.snapshot()].filter(m => m != null)),
+             * rotationRadians is null for custom projections without an angle. Does not count surviving casters or sampled pixels. */
+            shadowMaps: Object.freeze([shadowSnapshot(this.shadows, this.shadowPasses, this.rtSun),
+                this.fullSunMaps && shadowSnapshot(this.fullSunMaps, this.fullPasses)].filter(m => m != null)),
             /** Hybrid/pt camera transmission path, null in reference mode. */
             rayTracedTransmission: reference ? null : this.transmissionActive,
             /** Project budget, independent of the active rendering path. */
@@ -1799,6 +1827,7 @@ export class Renderer {
             this.cullPipeline, this.cullResetPipeline, this.uiPipeline]) pipeline?.dispose();
         this.haze?.dispose();
         this.lightGrid.dispose();
+        this.shadowRaster.dispose();
         this.shadows.dispose();
         this.fullSunMaps?.dispose();
         this.shadowReset?.dispose();
@@ -1838,7 +1867,6 @@ export class Renderer {
         this.dfgPipeline = createComputePipeline({ file: "nova/dfg.slang", entry: "main", name: "nova dfg" });
         this.cullPipeline = createComputePipeline({ file: "nova/cull.slang", entry: "cull", name: "nova cull" });
         this.cullResetPipeline = createComputePipeline({ file: "nova/cull.slang", entry: "reset", name: "nova cull reset" });
-        this.cullPlaneBuffer = createBuffer({ size: this.cullPlanes.byteLength, stride: 16, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova cull planes" });
         this.exposureState = createBuffer({ size: 16, stride: 16, usage: BufferUsage.Storage | BufferUsage.CopyDst | BufferUsage.CopySrc, name: "nova exposure state" });
         this.exposureState.write(NEUTRAL_EXPOSURE);
         if (renderConfig.packageRecording && !this.lookData) {
@@ -2168,7 +2196,6 @@ export class Renderer {
             this.instanceCount = n;
             this.instanceBuffer = growBuffer(this.instanceBuffer, n * INSTANCE_FLOATS * 4, "nova instances", INSTANCE_FLOATS * 4);
             this.instanceBuffer.write(store.subarray(0, n * INSTANCE_FLOATS));
-            this.ensureCullBuffers(n);
             this.cachedTriangles = triangles;
             this.sceneChanges++;
             this.accelChanges++;
@@ -2323,7 +2350,7 @@ export class Renderer {
 
         // Lights.
         const lighting = packLights(lights, time.elapsed, atmosphereSun);
-        const { sun, lightFloats, lightCount, shadowCasters } = lighting;
+        const { sun, sunDirection, lightFloats, lightCount, shadowCasters } = lighting;
         // The primary local-light shadow pass follows the requested setting, even if another
         // feature keeps the TLAS active. Retain light flags for independent fog and path visibility.
         const localRays = this.rayTracedShadows && shadowCasters && !reference;
@@ -2331,7 +2358,7 @@ export class Renderer {
         if (localRays !== this.localShadowCasters || sunRays !== this.rtSun) this.history.invalidate("shadows");
         this.localShadowCasters = localRays;
         const lightGeometry = hasShadowSource && proxyRays ? drawables.filter(mesh => virtualRoles!.get(mesh) !== "shadow") : drawables;
-        this.causticWanted = this.prepareCaustics(lightGeometry, lightFloats, lightCount, sun);
+        this.causticWanted = this.prepareCaustics(lightGeometry, lighting);
         this.hasLocalLights = lightCount > 0;
         if (this.hybridLike) {
             this.restirDI.update(lightClouds, lightGeometry.filter((m) => {
@@ -2348,26 +2375,34 @@ export class Renderer {
         this.rtSun = sunRays;
         // Ray queries also work with a parallel camera, which has no perspective shadow cascades.
         this.fogSunRt = this.sunShadows && !!sunLight?.castShadow && this.rayTracedShadows && !reference;
-        // The map multiplied into a ray result must never include traced or proxy-covered casters.
-        const supplement = this.rtSun && this.untracedCasters > 0;
-        const maps = shadowsOn && !reference && this.instanceCount > 0 && (!this.rtSun || supplement);
-        this.shadows.update(maps ? sunLight : null, maps ? (camera as PerspectiveCamera) : null, this.cachedCasters, supplement);
+        // Fit once. The two sets differ only in which casters reach their indirect lists.
+        const maps = shadowsOn && !reference && this.instanceCount > 0 && (!this.rtSun || this.untracedCasters > 0);
         const mapFog = this.fogState?.enabled && !this.fogState.rayTracedSun && !this.fogState.reference;
-        this.needFullSunMaps = this.rtSun && this.instanceCount > 0 && (this.forwardList.length > 0 || !!mapFog);
-        if (this.needFullSunMaps) {
-            this.fullSunMaps ??= new CascadedShadows();
-            this.fullSunMaps.update(sunLight, camera as PerspectiveCamera, this.cachedCasters);
-        } else this.fullSunMaps?.update(null, null, this.cachedCasters);
-        // Culling views: 0 = camera, 1..4 = shadow cascades.
+        const full = this.rtSun && this.instanceCount > 0 && (this.forwardList.length > 0 || !!mapFog);
+        let fits: readonly ShadowCascade[] = [];
+        if (maps || full) {
+            const view = camera as PerspectiveCamera;
+            if (this.shadowCascades !== null && typeof this.shadowCascades !== "function")
+                throw new NovaError("NV-RENDER-0001", "Renderer.shadowCascades expects a function or null");
+            fits = this.shadowCascades === null ? fitSun(view, sunDirection!, sun!.shadow, this.cachedCasters)
+                : this.shadowCascades(view, sun!, this.cachedCasters.slice());
+            if (!Array.isArray(fits) || !fits.length)
+                throw new NovaError("NV-RENDER-0001", "Renderer.shadowCascades must return a nonempty array of ShadowCascade records");
+        }
+        const views = 1 + fits.length;
+        if (!reference && this.instanceCount * views > 65535 * 64)
+            throw new NovaError("NV-RENDER-0001", `cull reset exceeds 65535 groups of 64 records for ${this.instanceCount} instances × ${views} views`);
+        this.shadowPasses = this.shadows.update(maps ? fits : [], maps ? sun!.shadow : undefined);
+        if (full) this.fullSunMaps ??= new DirectionalShadowMaps();
+        this.fullPasses = this.fullSunMaps?.update(full ? fits : [], full ? sun!.shadow : undefined) ?? [];
+        this.contactShadows = (full || (maps && !this.rtSun)) && sun!.shadow.contactLength > 0;
+
+        // View zero is the camera. Subsequent views use the actual fitted planes, including custom splits.
+        if (this.cullPlanes.length !== views * 24) this.cullPlanes = new Float32Array(views * 24);
         const planes = this.cullPlanes;
         frustum.planes.forEach((pl, i) => { planes.set([pl.normal.x, pl.normal.y, pl.normal.z, pl.constant], i * 4); });
-        this.cullViews = 1;
-        if (this.receiverMaps.active) {
-            // Both cascade sets fit the same sun, camera and caster bounds. Only the draw mask differs.
-            for (let c = 0; c < CASCADES; c++) this.receiverMaps.planes(c, planes, (1 + c) * 24);
-            this.cullViews = 1 + CASCADES;
-        }
-        this.cullPlaneBuffer!.write(planes);
+        fits.forEach((fit, i) => planes.set(fit.planes, (1 + i) * 24));
+        if (this.instanceCount && !reference) this.ensureCullBuffers();
         this.virtualGeometry.update(virtualMeshes, (m) => slotOfMaterial.get(m.id)!, planes, this.frameIndex, viewProj.elements, this.hasPrev ? this.prevViewProj.elements : viewProj.elements);
 
         // Frame constants.
@@ -2406,7 +2441,7 @@ export class Renderer {
             ? this.environments.referenceSampling(scene.environment) : null;
         EnvironmentCache.pack(env, this.environments.sampler, scene.environmentIntensity, scene.environmentRotation, this.envData, new Uint32Array(this.envData.buffer));
         new Uint32Array(this.envData.buffer)[14] = this.gi.dataIndex;
-        const contactOn = this.receiverMaps.active && this.receiverMaps.contactShadows && this.modeName !== "reference" && this.perspective && this.hasGeometry;
+        const contactOn = this.contactShadows && this.perspective;
         new Uint32Array(this.envData.buffer)[15] = contactOn ? this.ao.prepare([this.renderWidth, this.renderHeight]) : 0xffffffff;
         new Uint32Array(this.envData.buffer)[16] = this.decalIndex;
         new Uint32Array(this.envData.buffer)[19] = this.virtualGeometry.tableIndex;
@@ -2530,56 +2565,52 @@ export class Renderer {
         if (changed) this.referenceKey++;
     }
 
-    /** (Re)creates the culling buffers for up to `count` instances: DrawIndirect records and instance index lists for every view. */
-    private ensureCullBuffers(count: number): void {
-        if (this.cullArgs && this.cullCapacity >= count) return;
-        for (const b of [this.cullArgs, this.cullVisible, this.cullCounters]) b?.dispose();
-        this.cullCapacity = Math.max(1024, Math.ceil(count * 1.5));
-        const views = 1 + CASCADES;
-        this.cullArgs = createBuffer({ size: views * this.cullCapacity * 16, stride: 16, usage: BufferUsage.Storage | BufferUsage.Indirect, name: "nova cull args" });
-        this.cullVisible = createBuffer({ size: views * this.cullCapacity * 4, stride: 4, usage: BufferUsage.Storage | BufferUsage.Vertex, name: "nova cull visible" });
-        this.cullCounters = createBuffer({ size: views * 4, stride: 4, usage: BufferUsage.Storage, name: "nova cull counters" });
+    /** Grow in records across all views. Dispatch and draw only the packed active ranges. */
+    private ensureCullBuffers(): void {
+        const views = this.cullViews, records = views * this.instanceCount;
+        if (!this.cullArgs || this.cullArgs.disposed || this.cullArgs.size < records * 16 || !this.cullVisible || this.cullVisible.disposed) {
+            const capacity = Math.max(1024, Math.ceil(records * 1.5));
+            this.cullArgs?.dispose(); this.cullVisible?.dispose();
+            this.cullArgs = createBuffer({ size: capacity * 16, stride: 16, usage: BufferUsage.Storage | BufferUsage.Indirect, name: "nova cull args" });
+            this.cullVisible = createBuffer({ size: capacity * 4, stride: 4, usage: BufferUsage.Storage | BufferUsage.Vertex, name: "nova cull visible" });
+        }
+        this.cullCounters = growBuffer(this.cullCounters, views * 4, "nova cull counters", 4);
+        this.cullPlaneBuffer = growBuffer(this.cullPlaneBuffer, this.cullPlanes.byteLength, "nova cull planes", 16);
+        this.cullPlaneBuffer.write(this.cullPlanes);
     }
 
     /** Something is drawn into the visibility buffer: scene meshes or virtual meshes. */
     private get hasGeometry(): boolean { return this.instanceCount > 0 || this.virtualGeometry.active; }
 
-    private runCull(): void {
+    private runCull(shadowOnly = false): void {
         if (this.instanceCount === 0 || this.modeName === "reference") return;
-        const cap = this.cullCapacity, views = this.cullViews;
+        const count = this.instanceCount, views = this.cullViews;
         const common = {
             instances: this.instanceBuffer, planes: this.cullPlaneBuffer, args: this.cullArgs!.uav, visible: this.cullVisible!.uav, counters: this.cullCounters!.uav,
-            instanceCount: this.instanceCount, capacity: cap, viewCount: views,
+            instanceCount: count, capacity: count, viewCount: views,
         };
-        this.cullResetPipeline.dispatchThreads({ ...common, view: 0, flagMask: 0, frustumTest: 0 }, [cap * views]);
-        this.cullPipeline.dispatchThreads({ ...common, view: 0, flagMask: 32, frustumTest: this.frustumCulling ? 1 : 0 }, [this.instanceCount]);
-        for (let c = 0; this.receiverMaps.active && c < CASCADES; c++) {
-            this.cullPipeline.dispatchThreads({ ...common, view: 1 + c, flagMask: this.receiverMaps.supplement ? INSTANCE_UNTRACED_CASTER : 16, frustumTest: 1 }, [this.instanceCount]);
-        }
+        // The second cull reuses the shadow records, preserving view zero for visibility.
+        if (shadowOnly) this.shadowReset ??= createComputePipeline({ file: "nova/cull.slang", entry: "reset",
+            defines: ["NOVA_RESET_SHADOW_VIEWS"], name: "nova reset shadow views" });
+        const reset = shadowOnly ? this.shadowReset! : this.cullResetPipeline;
+        reset.dispatchThreads({ ...common, view: 0, flagMask: 0, frustumTest: 0 }, [count * (shadowOnly ? views - 1 : views)]);
+        if (!shadowOnly) this.cullPipeline.dispatchThreads({ ...common, view: 0, flagMask: 32, frustumTest: this.frustumCulling ? 1 : 0 }, [count]);
+        const flagMask = shadowOnly || (this.rtSun && !this.fullPasses.length) ? INSTANCE_UNTRACED_CASTER : 16;
+        for (let view = 1; view < views; view++) this.cullPipeline.dispatchThreads({ ...common, view, flagMask, frustumTest: 1 }, [count]);
     }
 
     private runShadows(): void {
-        if (!this.receiverMaps.active || this.instanceCount === 0 || this.modeName === "reference") return;
-        const draw = (maps: CascadedShadows): void => {
-            for (let c = 0; c < CASCADES; c++) {
-                maps.render(c, this.instanceBuffer!, this.materialBuffer!, this.cullArgs!, this.cullVisible!, this.cullCapacity, this.instanceCount);
+        if (this.cullViews === 1) return;
+        const draw = (passes: readonly ShadowPass[]): void => {
+            for (let i = 0; i < passes.length; i++) {
+                const first = (1 + i) * this.instanceCount;
+                this.shadowRaster.draw(passes[i]!, { instances: this.instanceBuffer!, materials: this.materialBuffer!,
+                    args: this.cullArgs!, visible: this.cullVisible!, count: this.instanceCount, first, visibleFirst: first });
             }
         };
-        draw(this.receiverMaps);
-        if (this.needFullSunMaps && this.shadows.supplement) {
-            // Reuse the indirect lists after the full draws. Preserve view zero for visibility.
-            const cap = this.cullCapacity;
-            const common = {
-                instances: this.instanceBuffer, planes: this.cullPlaneBuffer, args: this.cullArgs!.uav, visible: this.cullVisible!.uav, counters: this.cullCounters!.uav,
-                instanceCount: this.instanceCount, capacity: cap, viewCount: this.cullViews,
-            };
-            this.shadowReset ??= createComputePipeline({ file: "nova/cull.slang", entry: "reset", defines: ["NOVA_RESET_SHADOW_VIEWS"], name: "nova reset shadow views" });
-            this.shadowReset.dispatchThreads({ ...common, view: 0, flagMask: 0, frustumTest: 0 }, [cap * CASCADES]);
-            for (let c = 0; c < CASCADES; c++) {
-                this.cullPipeline.dispatchThreads({ ...common, view: 1 + c, flagMask: INSTANCE_UNTRACED_CASTER, frustumTest: 1 }, [this.instanceCount]);
-            }
-            draw(this.shadows);
-        }
+        draw(this.fullPasses);
+        if (this.fullPasses.length && this.shadowPasses.length) this.runCull(true);
+        draw(this.shadowPasses);
     }
     private shadowReset: ComputePipeline | null = null;
 
@@ -2710,7 +2741,7 @@ export class Renderer {
         this.aoActive = false;
         if (this.ssrActive && !this.currentSsr) this.ssr.build(this.depth);
         if (this.modeName === "reference" || !this.hasGeometry || !this.perspective) return;
-        const contact = this.receiverMaps.active && this.receiverMaps.contactShadows;
+        const contact = this.contactShadows;
         const screenAo = this.ao.enabled && !this.rtaoActive;
         if (!screenAo && !contact) return;
         // Hybrid mode traces its occlusion (the resolve pass); the screen space version then only serves the contact shadows.
@@ -2814,7 +2845,8 @@ export class Renderer {
     }
 
     /** Finds the casters and builds the photon emitters of this frame; true when the caustic map has something to do (the shaders then find it through EnvData.caustic). */
-    private prepareCaustics(drawables: Mesh[], lightFloats: Float32Array, lightCount: number, sun: DirectionalLight | null): boolean {
+    private prepareCaustics(drawables: Mesh[], lighting: ReturnType<typeof packLights>): boolean {
+        const { lightFloats, lightCount, sun, sunDirection: d } = lighting;
         const c = this.caustics;
         const reference = this.modeName === "reference";
         const rt = SceneAccel.supported && (this.modeName !== "raster" || this.rayTracedReflections || this.rayTracedShadows);
@@ -2835,11 +2867,9 @@ export class Renderer {
                     spot: type === 1, direction: [lightFloats[o + 8]!, lightFloats[o + 9]!, lightFloats[o + 10]!], cosOuter: lightFloats[o + 11]!, cosInner: lightFloats[o + 12]!,
                 });
             }
-            let toSun: [number, number, number] | null = null;
-            if (sun) { const d = sun.getLightDirection().negate(); toSun = [d.x, d.y, d.z]; }
             const air = this.referenceAtmosphere ? this.atmosphereState : null;
             return {
-                sun: sun && toSun ? { toSun, color: [sun.color.r * sun.intensity, sun.color.g * sun.intensity, sun.color.b * sun.intensity],
+                sun: sun && d ? { toSun: [-d.x, -d.y, -d.z], color: [sun.color.r * sun.intensity, sun.color.g * sun.intensity, sun.color.b * sun.intensity],
                     ...(reference ? { angularRadius: Math.max(sun.angularSize / 2, 1e-4) } : {}) } : null,
                 ...(air ? { atmosphereSun: { toSun: [air.sunDirection.x, air.sunDirection.y, air.sunDirection.z],
                     color: [air.sunIntensity, air.sunIntensity, air.sunIntensity], atmosphereRadius: air.sunAngularDiameter / 2 } } : {}),
@@ -2848,7 +2878,6 @@ export class Renderer {
         };
         const solarStamp = (): string => {
             // Only evaluated with casters. Include the sun spectrum and unquantized direction, not only intensity.
-            const d = sun?.getLightDirection();
             const solar = sun && d ? [d.x, d.y, d.z, sun.intensity, sun.color.r, sun.color.g, sun.color.b, reference ? sun.angularSize : 0].join(",") : "";
             return `${solar}/${this.referenceAtmosphere?.key ?? ""}`;
         };

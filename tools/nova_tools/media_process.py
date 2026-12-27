@@ -12,9 +12,16 @@ from .project_inputs import file_digest
 
 
 IDLE_SECONDS = 300
-# At 1080p this total admits 480+ frames. Short clips still avoid encoder startup and a second mux.
+# Avoid startup on small clips. Longer lower-resolution clips can also amortize the extra mux.
 MIN_FRAME_PIXELS = 1920 * 1080
+LONG_FRAME_PIXELS = 720 * 360
 MIN_TOTAL_PIXELS = 3840 * 2160 * 120
+LONG_SEQUENCE = 1800
+
+
+def overlaps(pixels, frames):
+    return ((pixels >= MIN_FRAME_PIXELS and pixels * frames >= MIN_TOTAL_PIXELS) or
+            (pixels >= LONG_FRAME_PIXELS and frames >= LONG_SEQUENCE))
 
 
 def run_media(command, directory, phase, *, ffmpeg=False, feed=None, cancel=None):
@@ -173,7 +180,7 @@ class LiveVideo:
         first = self._wait(1, self.cancel)
         if self.auto:
             width, height = self._read_frame(1, self.cancel, png_size, expected=first)
-            if width * height < MIN_FRAME_PIXELS or width * height * self.frames < MIN_TOTAL_PIXELS:
+            if not overlaps(width * height, self.frames):
                 return None
         proc, counters = run_media(self.command, self.folder, 'MP4 video', feed=self._feed, cancel=self.cancel)
         if proc.returncode or counters['frame'] != self.frames or not self.target.is_file():

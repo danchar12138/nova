@@ -113,9 +113,16 @@ export class RenderGraph {
         return this.passes.map((p) => p.name);
     }
 
-    /** Records every pass for this frame. */
-    execute(): void {
-        for (const [index, pass] of this.passes.entries()) {
+    /** Record the whole graph or a zero-based half-open range [from, until). Use passNames for indices.
+     * Excluded passes never resolve lazy inputs. Dependencies across a cut belong to the caller.
+     * @example graph.execute({until: 2}); replacement(); graph.execute({from: 3});
+     */
+    execute({ from = 0, until = this.passes.length }: { from?: number; until?: number } = {}): void {
+        if (!Number.isInteger(from) || !Number.isInteger(until) || from < 0 || from > until || until > this.passes.length) {
+            throw new NovaError("NV-GPU-0007", `graph range requires 0 <= from <= until <= ${this.passes.length}, got ${from}..${until}`);
+        }
+        for (let index = from; index < until; ++index) {
+            const pass = this.passes[index]!;
             native.gpuPassBeginTagged(pass.name, `${this.timingId}/${index}`);
             switch (pass.kind) {
                 case "compute": {

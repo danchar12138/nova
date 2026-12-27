@@ -137,3 +137,29 @@ describe("keyboard aliases and modifier groups", () => {
         expect(input.wasReleased("Shift")).toBe(false);
     });
 });
+
+it("actions track the first press and final release across devices without fabricated edges", () => {
+    const a = input.actions, sources = ["Enter", "mouse:2", "pad:x"];
+    a.bind("hold", sources);
+    sources.length = 0;
+    beginInputFrame([{type:"key", key:"Return", down:true}]);
+    expect(a.pressed("hold")).toBe(true);
+    beginInputFrame([{type:"mouse_button", button:2, down:true}, {type:"gamepad_button", pad:2, button:"x", down:true},
+        {type:"key", key:"Enter", down:false}]);
+    expect(a.pressed("hold")).toBe(false);
+    expect(a.released("hold")).toBe(false);
+    beginInputFrame([{type:"mouse_button", button:2, down:false}]);
+    expect(a.down("hold")).toBe(true);
+    beginInputFrame([{type:"gamepad_button", pad:2, button:"x", down:false}]);
+    expect(a.released("hold")).toBe(true);
+    beginInputFrame([{type:"gamepad_button", pad:2, button:"x", down:false}, {type:"key", key:"Enter", down:false}]);
+    expect(a.released("hold")).toBe(false);
+    expect(input.wasReleased("Enter")).toBe(false);
+    expect(input.gamepad(2).wasReleased("x")).toBe(false);
+    a.bind("hold", "Space");
+    a.bindAxis("tap", {positive:"Space"});
+    beginInputFrame([{type:"key", key:"Space", down:true}, {type:"key", key:"Space", down:false}]);
+    expect(a.pressed("hold") && a.released("hold")).toBe(true);
+    expect(a.axis("tap")).toBe(0);
+    a.bind("hold", []);
+});

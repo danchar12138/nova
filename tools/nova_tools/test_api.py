@@ -183,6 +183,27 @@ class SourceEvidenceTests(unittest.TestCase):
             config.write_text('{')
             self.assertEqual(refs()['status'], 'unavailable')
 
+    def test_resume_static_sites_survive_aliases_and_skip_local_names_and_imports(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            (root / 'tsconfig.json').write_text(json.dumps({'extends':(cmd_api.REPO / 'engine/tsconfig.base.json').as_posix(), 'include':['*.ts']}))
+            (root / 'nova.json').write_text('{"entry":"start.ts"}')
+            source = root / 'start.ts'
+            source.write_text('import {input as keys, UI} from "nova";\n'
+                              'const local = {wasPressed: () => false}; local.wasPressed();\n'
+                              'keys.wasReleased("Shift");')
+            def inspect():
+                return cmd_api.capability_map(project=root)['project']
+            first = inspect()
+            self.assertEqual(first['entry'], 'start.ts')
+            self.assertEqual(first['sites'], [dict(name='input.wasReleased',path='start.ts',line=3,role='call')])
+            stamp = source.stat().st_mtime_ns
+            source.write_text(source.read_text().replace('keys.wasReleased','keys.wasPressed'))
+            os.utime(source,ns=(stamp,stamp))
+            self.assertEqual(inspect()['sites'][0]['name'],'input.wasPressed')
+            (root/'tsconfig.json').write_text('{')
+            self.assertEqual(inspect()['status'],'unavailable')
+
     def test_control_methods_use_live_contracts(self):
         from .cmd_ctl import methods
         for method in ('time.pause', 'state.restore'):
@@ -247,7 +268,10 @@ class TaskDiscoveryTests(unittest.TestCase):
             stats = evaluate(path, run)
             self.assertEqual(calls, ['search NavMesh.findPath', 'search NV-UNKNOWN-9999'])
             self.assertEqual((stats['hits'],stats['goals'],stats['complete'],stats['negatives'],stats['false_positives']), (1,2,0,1,0))
-            for bad in ([], [{}], [{'text':'q','expected':['bad']}], [{'text':'q','expected':[[]]}]):
+            path.write_text(json.dumps([{'text':'NavMesh.findPath', 'expected':[['NavMesh.findPath']], 'forbidden':['NavMesh.findPath']}]), encoding='utf8')
+            stats = evaluate(path, run)
+            self.assertEqual((stats['hits'],stats['complete'],stats['violations']), (1,0,1))
+            for bad in ([], [{}], [{'text':'q','expected':[],'forbidden':'invalid'}], [{'text':'q','expected':['bad']}], [{'text':'q','expected':[[]]}]):
                 path.write_text(json.dumps(bad), encoding='utf8')
                 with self.assertRaises(ValueError):
                     evaluate(path, run)
@@ -708,6 +732,33 @@ class ApiLookupTests(unittest.TestCase):
         self.assertIn("input", result["matches"][0]["doc"])
         self.assertNotIn("domElement", result["matches"][0]["signature"])
 
+    def test_one_entry_keeps_both_tool_and_script_names_and_distinct_directions(self):
+        def invoke(*args):
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(main(SimpleNamespace(rest=list(args))), 0)
+            return json.loads(out.getvalue())
+        sim = invoke('sim')
+        self.assertIn('sim', sim['members'])
+        self.assertEqual(sim['tool']['kind'], 'command')
+        self.assertEqual(invoke('record.input')['contract']['lookup_args'], ['record','input','-h','--json'])
+        batch = invoke('batch', 'sim', 'run.input', 'input.actions.released', 'nova.json.render.ao.radius')
+        self.assertFalse(batch['unresolved'])
+        self.assertEqual(batch['results'][1]['mode'], 'tool')
+        timing = invoke('record.fps', 'record.audio', 'record.speed')['contracts']
+        mix = timing['record.audio']['constraints']['mix']
+        self.assertEqual(timing['record.fps']['constraints']['requires_audio_off_if_other_than'], mix['fps'])
+        self.assertEqual(timing['record.speed']['constraints']['with_mix'], mix['speed'])
+        absent = invoke('Unknown.localToWorld')
+        self.assertFalse(absent['matches'])
+        self.assertIn('Object3D.localToWorld', absent['next']['compare'])
+        compact = invoke('input.actions.pressed','input.actions.released','Unknown.localToWorld')
+        self.assertEqual(compact['unresolved'], ['Unknown.localToWorld'])
+        self.assertIn('Object3D.localToWorld', compact['same_member']['Unknown.localToWorld'])
+        self.assertIn('last held',compact['contracts']['input.actions.released']['summary'])
+        self.assertIn('first down',compact['contracts']['input.actions.pressed']['summary'])
+        fields = invoke('input.actions.bindAxis')['matches'][0]['local_types']
+        self.assertIn('negative?',next(row for row in fields if row['name']=='AxisBinding')['signature'])
+
     def test_symbol_lookup_accepts_json_flag_promised_by_help(self):
         output = io.StringIO()
         with redirect_stdout(output):
@@ -722,10 +773,10 @@ class ApiLookupTests(unittest.TestCase):
             code = main(SimpleNamespace(rest=[]))
         self.assertEqual(code, 0)
         data = json.loads(output.getvalue())
-        self.assertEqual(data['mode'], 'catalog')
-        self.assertEqual(data['symbols'] + data['native_types'], sum(data['modules'].values()))
+        self.assertEqual(data['mode'], 'map')
+        self.assertIn('Physics', data['modules']['physics'].split())
         self.assertIn('physics', data['modules'])
-        self.assertIn('nova api', data['usage'])
+        self.assertEqual(data['next']['all'], ['api', '--all'])
 
     def test_search_and_native_contracts_in_one_compiler_pass(self):
         result = lookup(['search xxx', 'search render scene', 'search 灯光', 'search 碰撞', 'search 水波',

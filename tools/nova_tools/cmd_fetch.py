@@ -9,7 +9,7 @@ import json
 import shutil
 import zipfile
 
-from .common import EXIT_OK, REPO, log, summary
+from .common import EXIT_OK, REPO, log, rename_new, summary
 from .project_inputs import file_digest as _sha256
 
 
@@ -56,22 +56,13 @@ def staging(parent, prefix=None):
 
 
 def _publish(stage, target, undo, retry):
-    # Windows can keep a handle on a descendant after extraction or probing.
-    for delay in ((0.05, 0.1, 0.2, 0.4, None) if retry else (None,)):
-        if os.path.lexists(target):
-            raise FileExistsError(f'refusing to replace {target}')
-        try:
-            stage.rename(target)
-            undo.callback(target.rename, stage)
-            return
-        except PermissionError as exc:
-            if getattr(exc, 'winerror', None) not in (5, 32) or os.path.lexists(target):
-                raise
-            if delay is None:
-                if stage.resolve() != stage:
-                    raise
-                break
-            time.sleep(delay)
+    try:
+        rename_new(stage, target, retry=retry)
+        undo.callback(target.rename, stage)
+        return
+    except PermissionError as exc:
+        if getattr(exc, 'winerror', None) not in (5, 32, 33) or os.path.lexists(target) or stage.resolve() != stage:
+            raise
 
     if retry:
         log(f'Windows blocked rename. Publishing separately to {target}')

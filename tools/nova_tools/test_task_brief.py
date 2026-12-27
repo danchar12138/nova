@@ -199,7 +199,7 @@ class TaskBriefTests(unittest.TestCase):
             target = Path(temp) / "project"
             files = instantiate("blank", target)
             self.assertFalse(any(Path(f).suffix.lower() in (".png", ".jpg", ".jpeg", ".exr", ".webp") for f in files))
-            self.assertFalse((target / "AGENTS.md").exists())
+            self.assertTrue((target / "AGENTS.md").is_file())
             self.assertTrue((target / "ENGINE-GUIDE.md").is_file())
 
 

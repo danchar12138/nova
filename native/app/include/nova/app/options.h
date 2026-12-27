@@ -73,6 +73,7 @@ struct RunOptions {
     std::filesystem::path recordInputFile;  // record-input=<out.json>
     std::filesystem::path
         shotsDir;  // shots-dir= overrides the contact sequence directory only; relative to the project.
+    bool shareShots = false;             // byte-identical PNGs in the same offline batch may share storage
     bool mix = false;                    // capture offline stereo blocks alongside deterministic shots
     bool hasShots = false;               // Positive simulation frames, inclusive.
     bool shotsByFrame = false;           // Use frame-NNNN instead of contact ordinals.

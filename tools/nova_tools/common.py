@@ -21,6 +21,21 @@ CONFIGS = WORKSPACE_CONFIGS if LOCAL_TOOLS else ("debug", "dev", "profile", "shi
 ALL_CONFIGS = CONFIGS if LOCAL_TOOLS else CONFIGS + ("asan",)
 
 
+def rename_new(stage, target, *, retry=True):
+    """Windows directory enumeration can hold a short-lived, non-shareable handle."""
+    attempts = 8 if retry else 1
+    for attempt in range(attempts):
+        try:
+            if os.path.lexists(target):
+                raise FileExistsError(str(target))
+            stage.rename(target)
+            return
+        except OSError as error:
+            if attempt + 1 == attempts or getattr(error, 'winerror', None) not in (5, 32, 33):
+                raise
+            time.sleep(0.005 * 2 ** attempt)
+
+
 def log(msg=""):
     """Human-readable progress goes to stderr so stdout stays machine-readable."""
     print(msg, file=sys.stderr, flush=True)

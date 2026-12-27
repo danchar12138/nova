@@ -11,6 +11,7 @@
 #include "nova/asset/cook.h"
 #include "nova/asset/image.h"
 #include "nova/asset/texture_cook.h"
+#include "nova/core/file_io.h"
 #include "nova/core/image_io.h"
 #include "nova/core/log.h"
 #include "nova/core/pak.h"
@@ -171,16 +172,14 @@ bool fsExists(const std::string& path) {
     return fs::exists(p, ec);
 }
 
-Result<void> fsWrite(const std::string& path, std::span<const uint8_t> data) {
+Result<void> fsWrite(const std::string& path, std::span<const uint8_t> data, bool overwrite) {
     const fs::path p = resolve(path);
     if (!canWrite(p)) return denied(path, "writing");
     std::error_code ec;
     fs::create_directories(p.parent_path(), ec);
-    std::ofstream out(p, std::ios::binary);
-    if (!out) return makeError(err::IO_1, "cannot write " + p.string());
-    out.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
-    if (!out) return makeError(err::IO_1, "write failed for " + p.string());
-    return {};
+    if (ec)
+        return makeError(err::IO_1, "cannot create output directory for " + path + ": " + ec.message());
+    return publishBytes(p, data, overwrite);
 }
 
 Result<std::vector<std::string>> fsList(const std::string& path) {

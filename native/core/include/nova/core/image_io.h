@@ -2,8 +2,11 @@
 
 // Image output for screenshots: PNG (8-bit RGBA) and EXR .
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
+#include <mutex>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -15,12 +18,22 @@ namespace nova {
 Result<std::vector<uint8_t>> encodePng(uint32_t width, uint32_t height, const uint8_t* rgba, uint32_t rowPitchBytes);
 
 struct PngTiming {
-    uint64_t encodeNs = 0, writeNs = 0;
+    uint64_t encodeNs = 0, writeNs = 0, sharedBytes = 0, shared = 0, skipped = 0;
+};
+
+/// A bounded shortlist of closed PNGs owned by one capture. Only byte-equal frames may share storage.
+class PngStore {
+public:
+    Result<void> publish(const std::filesystem::path& path, std::span<const uint8_t> png, PngTiming& timing);
+
+private:
+    std::array<std::mutex, 64> locks_;
+    std::vector<std::filesystem::path> files_{2048};
 };
 
 /// Writes tightly packed R,G,B,A bytes (rowPitchBytes apart) as a PNG file. Creates parent directories.
 Result<void> writePng(const std::filesystem::path& path, uint32_t width, uint32_t height, const uint8_t* rgba,
-                      uint32_t rowPitchBytes, PngTiming* timing = nullptr);
+                      uint32_t rowPitchBytes, PngTiming* timing = nullptr, PngStore* store = nullptr);
 
 /// Writes an HDR10 screenshot: `rgb10a2` holds R10G10B10A2 pixels (R in the low bits, ST.2084 PQ code values of Rec.2020 RGB, as scanned out by an HDR10 swap chain),
 /// rowPitchBytes apart. The result is a 16-bit RGB PNG (each 10-bit code expanded to 16 bits by bit replication, so full scale stays full scale) with a

@@ -6,9 +6,9 @@ import { BUILTIN_MATERIAL_DEFINES } from "./material-defines";
 import {
     BufferUsage, GpuBuffer, GpuSampler, GpuTexture, GraphicsPipeline, TextureUsage, createBuffer, createGraphicsPipeline, createSampler, createTexture,
 } from "../gpu";
-import { Vector3 } from "../math";
-import type { PerspectiveCamera } from "../scene/camera";
-import type { DirectionalLight } from "../scene/light";
+import { Matrix4, Vector3 } from "../math";
+import { PerspectiveCamera } from "../scene/camera";
+import { DirectionalLight } from "../scene/light";
 import { NovaError } from "../errors";
 
 /** One directional shadow projection in world units, ready to upload or inspect on the CPU. */
@@ -22,46 +22,72 @@ export interface ShadowCascade {
     size: number;
     /** Column-major orthographic projection from world space. Clip XY spans [-1,1], standard depth spans [0,1]. */
     clipFromWorld: Float32Array;
-    /** Six inward world planes as nx,ny,nz,d. Inside when dot(n, point) + d >= 0. */
+    /** Grid angle in radians when known. Used for diagnostics only. */
+    rotation?: number;
+    /** Six inward world planes as nx,ny,nz,d with unit normals for sphere culling. Inside when dot(n, point) + d >= 0. */
     planes: Float32Array;
     /** Meters per texel and total projected depth in meters, including overlapping upstream casters. */
     texelWorld: number;
     depthRange: number;
 }
 
-/** 阴影精度与覆盖范围。Fit directional shadow maps without a Renderer, scene or GPU allocation. Supply an updated rigid camera
- * transform (column-major, looking down local -Z), vertical fov in degrees, aspect and near in meters.
- * `direction` is the world direction light travels. `splits` gives increasing far depths in meters, one per map.
- * `size` is the square map resolution in texels. Optional `casters` are world bounding spheres (x,y,z,radius)
- * including off-camera geometry. Without bounds only the receiver volume is guaranteed. Cost is linear in
- * maps times spheres. `transition` reserves the last fraction [0,1] of each non-final interval for a
- * smooth blend. The smallest rotation-invariant sphere covers the slice including its overlap, plus room for
- * texel snapping. `rotation` turns the right axis toward up in radians before snapping.
- * Default 0 aligns the grid with projected world Y (X near the poles) for precise aligned edges.
- * Pass `sun.shadow.rotation` to match {@link DirectionalLight} (π/8). Rotation changes which thin edges alias,
- * with no extra texture or draw. Keep it constant across frames to preserve snapping.
- * Features narrower than texelWorld can miss the depth raster. Pass results to {@link DirectionalShadowMaps}
- * or use the matrices and planes directly. NV-RENDER-0001 reports invalid geometry or projections.
- *
+/** @internal Fit an updated view using the same light direction as the frame and caustics. */
+export function fitSun(camera: PerspectiveCamera, direction: Vector3, shadow: DirectionalLight["shadow"], casters?: Float32Array | Float64Array) {
+    const { mapSize, distance, splits, transition, rotation } = shadow;
+    if (mapSize.x !== mapSize.y) throw new NovaError("NV-RENDER-0001", "directional shadows require square maps");
+    const depths = splits ?? automaticSplits(camera.near, Math.min(distance, camera.far));
+    return fitProjections(camera, direction, depths, mapSize.x, casters, transition, rotation);
+}
+
+/** 阴影精度与覆盖范围。Fit the same directional shadow projections as {@link Renderer} without GPU allocation.
+ * Updates camera and light world transforms. Uses {@link DirectionalLight.shadow} splits, resolution, transition
+ * and rotation. Optional casters are world x,y,z,radius spheres in meters including off-camera geometry.
+ * Without bounds only the receiver volume is guaranteed. Cost is linear in maps times spheres.
  * @example
- * camera.updateMatrixWorld();
- * const maps = fitShadowCascades(camera, sun.getLightDirection(), [12, 80, 640], 2048, bounds);
- * const projection = maps[0]!.clipFromWorld; // bind to the project's depth shader
+ * const fits = fitShadowCascades(camera, sun, batch.bounds);
+ * for (const pass of maps.update(fits, sun.shadow)) depth.draw(pass, batch);
+ */
+export function fitShadowCascades(camera: PerspectiveCamera, sun: DirectionalLight, casters?: Float32Array | Float64Array): ShadowCascade[];
+/** Raw input for a project camera and light. Supply an updated rigid transform (column-major, local -Z forward),
+ * vertical fov in degrees, aspect and near in meters. Direction is the world direction light travels.
+ * Splits are increasing far depths in meters, size is the square side in texels. Optional casters are world
+ * x,y,z,radius spheres. Transition reserves the last fraction [0,1] of each non-final interval for blending.
+ * Rotation turns right toward up in radians before snapping (default zero). Keep it constant for stable edges.
+ * Features narrower than texelWorld can miss the depth raster. NV-RENDER-0001 reports invalid inputs.
+ * @example
+ * const fits = fitShadowCascades(camera, direction, [12, 80, 640], 2048, bounds);
  */
 export function fitShadowCascades(camera: { matrixWorld: { elements: ArrayLike<number> }; fov: number; aspect: number; near: number },
                                   direction: { x: number; y: number; z: number }, splits: ArrayLike<number>, size: number,
-                                  casters: Float32Array | Float64Array = new Float32Array(), transition = 0, rotation = 0): ShadowCascade[] {
+                                  casters?: Float32Array | Float64Array, transition?: number, rotation?: number): ShadowCascade[];
+export function fitShadowCascades(camera: ShadowCamera, direction: LightDirection | DirectionalLight, splits?: ArrayLike<number>,
+                                  size?: number, casters?: Float32Array | Float64Array, transition = 0, rotation = 0): ShadowCascade[] {
+    if (!(direction instanceof DirectionalLight)) return fitProjections(camera, direction, splits, size, casters, transition, rotation);
+    if (!(camera instanceof PerspectiveCamera) || arguments.length > 3 ||
+        (splits !== undefined && !(splits instanceof Float32Array || splits instanceof Float64Array)))
+        throw new NovaError("NV-RENDER-0001", "fitShadowCascades expects a PerspectiveCamera, DirectionalLight and optional Float32Array or Float64Array caster bounds");
+    camera.updateWorldMatrix(true, false);
+    return fitSun(camera, direction.getLightDirection(), direction.shadow, splits);
+}
+
+type ShadowCamera = { matrixWorld: { elements: ArrayLike<number> }; fov: number; aspect: number; near: number };
+type LightDirection = { x: number; y: number; z: number };
+
+function fitProjections(camera: ShadowCamera, direction: LightDirection, splits: ArrayLike<number> | undefined, size: number | undefined,
+                        casters: Float32Array | Float64Array = new Float32Array(), transition: number, rotation: number): ShadowCascade[] {
     const fail = (message: string): never => { throw new NovaError("NV-RENDER-0001", "fitShadowCascades: " + message); };
+    if (!(casters instanceof Float32Array || casters instanceof Float64Array)) return fail("expected Float32Array or Float64Array caster bounds");
     if (!(transition >= 0 && transition <= 1 && Number.isFinite(transition))) return fail("transition must be in [0,1]");
+    if (!camera?.matrixWorld?.elements || !direction) return fail("expected camera transform and light direction");
     const e = camera.matrixWorld.elements;
-    if (e.length !== 16 || !Array.from(e).every(Number.isFinite) || !(camera.fov > 0 && camera.fov < 180) ||
+    if (e.length !== 16 || !Array.from(e).every(Number.isFinite) || !(Number.isFinite(camera.fov) && camera.fov > 0 && camera.fov < 180) ||
         !(camera.aspect > 0 && Number.isFinite(camera.aspect)) || !(camera.near > 0 && Number.isFinite(camera.near))) {
         return fail("expected a finite camera transform, fov between 0 and 180 degrees, positive aspect and near");
     }
-    if (!Number.isSafeInteger(size) || size < 2 || !Number.isSafeInteger(splits.length) || splits.length < 1)
-        return fail("expected at least one split and a square resolution of at least 2 texels");
+    if (size === undefined || !Number.isSafeInteger(size) || size < 2) return fail("expected square resolution of at least 2 texels");
+    if (!splits || !Number.isSafeInteger(splits.length) || splits.length < 1) return fail("expected at least one split in meters");
     const dir = new Vector3(direction.x, direction.y, direction.z);
-    if (!(dir.lengthSq() > 0 && Number.isFinite(dir.lengthSq()))) return fail("light travel direction must be finite and nonzero");
+    if (![dir.x, dir.y, dir.z].every(Number.isFinite) || !(dir.lengthSq() > 0 && Number.isFinite(dir.lengthSq()))) return fail("light travel direction must be finite and nonzero");
     dir.normalize();
     const right = new Vector3().crossVectors(dir, Math.abs(dir.y) > 0.99 ? new Vector3(1, 0, 0) : new Vector3(0, 1, 0)).normalize();
     if (!Number.isFinite(rotation)) return fail("rotation must be finite radians");
@@ -120,20 +146,28 @@ export function fitShadowCascades(camera: { matrixWorld: { elements: ArrayLike<n
             return fail(`split ${c} exceeds float32 projection range`);
         if (!(Math.fround(far) > Math.fround(near)) || !Number.isFinite(Math.fround(far)))
             return fail(`split ${c} collapses at float32 depth precision`);
-        result.push({ near, far, blendStart, size, clipFromWorld, planes, depthRange, texelWorld });
+        result.push({ near, far, blendStart, size, clipFromWorld, planes, depthRange, texelWorld, rotation });
         near = far;
     }
     return result;
 }
 
-/**
- * Number of shadow cascades of the sun.
- *
- * @example
- * const planes = new Float32Array(CASCADES * 6 * 4);
- * for (let c = 0; c < CASCADES; c++) shadows.planes(c, planes, c * 24);
- */
+/** @internal Default number of automatic shadow splits. */
 export const CASCADES = 4;
+
+function automaticSplits(near: number, far: number): number[] {
+    if (!(Number.isFinite(far) && far > near))
+        throw new NovaError("NV-RENDER-0001", "automatic shadow splits require min(shadow.distance, camera.far) finite and beyond camera.near");
+    const depths: number[] = [];
+    for (let i = 1; i < CASCADES; i++) {
+        const uniform = near + ((far - near) * i) / CASCADES;
+        const log = near * Math.pow(far / near, i / CASCADES);
+        depths.push(0.35 * uniform + 0.65 * log);
+    }
+    depths.push(far);
+    return depths;
+}
+
 // One structured record per cascade, shared with nova.shadowdata. A disabled table has one zero record.
 /** @internal */
 export const SHADOW_DATA_FLOATS = 29;
@@ -210,31 +244,47 @@ export class DirectionalShadowMaps {
     }
 
     /** Reuse same-sized maps. Empty input disables sampling immediately and releases owned maps on the
-     * second consecutive empty update. Borrowed maps stay with the caller. Split order follows the input. */
+     * second consecutive empty update. Borrowed maps stay with the caller. Custom projections need an invertible
+     * affine matrix, six unit planes, contiguous float32-distinct splits and a side of 2..16384 texels.
+     * The caller is responsible for coverage and agreement between projection and culling planes. */
     update(fits: readonly ShadowCascade[], options: ShadowMapOptions = {}): readonly ShadowPass[] {
         const fail = (msg: string): never => { throw new NovaError("NV-RENDER-0001", "DirectionalShadowMaps: " + msg); };
         if (this.dead) return fail("already disposed");
         const { maps, normalBias = 0, bias = 0, softness = 0, maxPenumbra = 12, contactLength = 0, contactThickness = 0 } = options;
         if (![normalBias, bias, softness, maxPenumbra, contactLength, contactThickness].every(v => Number.isFinite(Math.fround(v))) ||
             softness < 0 || maxPenumbra < 1.5 || contactLength < 0 || contactThickness < 0) return fail("invalid bias, contact or filter values");
+        if (!Array.isArray(fits)) return fail("expected an array of ShadowCascade records");
         if (maps && (maps.length !== fits.length || new Set(maps).size !== maps.length))
             return fail("supply one distinct borrowed map per cascade");
         const usage = TextureUsage.Sampled | TextureUsage.DepthStencil;
-        fits.forEach((fit, i) => {
-            if (!Number.isInteger(fit.size) || fit.size < 2 || !(fit.far > fit.near && fit.near > 0) ||
-                (i && fit.near !== fits[i - 1].far) || !(fit.blendStart >= fit.near && fit.blendStart <= fit.far) ||
-                !(fit.depthRange > 0 && fit.texelWorld > 0) || fit.clipFromWorld.length !== 16 ||
-                !fit.clipFromWorld.every(Number.isFinite) || ![fit.far, fit.texelWorld, fit.depthRange].every(v => Number.isFinite(Math.fround(v))))
-                fail(`invalid cascade ${i}, use fitShadowCascades in split order`);
+        for (let i = 0; i < fits.length; i++) {
+            const fit: ShadowCascade = fits[i];
+            if (!fit || !Number.isInteger(fit.size) || fit.size < 2 || fit.size > 16384 ||
+                (fit.rotation !== undefined && !Number.isFinite(fit.rotation)))
+                return fail(`cascade ${i} requires a 2..16384 texel side and finite rotation when provided`);
+            const { near, far, blendStart, clipFromWorld, planes } = fit;
+            if (![near, far, blendStart, fit.texelWorld, fit.depthRange].every(v => Number.isFinite(v) && Math.fround(v) > 0 && Number.isFinite(Math.fround(v))) ||
+                Math.fround(far) <= Math.fround(near) || (i && near !== fits[i - 1].far) || blendStart < near || blendStart > far)
+                return fail(`cascade ${i} requires contiguous increasing float32 depths, blendStart within the split and positive texelWorld and depthRange`);
+            if (!(clipFromWorld instanceof Float32Array) || clipFromWorld.length !== 16 || !clipFromWorld.every(Number.isFinite) ||
+                clipFromWorld[3] !== 0 || clipFromWorld[7] !== 0 || clipFromWorld[11] !== 0 || clipFromWorld[15] !== 1 ||
+                !new Matrix4().fromArray(clipFromWorld).determinant()) return fail(`cascade ${i} needs an invertible affine clipFromWorld matrix`);
+            if (!(planes instanceof Float32Array) || planes.length !== 24 || !planes.every(Number.isFinite))
+                return fail(`cascade ${i} needs six finite xyzd planes`);
+            for (let j = 0; j < 24; j += 4) {
+                if (Math.abs(Math.hypot(planes[j], planes[j + 1], planes[j + 2]) - 1) > 1e-5)
+                    return fail(`cascade ${i} plane ${j / 4} needs a unit normal`);
+            }
             if (maps) {
                 const t = maps[i];
                 if (!t || t.disposed || t.width !== fit.size || t.height !== fit.size || t.format !== "depth32float" ||
                     t.arrayLayers !== 1 || t.depth !== 1 || (t.usage & usage) !== usage || this.owned.includes(t))
                     fail(`map ${i} must be an external live ${fit.size}x${fit.size} depth32float with Sampled | DepthStencil`);
             }
-        });
-        const length = Math.max(1, fits.length) * SHADOW_DATA_FLOATS;
+        }
         const wasEmpty = this.buffer?.sampledTextures.length === 0;
+        if (!fits.length && wasEmpty && !this.owned.length) return [];
+        const length = Math.max(1, fits.length) * SHADOW_DATA_FLOATS;
         const replace = this.words.length !== length;
         const words = replace ? new Float32Array(length) : this.words;
         const bits = new Uint32Array(words.buffer);
@@ -341,94 +391,5 @@ export class DepthRaster {
     dispose(): void {
         for (const p of this.pipelines.values()) p.dispose();
         this.pipelines.clear();
-    }
-}
-
-/** Renderer adapter using the same independent map and sampler implementation as project draws.
- * @example
- * const maps = new CascadedShadows();
- * maps.update(sun, camera, bounds);
- * maps.dispose();
- */
-export class CascadedShadows {
-    private readonly table = new DirectionalShadowMaps();
-    private readonly pipeline = new DepthRaster();
-    private fitted: readonly ShadowPass[] = [];
-    private recorded = 0;
-    private rotation = 0;
-    active = false;
-    /** True when the sun of this frame asks for contact shadows. */
-    contactShadows = false;
-    /**
-     * True when the maps only hold the casters that are not in the ray tracing structure (`Mesh.traced = false`, e.g. `Vegetation`) and the
-     * sun's visibility is the product of the traced shadow ray and this map (the resolve pass multiplies them). False: the maps hold every caster.
-     */
-    supplement = false;
-
-    constructor() {
-        this.table.update([]);
-        this.pipeline.prepare(false);
-    }
-
-    get dataBuffer(): GpuBuffer { return this.table.dataBuffer; }
-
-    /**
-     * Fits the cascades for this frame and uploads the shadow constants. `casters` are the shadow-casting meshes (used to extend
-     * the near plane so tall casters behind the slice still shadow it). `supplement`: the ray traced sun shadow is on and only the untraced
-     * casters go into the maps (no contact shadows then: the traced shadow and the maps are combined per pixel in the resolve pass).
-     */
-    update(sun: DirectionalLight | null, camera: PerspectiveCamera | null, casters: Float32Array, supplement = false): void {
-        this.active = false;
-        this.recorded = 0;
-        this.supplement = false;
-        if (!sun || !sun.castShadow || !camera) {
-            if (this.fitted.length || this.table.ownedDepthBytes) this.fitted = this.table.update([]);
-            this.contactShadows = false;
-            return;
-        }
-        const size = sun.shadow.mapSize.x;
-        if (sun.shadow.mapSize.y !== size) throw new NovaError("NV-RENDER-0001", "directional shadows require square maps");
-        const near = camera.near, far = Math.min(sun.shadow.distance, camera.far);
-        const splits: number[] = [];
-        for (let i = 1; i <= CASCADES; i++) {
-            const uniform = near + ((far - near) * i) / CASCADES;
-            const log = near * Math.pow(far / near, i / CASCADES);
-            splits.push(i === CASCADES ? far : 0.35 * uniform + 0.65 * log);
-        }
-        const fits = fitShadowCascades(camera, sun.getLightDirection(), splits, size, casters, sun.shadow.transition, sun.shadow.rotation);
-        this.fitted = this.table.update(fits, sun.shadow);
-        this.rotation = sun.shadow.rotation;
-        this.active = true;
-        this.supplement = supplement;
-        this.contactShadows = !supplement && sun.shadow.contactLength > 0;
-    }
-
-    /** The 6 inward-facing planes (xyz normal, w distance) of cascade `c`'s light box, for GPU culling of casters. */
-    planes(c: number, out: Float32Array, offset: number): void {
-        out.set(this.fitted[c].planes, offset);
-    }
-
-    /** Draws the casters of cascade `c` into its map from the GPU-culled list: `args`/`visible` are the indirect records and instance indices. */
-    render(c: number, instanceBuffer: GpuBuffer, materialBuffer: GpuBuffer, args: GpuBuffer, visible: GpuBuffer, capacity: number, count: number): void {
-        if (!this.active) return;
-        this.pipeline.draw(this.fitted[c]!, { instances: instanceBuffer, materials: materialBuffer, args, visible, count, first: (1 + c) * capacity, visibleFirst: (1 + c) * capacity });
-        this.recorded |= 1 << c;
-    }
-
-    /** Map draws recorded since update(), before GPU culling. Depth bytes exclude driver padding. */
-    snapshot() {
-        const depthBytes = this.table.ownedDepthBytes;
-        if (!depthBytes) return null;
-        const cascades = this.fitted.filter((_, i) => this.recorded & (1 << i)).map(p => Object.freeze({
-            rotationRadians: this.rotation, size: p.size, farMeters: Math.fround(p.far), blendStartMeters: Math.fround(p.blendStart),
-            texelMeters: Math.fround(p.texelWorld), depthRangeMeters: Math.fround(p.depthRange),
-        }));
-        return Object.freeze({ role: !this.active ? "idle" : this.supplement ? "untraced" : "full",
-            depthBytes, receiverSettings: this.table.receiverSettings, cascades: Object.freeze(cascades) } as const);
-    }
-
-    dispose(): void {
-        this.table.dispose();
-        this.pipeline.dispose();
     }
 }

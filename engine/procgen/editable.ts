@@ -3,6 +3,7 @@
 import { native } from "nova-native";
 import { JointWeights, SkinBuilder } from "../scene/skin-weights";
 import { controlFaces, convexParts } from "../scene/control-faces";
+import { geometrySource } from "../scene/geometry-audit";
 import { Vector3 } from "../math/vector";
 import { BufferAttribute, BufferGeometry, type TypedArray } from "../scene/geometry";
 import { area2, invalid, offsetLoop, outlineLoops, triangulateFace } from "./polygon";
@@ -437,12 +438,41 @@ export class EditableMesh {
         return this.neighbours ??= adjacency(this.faces, this.vertices.length);
     }
 
+    /** Propose topology IDs for split render vertices with exactly equal local XYZ (接缝重连).
+     * One uint32 per render vertex, numbered in first-seen order. O(vertices) time and temporary storage.
+     * Reads packed glTF positions directly until expanded. Coincident disconnected surfaces also match.
+     * Inspect or split their IDs before import. Leaves the original positions and corner channels intact.
+     * @example const ids = EditableMesh.positionIds(g); const mesh = EditableMesh.fromGeometry(g, {vertexIds:ids});
+     */
+    static positionIds(geometry: BufferGeometry): Uint32Array {
+        const p = geometry.attributes.position;
+        const packed = !p && "isBakedGeometry" in geometry ? geometrySource(geometry).position : undefined;
+        const count = geometry.vertexCount;
+        if (!Number.isInteger(count) || (!packed && (!p || p.itemSize !== 3 || p.normalized || p.count !== count)))
+            invalid(null, "expected raw XYZ positions for vertex IDs");
+        const {array} = packed ?? p, stride = packed?.stride ?? 3, offset = packed?.offset ?? 0;
+        const ids = new Uint32Array(count), groups = new Map<string, number>();
+        for (let i = 0, k = offset; i < count; i++, k += stride) {
+            const x = array[k], y = array[k+1], z = array[k+2];
+            if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) invalid(null, `invalid position at vertex ${i}`);
+            const key = `${x},${y},${z}`;
+            let id = groups.get(key);
+            if (id === undefined) {
+                id = groups.size;
+                groups.set(key, id);
+            }
+            ids[i] = id;
+        }
+        return ids;
+    }
+
     /** Import triangle geometry (扫掠, 放样, 网格编辑). One face per triangle by default. Set polygons:true
      * to recover planar faces and holes from {@link BufferGeometry.polygonTriangles}, in group order.
      * Ungrouped triangles remain independent. Nonplanar groups require triangle editing. Preserve the original
      * diagonals for piecewise UVs and Boolean cuts. Use {@link subdivideGeometry} for nonplanar control cages.
-     * Shares topology by vertexId or index, never by position. Split seams need explicit vertexId, supplied by
-     * sweep, tube, loft, lathe and extrude. IDs are compacted. UVs, normals, material and source IDs are copied.
+     * Shares topology by vertexId or index by default. Override with one uint32 per render vertex or a function
+     * producing that table once. For split glTF seams use `{vertexIds: EditableMesh.positionIds}` only when
+     * coincident points should connect. IDs are compacted. UVs, normals, material and source IDs are copied.
      * Imported tangents are copied. New or reshaped faces and Boolean cuts rebuild tangents from UVs.
      * Set allowBoundary for open sheets (开放曲面). Inspect {@link EditableMesh.boundaryLoops} or close a planar
      * opening with {@link EditableMesh.fillBoundary}. Rejects non-manifold connectivity.
@@ -454,7 +484,11 @@ export class EditableMesh {
      * Use {@link EditableMesh.coplanarFaces} and {@link EditableMesh.extrudeRegion} for a triangulated cap.
      * @example const solid = EditableMesh.fromGeometry(tube([[0,0,0],[0,0,1]], 0.2));
      */
-    static fromGeometry(geometry: BufferGeometry, options: {allowBoundary?: boolean; polygons?: boolean} = {}): EditableMesh {
+    static fromGeometry(geometry: BufferGeometry, options: {
+        allowBoundary?: boolean;
+        polygons?: boolean;
+        vertexIds?: ArrayLike<number> | ((geometry: BufferGeometry) => ArrayLike<number>);
+    } = {}): EditableMesh {
         geometry.getAttribute("position"); // Expand lazy glTF streams before inspecting the layout.
         const skin = geometry.bakedSkin, weights: JointWeights[] | undefined = skin && [];
         const widths = new Map(Object.entries({position:3, normal:3, tangent:4, uv:2, vertexId:1, faceId:1, materialId:1, sourceMesh:1, sourceFaceId:1}));
@@ -472,6 +506,13 @@ export class EditableMesh {
         const {position, vertexId, normal, tangent, uv} = geometry.attributes, index = geometry.index;
         if (tangent && (!normal || !uv)) invalid(null,"editable tangents require normals and UVs");
         if (!position || geometry.indexCount % 3 || (index && (index.itemSize !== 1 || index.normalized))) invalid(null, "expected XYZ triangle geometry");
+        const override = typeof options.vertexIds === "function" ? options.vertexIds(geometry) : options.vertexIds;
+        if (options.vertexIds !== undefined) {
+            if (override?.length !== position.count) invalid(null, `vertexIds needs ${position.count} IDs, one per render vertex`);
+            if (!(override instanceof Uint32Array)) {
+                for (let i = 0; i < override.length; i++) uint(override[i], `vertexIds[${i}]`);
+            }
+        }
         const channels = layout([extra]);
         const samples = new Map<number,number[]>();
         function readData(i: number) {
@@ -485,7 +526,7 @@ export class EditableMesh {
         const vertices: Vector3[] = [], faces: Face[] = [], ids = new Map<number, number>();
         const shared = (i: number) => {
             if (!Number.isInteger(i) || i < 0 || i >= position.count) invalid(null, `invalid render index ${i}`);
-            const key = vertexId ? uint(vertexId.getX(i), "vertexId") : i;
+            const key = override ? override[i] : vertexId ? uint(vertexId.getX(i), "vertexId") : i;
             const point = new Vector3().fromBufferAttribute(position, i), id = ids.get(key);
             if (!Number.isFinite(rounded(point).lengthSq())) invalid(null, `invalid position at vertex ${i}`);
             if (id === undefined) {
@@ -549,7 +590,10 @@ export class EditableMesh {
         }
         const solid = new EditableMesh(vertices, faces, !!tangent, channels, weights);
         const [loop] = solid.topology().loops;
-        if (loop && !options.allowBoundary) invalid(null, `open edge ${loop[0]}-${loop[1]}, supply vertexId for split seams or set allowBoundary for a sheet`);
+        if (loop && !options.allowBoundary) {
+            const hint = override || vertexId ? "check vertex IDs" : "supply vertexId or use vertexIds:EditableMesh.positionIds for exact seams";
+            invalid(null, `open edge ${loop[0]}-${loop[1]}, ${hint} or set allowBoundary for a sheet`);
+        }
         return solid;
     }
 

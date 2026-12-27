@@ -264,7 +264,7 @@ def analyse(project, review, config, result, state, samples, extra, frames):
     review.metrics["resource_observations"] = extra
 
 
-RESERVED = {'pixel', 'headless', 'hot', 'ctl', 'shots', 'shots-dir', 'mix'}
+RESERVED = {'pixel', 'headless', 'hot', 'ctl', 'shots', 'shots-dir', 'share-shots', 'mix'}
 EXTRA = {}
 FLAGS = {'strict': None, 'no-run': None, 'shots': 'FILE', 'cohort': 'FILE'}
 HELP = 'Use --shots with --cohort to measure project-declared budgets.'

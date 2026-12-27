@@ -14,6 +14,7 @@ EXTRA = {}
 FLAGS = {'config': '|'.join(CONFIGS)}
 BINDINGS = {
     'autoshot': dict(description='Capture one frame (自动截图后退出，除非指定 frames) to the project .nova/shots directory. For a custom shots-dir use shots=N:N:1:frame instead.'),
+    'share-shots': dict(description='Hard-link identical PNGs within one offline SDR batch. Requires shots-dir, headless=1, ctl=0, no autoshot and shots=start:end:1. Replace files to edit individual frames.'),
     'shots-dir': dict(description='Requires shots=start:end:every. For one frame use shots=N:N:1:frame without autoshot.'),
     'record-input': dict(description='Record input events to a project-relative path. For replay and checks see run input -h.'),
     'pixel': dict(description='复测纹素。Dev/Debug rerun with the same inputs and display.present trace coordinates. '

@@ -8,14 +8,14 @@ from .common import LOCAL_TOOLS, EXIT_ERROR, EXIT_USAGE, REPO, log, summary
 # There is no source directory to copy, overlay or restore. These are the entire starter.
 ENTRY = 'import { onFrame } from "nova";\n\nonFrame(() => {});\n'
 
-def instantiate(template, target, name=None, *, engine=REPO):
+def instantiate(template, target, name=None, *, engine=REPO, paired=False):
     if template != "blank":
         raise ValueError("only blank projects are supported")
     target = Path(target).resolve()
     if target.exists() and any(target.iterdir()):
         raise FileExistsError(f"{target} exists and is not empty")
     name = name or re.sub(r"[^\w.-]+", "-", target.name) or "project"
-    guide = engine / "ENGINE-GUIDE.md"
+    guide = (engine.parent / "project" if LOCAL_TOOLS and engine == REPO else engine) / "ENGINE-GUIDE.md"
     if not guide.is_absolute():
         guide = target / guide
     pending = {
@@ -25,6 +25,14 @@ def instantiate(template, target, name=None, *, engine=REPO):
         "src/main.ts": ENTRY,
         "ENGINE-GUIDE.md": guide.read_text(encoding="utf-8"),
     }
+    # A workspace places the SDK rules one level above its paired project.
+    if not paired:
+        from .release import GAME_RULES
+        source = guide.parent
+        rules = source / ('AGENTS.md' if (source / 'SDK.json').is_file() else GAME_RULES)
+        if LOCAL_TOOLS and engine == REPO:
+            rules = engine.parent / 'AGENTS.md'
+        pending['AGENTS.md'] = rules.read_text(encoding='utf-8')
     for dest, text in pending.items():
         out = target / dest
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -81,4 +89,4 @@ def main(args):
     log(f"created {target} as a blank project with the Nova guide ({len(created)} files)")
     log(f'next: nova check "{target}"; nova run "{target}"')
     return summary("new", "ok", 0, template=template, path=str(target), files=created, guide="ENGINE-GUIDE.md",
-                   api="nova api map", map_args=["api", "map"], discover=["--help", "--json"], source=str(REPO / "engine/index.ts"))
+                   api="nova api", map_args=["api"], discover=["--help", "--json"], source=str(REPO / "engine/index.ts"))

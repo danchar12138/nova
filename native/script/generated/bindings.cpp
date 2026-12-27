@@ -2589,15 +2589,17 @@ void fn_fsExists(const v8::FunctionCallbackInfo<v8::Value>& args) {
 
 void fn_fsWrite(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
-    if (args.Length() < 2) {
-        typeError(c, "fsWrite(path, data) needs 2 argument(s), got " + std::to_string(args.Length()));
+    if (args.Length() < 3) {
+        typeError(c, "fsWrite(path, data, overwrite) needs 3 argument(s), got " + std::to_string(args.Length()));
         return;
     }
     std::string a0{};
     if (!fromJs(c, args[0], a0, "fsWrite(path)")) return;
     std::span<const uint8_t> a1{};
     if (!fromJs(c, args[1], a1, "fsWrite(data)")) return;
-    auto r = api::fsWrite(a0, a1);
+    bool a2{};
+    if (!fromJs(c, args[2], a2, "fsWrite(overwrite)")) return;
+    auto r = api::fsWrite(a0, a1, a2);
     if (!r) {
         throwResultError(c, r.error());
         return;

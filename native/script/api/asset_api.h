@@ -40,8 +40,8 @@ Result<std::vector<uint8_t>> fsRead(const std::string& path);
 bool fsExists(const std::string& path);
 
 // @fn
-/// Writes a file under <project>/.nova/ or <project>/saves/, creating directories.
-Result<void> fsWrite(const std::string& path, std::span<const uint8_t> data);
+/// Publishes closed bytes under .nova/ or saves/, creating directories. Set overwrite=false to refuse an existing file.
+Result<void> fsWrite(const std::string& path, std::span<const uint8_t> data, bool overwrite);
 
 // @fn
 /// Names of the entries of a directory (directories end with '/').

@@ -17,11 +17,11 @@ Set-Location ..\MyGame
 .\nova.cmd run
 ```
 
-从 `project/src/main.ts` 开始。初始入口只有一个空的帧回调。工作区里的引擎源码可以就地阅读和修改，项目内的 `ENGINE-GUIDE.md` 对应你下载的版本。先看当前引擎提供哪些操作，再按需核对声明和源码。
+从 `project/src/main.ts` 开始。初始入口只有一个空的帧回调。根目录 `AGENTS.md` 提供游戏开发规则。工作区里的引擎源码可以就地阅读和修改，项目内的 `ENGINE-GUIDE.md` 对应你下载的版本。先看当前引擎提供哪些操作，再按需核对声明和源码。
 
 ```powershell
-.\nova.cmd api map
-.\nova.cmd api map Physics Camera
+.\nova.cmd api
+.\nova.cmd api Physics Camera
 .\nova.cmd api Physics.limitCamera
 .\nova.cmd search Physics.limitCamera --source
 ```
@@ -32,7 +32,7 @@ Set-Location ..\MyGame
 
 ```powershell
 .\nova.cmd build
-.\nova.cmd api map
+.\nova.cmd api
 .\nova.cmd accept engineering
 ```
 

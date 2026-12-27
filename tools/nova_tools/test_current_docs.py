@@ -21,8 +21,8 @@ class CurrentDocumentationTests(unittest.TestCase):
                 check_current_docs(root, errors)
             return errors
 
-    def test_repository_front_page_and_three_internal_documents(self):
-        docs = {"README.md": "[guide](ENGINE-GUIDE.md)", "AGENTS.md": "[route](DEVELOPMENT-ROADMAP.md) [guide](ENGINE-GUIDE.md)",
+    def test_repository_front_page_and_separate_maintenance_and_game_instructions(self):
+        docs = {"sdk/AGENTS.md":"play", "README.md": "[guide](ENGINE-GUIDE.md)", "AGENTS.md": "[route](DEVELOPMENT-ROADMAP.md) [guide](ENGINE-GUIDE.md)",
                 "DEVELOPMENT-ROADMAP.md": "[guide](ENGINE-GUIDE.md)", "ENGINE-GUIDE.md": "[api](engine/index.ts)",
                 "engine/index.ts": "", "LICENSE.md": "license"}
         self.assertFalse(self.scan(docs))
@@ -30,7 +30,7 @@ class CurrentDocumentationTests(unittest.TestCase):
             extra = dict(docs)
             extra[other] = "other"
             self.assertTrue(self.scan(extra), other)
-        for missing in ("README.md", "AGENTS.md", "DEVELOPMENT-ROADMAP.md", "ENGINE-GUIDE.md"):
+        for missing in ("sdk/AGENTS.md", "README.md", "AGENTS.md", "DEVELOPMENT-ROADMAP.md", "ENGINE-GUIDE.md"):
             incomplete = dict(docs)
             incomplete.pop(missing)
             self.assertTrue(self.scan(incomplete), missing)

@@ -2,6 +2,7 @@
 // content hash), then builds Three.js-style objects whose vertex and texture data point straight into the baked file.
 import { native } from "nova-native";
 import { Box3, Matrix4, Quaternion, Sphere, Vector3 } from "../math";
+import { auditGeometry } from "../scene/geometry-audit";
 import { BufferAttribute, BufferGeometry, unpackVertexAttributes } from "../scene/geometry";
 import {
     DoubleSide, Material, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial,
@@ -115,12 +116,51 @@ export class BakedGeometry extends BufferGeometry {
     }
 }
 
+/** One cooked mesh primitive, before node instancing or deformation. Resource objects are shared.
+ * Read the bind geometry with {@link EditableMesh.fromGeometry}. Return replacements to the assembler. */
+export interface GLTFPrimitive {
+    readonly meshIndex: number;
+    readonly primitiveIndex: number;
+    /** -1 uses the glTF default material. The resolved material includes any vertex color variant. */
+    readonly materialIndex: number;
+    readonly name: string;
+    readonly geometry: BakedGeometry;
+    readonly material: Material;
+    readonly morphCount: number;
+    /** Smallest joint palette across nodes skinning this primitive. Absent when no node binds a skin. */
+    readonly jointLimit?: number;
+}
+
+/** Called synchronously once per source primitive, including unused meshes. Return null to keep both
+ * resources. Supply a bind geometry with the original skin palette and morph vertex order when applicable.
+ * Replacement geometry is scanned once per substitution with {@link auditGeometry}. Invalid layouts,
+ * positions, indices, normals and UV0 fail. Check shading, intersections and morph order in the project.
+ * Throw to abort the load. NV-ASSET-0001 names the source, mesh and primitive and retains the cause. */
+export type GLTFPrimitiveMap = (primitive: GLTFPrimitive) =>
+    { geometry: BufferGeometry; material?: Material } | { material: Material; geometry?: BufferGeometry } | null;
+
+/** Imported resources before scene or animator creation. Reuse the snapshot without file reads or watchers.
+ * Source resources are shared across assemblies. Clone materials before editing them independently. */
+export interface PreparedGLTF {
+    /** In file mesh and primitive order. Packed vertex and image buffers still reference the cooked file data. */
+    readonly primitives: readonly GLTFPrimitive[];
+    /** Project-relative external paths, excluding the model file itself. */
+    readonly dependencies: readonly string[];
+    readonly validation: GLTF["validation"];
+    /** Build a new scene and animation state. A failed mapping can be corrected and retried on this snapshot. */
+    assemble(mapPrimitive?: GLTFPrimitiveMap): GLTF;
+}
+
 /** What GLTFLoader returns (Three.js-compatible subset). */
 export interface GLTF {
     scene: Group;
+    /** Fresh traversal of the default scene, including skinned meshes. Read once per batch of edits.
+     * @example const [first] = new GLTFLoader().load(path).meshes; */
+    readonly meshes: Mesh[];
     scenes: Group[];
     /** Findings of the import validation (scale, PBR values, missing textures), also written to the log. */
     validation: BakedHeader["report"]["findings"];
+    /** Source and cooked triangle count before project substitutions and instancing. */
     userData: Record<string, unknown>;
     /** The node hierarchy, present when the file has skins, animations or morph targets. */
     skeleton: Skeleton | null;
@@ -132,7 +172,7 @@ export interface GLTF {
      *
      * @effect 同一个角色模型的多个副本可以同时做不同的动作。Copies of the same animated character can perform different motions at the same time.
      */
-    instantiate(): { scene: Group; animator: Animator | null };
+    instantiate(): Pick<GLTF, "scene" | "scenes" | "meshes" | "animator">;
 }
 
 function readBaked(buffer: ArrayBuffer): { header: BakedHeader; blob: ArrayBuffer; blobOffset: number } {
@@ -154,22 +194,49 @@ export class GLTFLoader {
     /** Block-compress the textures (BC7 colour and data, BC5 normals, BC4 occlusion; images of at least 256 x 256 texels with sides that are multiples of 4). `false` keeps rgba8 with mips, for example when you blend or read `texture.data` on the CPU. nova.json `assets.compressTextures: false` turns it off for the whole project. */
     compress = true;
 
+    /** Replace geometry or material before instancing. Captured by load and loadAsync and reapplied on hot reload.
+     * Mapped loads swap resource references on reload to avoid overwriting project-owned data.
+     * @example loader.mapPrimitive = p => p.materialIndex === 0 ? {material: replacement} : null;
+     */
+    mapPrimitive?: GLTFPrimitiveMap;
+
+    /** Promise form of load. Cooking and assembly still run synchronously. */
     async loadAsync(url: string): Promise<GLTF> {
-        return this.parse(url);
+        return this.load(url);
     }
-    load(url: string, onLoad?: (gltf: GLTF) => void, _onProgress?: unknown, onError?: (error: unknown) => void): void {
+    /** Load synchronously and track changes, retaining the optional completion and error callbacks. */
+    load(url: string, onLoad?: (gltf: GLTF) => void, onProgress?: unknown): GLTF;
+    load(url: string, onLoad?: (gltf: GLTF) => void, onProgress?: unknown, onError?: (error: unknown) => void): GLTF | undefined;
+    load(url: string, onLoad?: (gltf: GLTF) => void, _onProgress?: unknown, onError?: (error: unknown) => void): GLTF | undefined {
         try {
-            const gltf = this.parse(url);
+            const { scale, compress, mapPrimitive } = this;
+            const source = this.prepare(url);
+            const gltf = source.assemble(mapPrimitive);
+            const updateFiles = trackAsset("model", url, [...source.dependencies], gltf, (owner) => {
+                const loader = new GLTFLoader();
+                loader.scale = scale;
+                loader.compress = compress;
+                const next = loader.prepare(url);
+                reloadModel(owner, next.assemble(mapPrimitive), !!mapPrimitive);
+                updateFiles(next.dependencies);
+            });
             onLoad?.(gltf);
+            return gltf;
         } catch (e) {
-            if (onError) onError(e);
-            else throw e;
+            if (!onError) throw e;
+            onError(e);
         }
     }
 
-    private parse(url: string, dependencies?: string[]): GLTF {
+    /** Cook and inspect a glTF snapshot without building nodes, allocating animators or tracking reloads.
+     * Pass a mapping to assemble explicitly. Use load for automatic reload with the loader's mapPrimitive.
+     * @effect 在节点实例化前检查或替换共享图元。Inspect or replace a shared primitive before instancing.
+     * @example const source = new GLTFLoader().prepare(path); const model = source.assemble(p => ({material: p.material.clone()}));
+     */
+    prepare(url: string): PreparedGLTF {
         const bakedPath = native.assetCook(url, this.scale, this.compress);
-        const { header, blob, blobOffset } = readBaked(native.fsRead(bakedPath));
+        const baked = readBaked(native.fsRead(bakedPath));
+        const { header, blob, blobOffset } = baked;
 
         const textures = header.textures.map((t) => {
             const tex = new Texture(new Uint8Array(blob, blobOffset + t.offset, t.size), t.width, t.height, t.format ?? "rgba8");
@@ -265,8 +332,14 @@ export class GLTFLoader {
         const fallback = new MeshStandardMaterial({ color: 0xffffff, roughness: 1, metalness: 1 });
 
         // One geometry per primitive; every node that uses the mesh shares it (instances).
+        const jointLimits = new Map<number, number>();
+        if (header.skins?.length) for (const {mesh,skin} of header.nodes) {
+            if (mesh < 0 || skin === undefined || skin < 0) continue;
+            const limit = header.skins[skin].joints.length;
+            jointLimits.set(mesh, Math.min(jointLimits.get(mesh) ?? limit, limit));
+        }
         const colored = new Map<Material, Material>();
-        const primitives = header.meshes.map((mesh) =>
+        const primitives = header.meshes.map((mesh, meshIndex) =>
             mesh.primitives.map((p, pi) => {
                 const geometry = new BakedGeometry(
                     new Float32Array(blob, blobOffset + p.vertexOffset, p.vertexCount * 16),
@@ -293,49 +366,116 @@ export class GLTFLoader {
                     }
                     material = variant;
                 }
-                return { geometry, material, name: mesh.primitives.length > 1 ? `${mesh.name}_${pi}` : mesh.name };
+                return {
+                    meshIndex, primitiveIndex: pi, materialIndex: p.material, morphCount: p.morphCount ?? 0,
+                    jointLimit: p.skinned ? jointLimits.get(meshIndex) : undefined,
+                    geometry, material, name: mesh.primitives.length > 1 ? `${mesh.name}_${pi}` : mesh.name,
+                };
             }),
         );
-
-        // Skeleton, clips and skins (only when the file animates or deforms something).
-        const hasMorph = header.meshes.some((m) => m.primitives.some((p) => (p.morphCount ?? 0) > 0));
-        let skeleton: Skeleton | null = null;
-        const clips: AnimationClip[] = [];
-        const skins: Skin[] = [];
-        if ((header.animations?.length ?? 0) > 0 || (header.skins?.length ?? 0) > 0 || hasMorph) {
-            const rest: number[] = [];
-            const tmpP = new Vector3(), tmpQ = new Quaternion(), tmpS = new Vector3();
-            for (const n of header.nodes) {
-                if (n.matrix) {
-                    new Matrix4().fromArray(n.matrix).decompose(tmpP, tmpQ, tmpS);
-                    rest.push(tmpP.x, tmpP.y, tmpP.z, tmpQ.x, tmpQ.y, tmpQ.z, tmpQ.w, tmpS.x, tmpS.y, tmpS.z);
-                } else {
-                    const t = n.translation ?? [0, 0, 0], r = n.rotation ?? [0, 0, 0, 1], sc = n.scale ?? [1, 1, 1];
-                    rest.push(t[0], t[1], t[2], r[0], r[1], r[2], r[3], sc[0], sc[1], sc[2]);
-                }
-            }
-            skeleton = new Skeleton(header.nodes.map((n, i) => n.name || `node${i}`), header.nodes.map((n) => n.parent), rest);
-            for (const a of header.animations ?? []) {
-                const channels = a.channels.map((c) => ({
-                    node: c.node, path: c.path, step: c.interpolation === "step",
-                    times: new Float32Array(blob, blobOffset + c.timesOffset, c.keys),
-                    values: new Float32Array(blob, blobOffset + c.valuesOffset, c.keys * c.components),
+        for (const f of header.report.findings) {
+            console.warn(`[NV-ASSET-0004] ${header.source} [${f.code}] ${f.where}: ${f.message}`);
+        }
+        let flat: readonly GLTFPrimitive[] | undefined;
+        return {
+            get primitives() { return flat ??= primitives.flat(); },
+            validation: header.report.findings,
+            dependencies: externalFiles(url, header.externalUris ?? []),
+            assemble(mapPrimitive) {
+                const parts = mapPrimitive === undefined ? primitives : primitives.map(row => row.map(p => {
+                    try { return mapPart(p, mapPrimitive); }
+                    catch (cause) {
+                        const reason = cause instanceof Error ? cause.message : String(cause);
+                        const where = `${url} mesh ${p.meshIndex} primitive ${p.primitiveIndex}`;
+                        throw Object.assign(new NovaError("NV-ASSET-0001", `${where}: ${reason}`), {cause});
+                    }
                 }));
-                clips.push(new AnimationClip(skeleton, a.name, a.duration, channels));
-            }
-            for (const sk of header.skins ?? []) {
-                skins.push(new Skin(skeleton, sk.joints, new Float32Array(blob, blobOffset + sk.inverseBindOffset, sk.joints.length * 16)));
+                return assembleModel(baked, parts);
+            },
+        };
+    }
+}
+
+type Part = { name: string; geometry: BufferGeometry; material: Material };
+
+// Complete and validate the project step before allocating native animation state or updating live nodes.
+function mapPart(p: GLTFPrimitive, map: GLTFPrimitiveMap): Part {
+    const patch = map(p);
+    if (patch === null) return p;
+    if (!patch || typeof patch !== "object" || (patch.geometry === undefined && patch.material === undefined) ||
+        Object.keys(patch).some(k => k !== "geometry" && k !== "material")) throw new Error("return {geometry}, {material}, both or null");
+    const { geometry = p.geometry, material = p.material } = patch;
+    if (!(material instanceof Material)) throw new Error("expected a Material");
+    if (!(geometry instanceof BufferGeometry) || geometry instanceof DeformedGeometry) throw new Error("expected a bind BufferGeometry");
+    if (geometry !== p.geometry) {
+        if (p.morphCount && geometry.vertexCount !== p.geometry.vertexCount) throw new Error("morph targets require the original vertex count and order");
+        if (p.geometry.bakedSkin) {
+            const skin = geometry.bakedSkin;
+            if (!skin) throw new Error("skinned primitive needs joint influences");
+            if (p.jointLimit !== undefined && skin.requiredJoints > p.jointLimit)
+                throw new Error(`requires ${skin.requiredJoints} joints, smallest skin has ${p.jointLimit}`);
+        }
+        const { layoutErrors, issues } = auditGeometry(geometry);
+        if (layoutErrors.length) throw new Error(layoutErrors.join(", "));
+        for (const key of ["invalidPosition", "invalidIndex", "invalidNormal", "invalidUv"] as const) {
+            const issue = issues[key];
+            if (issue) throw new Error(`${key} at ${issue.unit} ${issue.first}`);
+        }
+    }
+    return { name: p.name, geometry, material };
+}
+
+// A shared getter keeps ordinary instancing free of traversal, copied mesh lists and per-instance accessors.
+class ModelInstance {
+    constructor(public scene: Group, public scenes: Group[], public animator: Animator | null) {}
+
+    get meshes(): Mesh[] {
+        const meshes: Mesh[] = [];
+        this.scene.traverse(o => { if (o instanceof Mesh) meshes.push(o); });
+        return meshes;
+    }
+}
+
+function assembleModel({header, blob, blobOffset}: ReturnType<typeof readBaked>, primitives: Part[][]): GLTF {
+    // Skeleton, clips and skins (only when the file animates or deforms something).
+    const hasMorph = header.meshes.some((m) => m.primitives.some((p) => (p.morphCount ?? 0) > 0));
+    let skeleton: Skeleton | null = null;
+    const clips: AnimationClip[] = [];
+    const skins: Skin[] = [];
+    if ((header.animations?.length ?? 0) > 0 || (header.skins?.length ?? 0) > 0 || hasMorph) {
+        const rest: number[] = [];
+        const tmpP = new Vector3(), tmpQ = new Quaternion(), tmpS = new Vector3();
+        for (const n of header.nodes) {
+            if (n.matrix) {
+                new Matrix4().fromArray(n.matrix).decompose(tmpP, tmpQ, tmpS);
+                rest.push(tmpP.x, tmpP.y, tmpP.z, tmpQ.x, tmpQ.y, tmpQ.z, tmpQ.w, tmpS.x, tmpS.y, tmpS.z);
+            } else {
+                const t = n.translation ?? [0, 0, 0], r = n.rotation ?? [0, 0, 0, 1], sc = n.scale ?? [1, 1, 1];
+                rest.push(t[0], t[1], t[2], r[0], r[1], r[2], r[3], sc[0], sc[1], sc[2]);
             }
         }
-        const morphOf = (meshIndex: number, p: BakedPrimitive, nodeIndex: number): MorphData | null => {
-            if (!p.morphCount) return null;
-            return {
-                deltas: new Float32Array(blob, blobOffset + p.morphOffset!, p.morphCount * p.vertexCount * 8), count: p.morphCount,
-                weights: header.meshes[meshIndex].weights ?? [], node: nodeIndex,
-            };
+        skeleton = new Skeleton(header.nodes.map((n, i) => n.name || `node${i}`), header.nodes.map((n) => n.parent), rest);
+        for (const a of header.animations ?? []) {
+            const channels = a.channels.map((c) => ({
+                node: c.node, path: c.path, step: c.interpolation === "step",
+                times: new Float32Array(blob, blobOffset + c.timesOffset, c.keys),
+                values: new Float32Array(blob, blobOffset + c.valuesOffset, c.keys * c.components),
+            }));
+            clips.push(new AnimationClip(skeleton, a.name, a.duration, channels));
+        }
+        for (const sk of header.skins ?? []) {
+            skins.push(new Skin(skeleton, sk.joints, new Float32Array(blob, blobOffset + sk.inverseBindOffset, sk.joints.length * 16)));
+        }
+    }
+    const morphOf = (meshIndex: number, p: BakedPrimitive, nodeIndex: number): MorphData | null => {
+        if (!p.morphCount) return null;
+        return {
+            deltas: new Float32Array(blob, blobOffset + p.morphOffset!, p.morphCount * p.vertexCount * 8), count: p.morphCount,
+            weights: header.meshes[meshIndex].weights ?? [], node: nodeIndex,
         };
+    };
 
-        const build = (): { scene: Group; scenes: Group[]; animator: Animator | null } => {
+    const build = () => {
         const animator = skeleton ? new Animator(skeleton, clips) : null;
         const skinnedMeshes: SkinnedMesh[] = [];
         // Hierarchy.
@@ -387,32 +527,12 @@ export class GLTFLoader {
         if (scenes.length === 0) scenes.push(new Group().add(...objects.filter((_, i) => header.nodes[i].parent < 0)));
         const root = scenes[header.scene] ?? scenes[0];
         for (const m of skinnedMeshes) root.add(m);
-        return { scene: root, scenes, animator };
-        };
-
-        for (const f of header.report.findings) {
-            console.warn(`[NV-ASSET-0004] ${header.source} [${f.code}] ${f.where}: ${f.message}`);
-        }
-        const first = build();
-        const result: GLTF = {
-            scene: first.scene, scenes: first.scenes, validation: header.report.findings, userData: { source: header.source, triangles: header.report.triangles },
-            skeleton, animations: clips, animator: first.animator, instantiate: () => { const b = build(); return { scene: b.scene, animator: b.animator }; },
-        };
-        const files = externalFiles(url, header.externalUris ?? []);
-        if (dependencies) dependencies.push(...files);
-        else {
-            const scale = this.scale, compress = this.compress;
-            const updateFiles = trackAsset("model", url, files, result, (gltf) => {
-                const loader = new GLTFLoader();
-                loader.scale = scale;
-                loader.compress = compress;
-                const next: string[] = [];
-                reloadModel(gltf, loader.parse(url, next));
-                updateFiles(next);
-            });
-        }
-        return result;
-    }
+        return new ModelInstance(root, scenes, animator);
+    };
+    return Object.assign(build(), {
+        validation: header.report.findings, userData: { source: header.source, triangles: header.report.triangles },
+        skeleton, animations: clips, instantiate: build,
+    });
 }
 
 // The cooker already parsed the container. Resolve URI paths relative to the model, not the working directory.
@@ -447,9 +567,10 @@ const structureOf = (root: Object3D): string => {
  * Moves the content of a freshly loaded model into the model the game holds (asset hot reload). When the node tree has the same shape (names, meshes, order) the
  * existing `Mesh`, `BakedGeometry` and `Material` objects are updated in place, so references to them stay valid; otherwise (nodes added or removed, skinned
  * meshes) the children of the scene `Group` are replaced, and the `Group` itself, with its place in your scene and your changes to its transform, stays.
+ * With a primitive mapping, swap resources as a unit. Project-owned replacements must never be overwritten.
  * `animator`, `skeleton` and `animations` are new objects after a reload: read them again from the `GLTF` (or from `onAssetReload`).
  */
-function reloadModel(old: GLTF, fresh: GLTF): void {
+function reloadModel(old: GLTF, fresh: GLTF, mapped: boolean): void {
     const same = !hasSkinnedMesh(old.scene) && !hasSkinnedMesh(fresh.scene) && structureOf(old.scene) === structureOf(fresh.scene);
     const keepScene = same ? old.scene : null;
     if (keepScene) {
@@ -465,6 +586,11 @@ function reloadModel(old: GLTF, fresh: GLTF): void {
                 o.scale.copy(f.scale);
             }
             if (o instanceof Mesh && f instanceof Mesh) {
+                if (mapped) {
+                    o.geometry = f.geometry;
+                    o.material = f.material;
+                    return;
+                }
                 if (o.geometry instanceof BakedGeometry && f.geometry instanceof BakedGeometry) o.geometry.replaceWith(f.geometry);
                 else o.geometry = f.geometry;
                 // A shared material may split into colored and uncolored variants on reload.

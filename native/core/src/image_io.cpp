@@ -1,12 +1,12 @@
 #include "nova/core/image_io.h"
 
-#include <process.h>
+#include <share.h>
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <bit>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <memory>
@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "nova/core/clock.h"
+#include "nova/core/file_io.h"
 #include "nova/core/log.h"
 #include "stb_image.h"
 
@@ -107,18 +108,95 @@ void pngChunk(std::vector<uint8_t>& out, const char* type, const std::vector<uin
     putBe32(out, crc32Of(out.data() + begin, 4 + body.size()));
 }
 
+// Ignore row padding, including on cropped readbacks. Alpha must be exact even for the last pixel.
+bool isOpaque(const uint8_t* src, size_t width, size_t height, size_t pitch) {
+    for (size_t y = 0; y < height; ++y) {
+        const auto* pixels = src + y * pitch;
+        for (size_t x = 0; x < width; ++x)
+            if (pixels[4 * x + 3] != 255)
+                return false;
+    }
+    return true;
+}
+
+struct FilterCosts {
+    int sub = 0, up = 0, average = 0, samples = 0;
+};
+
+// Estimate the signed byte residuals on at most 64 pixels. Limit the influence of isolated edges.
+FilterCosts filterCosts(const uint8_t* pixels, const uint8_t* above, size_t width, size_t channels) {
+    const auto cost = [](int diff) { return std::min(16, std::abs(static_cast<int8_t>(diff))); };
+    FilterCosts costs;
+    const size_t step = (width + 63) / 64;
+    for (size_t x = 0; x < width; x += step) {
+        for (size_t c = 0; c < channels; ++c) {
+            const size_t i = 4 * x + c;
+            const int value = pixels[i], left = x ? pixels[i - 4] : 0, up = above[i];
+            costs.sub += cost(value - left);
+            costs.up += cost(value - up);
+            costs.average += cost(value - (left + up) / 2);
+            ++costs.samples;
+        }
+    }
+    return costs;
+}
+
+// Short matches often cost more than literals on filtered images. Keep miniz's fast path for noise.
+bool useFilteredMatches(const uint8_t* src, size_t width, size_t height, size_t pitch, size_t channels) {
+    int sum = 0, samples = 0;
+    for (size_t y = 1; y < height; y += (height + 15) / 16) {
+        const auto* pixels = src + y * pitch;
+        const auto costs = filterCosts(pixels, pixels - pitch, width, channels);
+        sum += std::min({costs.sub, costs.up, costs.average});
+        samples += costs.samples;
+    }
+    // Sample up to 16 rows. Use filtered matches below half the maximum residual score.
+    return sum < 8 * samples;
+}
+
+void filterRow(uint8_t* line, const uint8_t* pixels, const uint8_t* above, size_t width, size_t channels) {
+    const auto costs = above ? filterCosts(pixels, above, width, channels) : FilterCosts{};
+    const size_t row = width * 4;
+    auto* dst = line + 1;
+    // Prefer Sub on close scores to keep patterns stable across rows, and always on the first row.
+    if (!above || 9 * costs.sub <= 10 * std::min(costs.up, costs.average)) {
+        line[0] = 1;
+        std::memcpy(dst, pixels, 4);
+        for (size_t i = 4; i < row; ++i) dst[i] = static_cast<uint8_t>(pixels[i] - pixels[i - 4]);
+    } else if (costs.up <= costs.average) {
+        line[0] = 2;
+        for (size_t i = 0; i < row; ++i) dst[i] = static_cast<uint8_t>(pixels[i] - above[i]);
+    } else {
+        line[0] = 3;
+        for (size_t i = 0; i < 4; ++i) dst[i] = static_cast<uint8_t>(pixels[i] - above[i] / 2);
+        for (size_t i = 4; i < row; ++i) dst[i] = static_cast<uint8_t>(pixels[i] - (pixels[i - 4] + above[i]) / 2);
+    }
+    // The predictors are channel-independent. Compact only after filtering at the source stride.
+    if (channels == 3) {
+        for (size_t x = 1; x < width; ++x) {
+            dst[3 * x] = dst[4 * x];
+            dst[3 * x + 1] = dst[4 * x + 1];
+            dst[3 * x + 2] = dst[4 * x + 2];
+        }
+    }
+}
+
 // One scanline of scratch per encoder. Keep IDAT in the final buffer even for incompressible frames.
 Result<std::vector<uint8_t>> encodeRows(uint32_t width, uint32_t height, const uint8_t* src, uint32_t pitch, bool pq) {
     const size_t row = width * (pq ? 6ull : 4ull);
     if (!src || !width || !height || width * 4ull > pitch || pitch > INT32_MAX || (height - 1ull) * pitch > INT32_MAX ||
         row + 1 > (INT32_MAX / 2) / height)
         return makeError(err::IO_1, "invalid PNG dimensions or row pitch, or filtered image exceeds 1 GiB - 1");
+    const size_t channels = (pq || isOpaque(src, width, height, pitch)) ? 3 : 4;
+    const size_t lineSize = width * channels * (pq ? 2 : 1) + 1;
     std::vector<uint8_t> out = {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a};
     std::vector<uint8_t> ihdr;
     putBe32(ihdr, width);
     putBe32(ihdr, height);
     if (pq)
         ihdr.insert(ihdr.end(), {16, 2, 0, 0, 0});
+    else if (channels == 3)
+        ihdr.insert(ihdr.end(), {8, 2, 0, 0, 0});
     else
         ihdr.insert(ihdr.end(), {8, 6, 0, 0, 0});
     pngChunk(out, "IHDR", ihdr);
@@ -133,8 +211,10 @@ Result<std::vector<uint8_t>> encodeRows(uint32_t width, uint32_t height, const u
         return 1;
     };
     auto compressor = std::make_unique_for_overwrite<tdefl_compressor>();
-    if (tdefl_init(compressor.get(), append, &out, TDEFL_WRITE_ZLIB_HEADER | TDEFL_GREEDY_PARSING_FLAG | 1) !=
-        TDEFL_STATUS_OKAY)
+    int flags = TDEFL_WRITE_ZLIB_HEADER | TDEFL_GREEDY_PARSING_FLAG | 1;
+    if (!pq && useFilteredMatches(src, width, height, pitch, channels))
+        flags |= TDEFL_FILTER_MATCHES;
+    if (tdefl_init(compressor.get(), append, &out, flags) != TDEFL_STATUS_OKAY)
         return makeError(err::IO_1, "cannot initialize PNG compression");
     std::vector<uint8_t> line(row + 1);
     for (size_t y = 0; y < height; ++y) {
@@ -150,12 +230,10 @@ Result<std::vector<uint8_t>> encodeRows(uint32_t width, uint32_t height, const u
                 }
             }
         } else {
-            line[0] = 1;  // PNG Sub, bytewise difference from the previous RGBA pixel.
-            std::memcpy(line.data() + 1, pixels, 4);
-            for (size_t x = 4; x < row; ++x) line[x + 1] = static_cast<uint8_t>(pixels[x] - pixels[x - 4]);
+            filterRow(line.data(), pixels, y ? pixels - pitch : nullptr, width, channels);
         }
         const bool last = y + 1 == height;
-        if (tdefl_compress_buffer(compressor.get(), line.data(), line.size(), last ? TDEFL_FINISH : TDEFL_NO_FLUSH) !=
+        if (tdefl_compress_buffer(compressor.get(), line.data(), lineSize, last ? TDEFL_FINISH : TDEFL_NO_FLUSH) !=
             (last ? TDEFL_STATUS_DONE : TDEFL_STATUS_OKAY))
             return makeError(err::IO_1, "cannot compress PNG scanline");
     }
@@ -167,7 +245,7 @@ Result<std::vector<uint8_t>> encodeRows(uint32_t width, uint32_t height, const u
 }
 
 Result<void> writeRows(const std::filesystem::path& path, uint32_t width, uint32_t height, const uint8_t* src,
-                       uint32_t pitch, bool pq, PngTiming* timing) {
+                       uint32_t pitch, bool pq, PngTiming* timing, PngStore* store) {
     if (auto r = ensureParent(path); !r)
         return r;
     const auto start = nowNs();
@@ -175,42 +253,75 @@ Result<void> writeRows(const std::filesystem::path& path, uint32_t width, uint32
     if (!png)
         return png.error();
     const auto encoded = nowNs();
-    // Live consumers may open the final name immediately. Only expose a complete, closed PNG.
-    static std::atomic_uint64_t sequence{0};
-    auto pending = path;
-    pending += "." + std::to_string(_getpid()) + "." + std::to_string(sequence.fetch_add(1)) + ".tmp";
-    std::FILE* out = nullptr;
-    if (_wfopen_s(&out, pending.c_str(), L"wbx") != 0)
-        return makeError(err::IO_1, "cannot stage PNG " + path.string());
-    const auto& data = png.value();
-    const auto written = std::fwrite(data.data(), 1, data.size(), out);
-    const bool closed = std::fclose(out) == 0;
-    std::error_code ec;
-    if (closed && written == data.size())
-        std::filesystem::rename(pending, path, ec);
-    if (!closed || written != data.size() || ec) {
-        const auto detail = ec ? ": " + ec.message() : "";
-        std::filesystem::remove(pending, ec);
-        return makeError(err::IO_1, "cannot write PNG " + path.string() + detail);
+    PngTiming stats;
+    auto published = store ? store->publish(path, png.value(), stats) : publishBytes(path, png.value(), true);
+    if (timing) {
+        stats.encodeNs = encoded - start;
+        stats.writeNs = nowNs() - encoded;
+        *timing = stats;
     }
-    if (timing)
-        *timing = {encoded - start, nowNs() - encoded};
-    return {};
+    return published;
 }
 }  // namespace
+
+Result<void> PngStore::publish(const std::filesystem::path& path, std::span<const uint8_t> png, PngTiming& timing) {
+    // The IDAT checksum immediately precedes IEND. It selects a slot, never proves equality.
+    if (png.size() < 16)
+        return publishBytes(path, png, true);
+    const auto checksum = png.last(16);
+    const auto slot = (static_cast<size_t>(checksum[2]) * 256 + checksum[3]) % files_.size();
+    // Do not expose an unwritten candidate to another worker. Unrelated slots can publish in parallel.
+    std::lock_guard lock(locks_[slot % locks_.size()]);
+    auto& other = files_[slot];
+    auto share = [&](std::span<const uint8_t> bytes) {
+        if (other.empty() || other == path || other.parent_path() != path.parent_path())
+            return false;
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(other, ec)))
+            return false;
+        // A non-sharing writer or a temporarily unavailable file only costs a missed link.
+        std::unique_ptr<std::FILE, decltype(&std::fclose)> file(_wfsopen(other.c_str(), L"rb", _SH_DENYWR),
+                                                                std::fclose);
+        if (!file)
+            return false;
+        std::array<uint8_t, 32768> block;
+        while (!bytes.empty()) {
+            const auto n = std::min(block.size(), bytes.size());
+            if (std::fread(block.data(), 1, n, file.get()) != n || std::memcmp(block.data(), bytes.data(), n) != 0)
+                return false;
+            bytes = bytes.subspan(n);
+        }
+        if (std::fgetc(file.get()) != EOF || std::ferror(file.get()))
+            return false;
+        std::filesystem::create_hard_link(other, path, ec);
+        if (ec)
+            ++timing.skipped;
+        return !ec;
+    };
+    if (share(png)) {
+        timing.sharedBytes = png.size();
+        timing.shared = 1;
+        return {};
+    }
+    if (auto r = publishBytes(path, png, true); !r)
+        return r;
+    other = path;
+    return {};
+}
 
 Result<std::vector<uint8_t>> encodePng(uint32_t width, uint32_t height, const uint8_t* rgba, uint32_t rowPitchBytes) {
     return encodeRows(width, height, rgba, rowPitchBytes, false);
 }
 
 Result<void> writePng(const std::filesystem::path& path, uint32_t width, uint32_t height, const uint8_t* rgba,
-                      uint32_t rowPitchBytes, PngTiming* timing) {
-    return writeRows(path, width, height, rgba, rowPitchBytes, false, timing);
+                      uint32_t rowPitchBytes, PngTiming* timing, PngStore* store) {
+    return writeRows(path, width, height, rgba, rowPitchBytes, false, timing, store);
 }
 
 Result<void> writePngHdr10(const std::filesystem::path& path, uint32_t width, uint32_t height, const uint32_t* rgb10a2,
                            uint32_t rowPitchBytes) {
-    return writeRows(path, width, height, reinterpret_cast<const uint8_t*>(rgb10a2), rowPitchBytes, true, nullptr);
+    return writeRows(path, width, height, reinterpret_cast<const uint8_t*>(rgb10a2), rowPitchBytes, true, nullptr,
+                     nullptr);
 }
 
 Result<void> writeExrHalf(const std::filesystem::path& path, uint32_t width, uint32_t height, const uint16_t* rgba,

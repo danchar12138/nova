@@ -267,7 +267,7 @@ module.exports = function compile(ts, input, rootPath, references) {
                     if (!typeUsers.has(target.name)) typeUsers.set(target.name, new Set());
                     typeUsers.get(target.name).add(row.name);
                 }
-                if (decl && ts.isTypeAliasDeclaration(decl) && !isHidden(decl) && !visited.has(decl) &&
+                if (decl && (ts.isTypeAliasDeclaration(decl) || ts.isInterfaceDeclaration(decl)) && !isHidden(decl) && !visited.has(decl) &&
                     !roots.has(name) && !seen.has(name)) {
                     const source = decl.getSourceFile();
                     const file = path.relative(rootPath, source.fileName).replace(/\\/g, "/");
@@ -275,9 +275,10 @@ module.exports = function compile(ts, input, rootPath, references) {
                         if (result.length === 8) { truncated = true; return; }
                         visited.add(decl);
                         const line = source.getLineAndCharacterOfPosition(decl.getStart(source)).line + 1;
-                        const text = declarationHeader(decl).replace(/^export /, "");
+                        const text = (ts.isInterfaceDeclaration(decl) ? decl.getText(source) : declarationHeader(decl)).replace(/^export /, "");
                         result.push({name, source:file, line, ...(text.length <= 400 ? {signature:text} : {truncated:true})});
-                        visit(decl.type);
+                        if (ts.isInterfaceDeclaration(decl)) ts.forEachChild(decl,visit);
+                        else visit(decl.type);
                     }
                 }
             }

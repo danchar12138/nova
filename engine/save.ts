@@ -8,7 +8,6 @@
 // The files are plain text: open them to see or edit the state while developing (an edited file fails the checksum unless you
 // delete the "checksum" member).
 
-import { native } from "nova-native";
 import { NovaError } from "./errors";
 import * as fs from "./fs";
 
@@ -62,7 +61,7 @@ export class SaveGames {
     write(slot: string, data: unknown): void {
         const body = JSON.stringify(data);
         const file = `{"format":1,"version":${this.version},"checksum":"${checksum(body)}","data":${body}}`;
-        native.fsWrite(this.path(slot), new TextEncoder().encode(file));
+        fs.writeFile(this.path(slot), file);
     }
 
     /** True when the save slot exists (检查存档), even if its contents are invalid. */

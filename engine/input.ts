@@ -93,7 +93,7 @@ export class Gamepad {
     _button(name: string, isDown: boolean): void {
         this.connected = true;
         if (isDown) { if (!this.buttons.has(name)) this.justPressed.add(name); this.buttons.add(name); }
-        else { this.buttons.delete(name); this.justReleased.add(name); }
+        else if (this.buttons.delete(name)) this.justReleased.add(name);
     }
     /** Engine internal: an axis event. */
     _axis(name: string, value: number): void { this.connected = true; this.axes.set(name, value); }
@@ -101,28 +101,34 @@ export class Gamepad {
 
 const pads: Gamepad[] = [];
 const padOf = (index: number): Gamepad => (pads[index] ??= new Gamepad());
-const pressedButtons = new Set<number>();
+type Sources = string | readonly string[];
+interface AxisBinding { negative?: Sources; positive?: Sources; pad?: string }
+const sourcesOf = (value: Sources = []): string[] => typeof value === "string" ? [value] : [...value];
 
-interface AxisBinding { negative: string[]; positive: string[]; pad?: string }
+const actions = new Map<string, { sources: string[]; held: boolean; pressed: boolean; released: boolean }>();
+const axisBindings = new Map<string, { negative: string[]; positive: string[]; pad?: string }>();
 
-const actionSources = new Map<string, string[]>();
-const axisBindings = new Map<string, AxisBinding>();
-
-/** A source: a key name, "mouse:1".."mouse:3", or "pad:<button>" (any controller) / "pad0:<button>". */
-function sourceHeld(source: string, edge: boolean): boolean {
+function isHeld(source: string): boolean {
     const lower = source.toLowerCase();
-    if (lower.startsWith("mouse:")) return (edge ? pressedButtons : buttonsDown).has(Number(lower.slice(6)));
-    if (lower.startsWith("pad")) {
-        const colon = lower.indexOf(":");
-        const which = lower.slice(3, colon);
-        const button = lower.slice(colon + 1);
-        const test = (p: Gamepad | undefined): boolean => (p ? (edge ? p.wasPressed(button) : p.isDown(button)) : false);
-        return which === "" ? pads.some(test) : test(pads[Number(which)]);
+    if (lower.startsWith("mouse:")) return buttonsDown.has(Number(lower.slice(6)));
+    if (lower.startsWith("pad") && lower.includes(":")) {
+        const colon = lower.indexOf(":"), which = lower.slice(3, colon), button = lower.slice(colon + 1);
+        return which === "" ? pads.some(p => p.isDown(button)) : !!pads[Number(which)]?.isDown(button);
     }
-    return keyState(edge ? pressed : down, source);
+    return keyState(down, source);
 }
-const isHeld = (source: string): boolean => sourceHeld(source, false);
-const isPressed = (source: string): boolean => sourceHeld(source, true);
+
+// Fold individual transitions in order, including a complete tap between two draws.
+function updateActions(): void {
+    for (const action of actions.values()) {
+        const held = action.sources.some(isHeld);
+        if (held !== action.held) {
+            if (held) action.pressed = true;
+            else action.released = true;
+            action.held = held;
+        }
+    }
+}
 
 // Text input of the window (SDL delivers typed text and IME composition only while it is on): on while the script asked for it (`input.textInput`) or a UI text field has the focus.
 let manualText = false;
@@ -216,33 +222,39 @@ export const input = {
     },
     /** Input actions: names bound to keys, mouse buttons and controller buttons, and axes bound to key pairs or controller sticks. */
     actions: {
-        /** Rebind an action to a key, mouse or gamepad button at runtime (修改按键绑定). Replace all sources with key names ("Space"), "mouse:1", "pad:a" (any controller) or "pad0:a".
+        /** Rebind an action to a key, mouse or gamepad button at runtime (修改按键绑定). Pass a name or a list. Rebinding adopts current held state without edges, [] unbinds. Use keys ("Space"), "mouse:1", "pad:a" (any controller) or "pad0:a".
          *
          * @effect 重新绑定后，按下新指定的键盘键、鼠标键或手柄按钮都能触发同一动作。After rebinding, any of the chosen keys, mouse buttons or gamepad buttons can trigger the same action.
          */
-        bind(action: string, sources: string[]): void {
-            actionSources.set(action, sources);
+        bind(action: string, sources: Sources): void {
+            const copy = sourcesOf(sources);
+            if (!copy.length) actions.delete(action);
+            else actions.set(action, { sources: copy, held: copy.some(isHeld), pressed: false, released: false });
         },
         /** A snapshot of the current button sources, in binding order, or [] when unbound.
          * Format device labels in the project; read again after rebinding.
          * @example const hint = input.actions.sources("jump").join(" / ");
          */
         sources(action: string): string[] {
-            return actionSources.get(action)?.slice() ?? [];
+            return actions.get(action)?.sources.slice() ?? [];
         },
-        /** Binds an axis: `negative` and `positive` are sources that read -1 and +1; `pad` is a controller axis name ("leftx") that is added. */
+        /** Binds an axis: `negative` and `positive` take a name or list and read -1 and +1 (missing sides read 0); `pad` is a controller axis name ("leftx") that is added. */
         bindAxis(axis: string, binding: AxisBinding): void {
-            axisBindings.set(axis, binding);
+            axisBindings.set(axis, { negative: sourcesOf(binding.negative), positive: sourcesOf(binding.positive), pad: binding.pad });
         },
         /** True while any source of the action is held. */
         down(action: string): boolean {
-            return (actionSources.get(action) ?? []).some(isHeld);
+            return actions.get(action)?.held ?? false;
         },
-        /** True in the frame in which a source of the action went down.
+        /** True on the first down edge across all bound devices. Additional holds do not retrigger.
          * @effect 绑定鼠标按钮后，只在按下瞬间触发动作，按住不连发。A bound mouse button triggers the action on the down edge only.
          */
         pressed(action: string): boolean {
-            return (actionSources.get(action) ?? []).some(isPressed);
+            return actions.get(action)?.pressed ?? false;
+        },
+        /** True on the frame the last held source releases across all bound devices. A same-frame tap sets both edges. */
+        released(action: string): boolean {
+            return actions.get(action)?.released ?? false;
         },
         /** The value of a bound axis in -1..1: key pairs read -1, 0 or +1; the controller stick value is added; the sum is clamped. */
         axis(axis: string): number {
@@ -268,25 +280,25 @@ function setPointer(event: Extract<InputEvent, { type: "mouse_move" | "mouse_but
 }
 
 /**
- * Engine internal: applies the events of a new frame (JSON array text) and resets the per-frame state.
+ * Starts an input frame with ordered events or a JSON array. Clears edges and deltas, preserving held state. The host calls this before frame callbacks.
  *
  * @example
- * beginInputFrame(JSON.stringify([{ type: "key", key: "w", down: true }]));   // a test feeds the events of one frame
+ * beginInputFrame([{ type: "key", key: "w", down: true }]);   // a test feeds the events of one frame
  * console.log(input.isDown("w"));   // true
  */
-export function beginInputFrame(eventsJson: string): void {
+export function beginInputFrame(eventsJson: string | readonly InputEvent[]): void {
     pressed.clear();
     released.clear();
     modifierPressed.clear();
     modifierReleased.clear();
-    pressedButtons.clear();
+    for (const action of actions.values()) action.pressed = action.released = false;
     for (const p of pads) p?._frame();
     mouseState.dx = 0;
     mouseState.dy = 0;
     mouseState.wheelX = 0;
     mouseState.wheelY = 0;
     if (!eventsJson || eventsJson === "[]") return;
-    const events = JSON.parse(eventsJson) as InputEvent[];
+    const events = typeof eventsJson === "string" ? JSON.parse(eventsJson) as InputEvent[] : eventsJson;
     for (const event of events) {
         switch (event.type) {
             case "key": {
@@ -296,10 +308,7 @@ export function beginInputFrame(eventsJson: string): void {
                 if (event.down) {
                     if (!down.has(key)) pressed.add(key);
                     down.add(key);
-                } else {
-                    down.delete(key);
-                    released.add(key);
-                }
+                } else if (down.delete(key)) released.add(key);
                 if (group) {
                     const held = keyState(down, group);
                     if (held && !wasHeld) modifierPressed.add(group);
@@ -315,7 +324,7 @@ export function beginInputFrame(eventsJson: string): void {
                 break;
             case "mouse_button":
                 if (event.x !== undefined && event.y !== undefined) setPointer(event);
-                if (event.down) { if (!buttonsDown.has(event.button)) pressedButtons.add(event.button); buttonsDown.add(event.button); }
+                if (event.down) buttonsDown.add(event.button);
                 else buttonsDown.delete(event.button);
                 break;
             case "gamepad_button":
@@ -329,6 +338,7 @@ export function beginInputFrame(eventsJson: string): void {
                 mouseState.wheelY += event.y;
                 break;
         }
+        if (event.type === "key" || event.type === "mouse_button" || event.type === "gamepad_button") updateActions();
         for (const listener of [...listeners]) listener(event);
     }
 }

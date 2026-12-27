@@ -44,6 +44,31 @@ def replace_same_metadata(path, content):
 
 
 class RecordAudio(unittest.TestCase):
+    def test_overlap_uses_measured_resolution_and_duration(self):
+        media = record.media_process
+        self.assertFalse(media.overlaps(64 * 64, 50000))
+        self.assertFalse(media.overlaps(720 * 360, 1799))
+        self.assertTrue(media.overlaps(720 * 360, 1800))
+        self.assertTrue(media.overlaps(1920 * 1080, 480))
+        self.assertFalse(media.overlaps(1920 * 1080, 479))
+
+    def test_publish_retries_transient_directory_lock_and_preserves_competing_output(self):
+        with TemporaryDirectory() as folder:
+            stage, target = (Path(folder).resolve() / name for name in ('media', 'record'))
+            stage.mkdir()
+            busy = PermissionError('enumeration')
+            busy.winerror = 5
+            with patch.object(Path, 'rename', side_effect=[busy, busy, None]) as move, patch.object(record.time, 'sleep'):
+                record.publish_capture(stage, target)
+                self.assertEqual(move.call_count, 3)
+            with patch.object(Path, 'rename', side_effect=busy), patch.object(record.time, 'sleep', side_effect=lambda _: target.mkdir()):
+                with self.assertRaises(FileExistsError):
+                    record.publish_capture(stage, target)
+            self.assertTrue(stage.exists() and target.exists())
+            target.rmdir()
+            record.publish_capture(stage, target)
+            self.assertTrue(target.exists() and not stage.exists())
+
     def setUp(self):
         temp = TemporaryDirectory(prefix='回放-')
         self.addCleanup(temp.cleanup)
@@ -1389,7 +1414,8 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
     def test_auto_encoder_thresholds_come_from_actual_image_size_and_total_work(self):
         folder = self.root / 'media'
         folder.mkdir()
-        for w, h, n, expected in [(1280,720,1200,False), (1920,1080,479,False), (1920,1080,480,True),
+        for w, h, n, expected in [(1280,720,1200,False), (720,360,1799,False), (720,360,1800,True),
+                                  (1920,1080,479,False), (1920,1080,480,True),
                                   (1920,1080,636,True), (3840,2160,119,False), (3840,2160,120,True), (2560,1440,300,True)]:
             Image.new('RGB', (w,h)).save(folder / 'frame-0001.png')
             with patch.object(record.media_process, 'run_media', side_effect=OSError('started')) as start:

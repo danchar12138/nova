@@ -18,7 +18,7 @@ from pathlib import Path
 from . import media_process, record_audio
 from .assessment import run_coverage, technical_assessment
 
-from .common import EXIT_ENV, EXIT_ERROR, EXIT_USAGE, REPO, log, progress, summary
+from .common import EXIT_ENV, EXIT_ERROR, EXIT_USAGE, REPO, log, progress, rename_new, summary
 from .engine_run import default_seed, exe_path, run_engine
 from .project_inputs import file_digest
 
@@ -271,7 +271,7 @@ def encode_mp4(out, fps, audio_path=None, *, live=None, mux_only=False):
     return str(target), (proc.stderr.strip() or proc.stdout.strip())[:300], media
 
 
-RESERVED = set('pixel headless hot ctl shots shots-dir mix run-dir autoshot deterministic'.split())
+RESERVED = set('pixel headless hot ctl shots shots-dir share-shots mix run-dir autoshot deterministic'.split())
 RECOVER_HELP = ('Roll back interrupted publication and finish verified retry receipts. For pending_captures use '
                 'rerun_args from frame 1 with current project code and saved replay inputs. For pending_encodes use '
                 'retry_args to finish a saved mix, mux closed video with WAV or encode from PNG without replay. Changed audio is blocked. Active attempts are skipped.')
@@ -282,18 +282,24 @@ RECOVER_FIELDS = dict(recovered='rolled-back publications', confirmed_retries='c
 RESULT_FIELDS = dict(manifest='attempt or published capture JSON', video='MP4 when encoded, see media for verification',
                      media='timing, verification, capture_s including sheet, prepare_frames_s, mix_review_s, sdr_png_bytes, '
                            'encoder, pipeline_requested and actual pipeline, encode_progress/decode_progress, encode_s (remaining after capture and mix), decode_s, '
-                           'video_encode_s (first ready PNG through video completion including waits), capture_overlap_s, mux_s, temporary_video_bytes',
+                           'video_encode_s (first ready PNG through video completion including waits), capture_overlap_s, mux_s, temporary_video_bytes, '
+                           'storage_active, shared_frames, shared_png_bytes (logical byte savings), sharing_skipped',
                      dir='capture directory', audio='offline mix when available', mix_signal='float mix before quantization: nonzero, silent, no-mixer or not-requested. See audio.pcm_signal for WAV and media.decoded_signal for MP4',
                      lastCallbackFailure='script failure if observed', rerun_args='repeat from frame 1',
                      retry_args='retry closed inputs', resume_from='next retry stage after an encode failure', full_recording_args='encode from a fresh full run')
-EXTRA = {'pipeline': 'auto|serial|overlap', 'audio': 'auto|1|0', 'audio-checks': 'FILE', 'probe': 'FIRST:LAST:STEP', 'retry': 'NAME', 'fps': 'uint:1..1000'}
+SHARE_FROM = 600
+EXTRA = {'storage': 'auto|separate', 'pipeline': 'auto|serial|overlap', 'audio': 'auto|1|0', 'audio-checks': 'FILE', 'probe': 'FIRST:LAST:STEP', 'retry': 'NAME', 'fps': 'uint:1..1000'}
 DEFAULT_AUDIO = 'auto'
 CAPTURE_IDLE_TIMEOUT = 300
 MIX_SPEEDS = ('1', 'max')
 BINDINGS = {'frames': dict(required_unless=['retry', 'recover']),
-            'fps': dict(default=record_audio.FPS),
+            'fps': dict(default=record_audio.FPS, requires_audio_off_if_other_than=record_audio.FPS),
+            'speed': dict(with_mix=MIX_SPEEDS),
+            'storage': dict(default='auto', min_frames=SHARE_FROM,
+                            description='Share byte-identical PNGs within a long recording via hard links. Replace instead of editing in place. Use separate for independent files.'),
             'pipeline': dict(default='auto', native_overlap_min_frame_pixels=media_process.MIN_FRAME_PIXELS,
-                             native_overlap_min_total_pixels=media_process.MIN_TOTAL_PIXELS),
+                             native_overlap_min_total_pixels=media_process.MIN_TOTAL_PIXELS,
+                             or_long_sequence=dict(min_frame_pixels=media_process.LONG_FRAME_PIXELS, min_frames=media_process.LONG_SEQUENCE)),
             'probe': dict(description='抽帧。Save selected PNGs in .nova/probe separately from full recording. '
                                       'No MP4. Audio follows the full simulation interval.', requires=['frames'],
                           fps=record_audio.FPS),
@@ -309,8 +315,10 @@ MIX_CONTRACT = (f"Mix requires fps={record_audio.FPS}, speed={'|'.join(MIX_SPEED
 HELP = (f'Default audio={DEFAULT_AUDIO} mixes an initialized AudioSystem, 1 requires it, 0 forces silence. '
         f'{MIX_CONTRACT} Up to {record_audio.STEP} stereo sample frames per step are reused. Capture fills the remainder. '
         f'pipeline=auto overlaps native H.264 encoding without FFmpeg at >= {media_process.MIN_FRAME_PIXELS} pixels/frame '
-        f'and >= {media_process.MIN_TOTAL_PIXELS} total (first PNG x frames). '
+        f'and >= {media_process.MIN_TOTAL_PIXELS} total (first PNG x frames), or >= {media_process.LONG_FRAME_PIXELS} pixels/frame '
+        f'and >= {media_process.LONG_SEQUENCE} frames. '
         'overlap forces native encoding. With audio=auto or 1 it reads each PNG for recovery and may retain temporary video. serial waits for capture. '
+        f'storage=auto shares identical PNGs by hard link within a full recording from {SHARE_FROM} frames. Use storage=separate to edit in place. '
         'Full recording writes PNG, SDR MP4 (BT.709, 4:2:0, odd dimensions repeat the last column or row) and capture.json, '
         'plus WAV and embedded AAC with mixing. Probe writes samples only. Use recover after interruption. '
         'retry=NAME verifies saved audio bytes against the measured mix. Changed frames or video force PNG encoding. Restore changed audio or record again. '
@@ -414,11 +422,11 @@ def publish_capture(stage, target):
     if target.resolve() != target or stage.resolve() != stage:
         raise ValueError('expected unlinked recording directories')
     if not target.exists():
-        stage.rename(target)
+        rename_new(stage, target)
         return
     if target.name.startswith('record-failed-'):
         target.rmdir()  # empty, privately allocated by this attempt
-        stage.rename(target)
+        rename_new(stage, target)
         return
     if target.name not in ('record', 'probe') or stage.parent.parent != target.parent or stage.name != 'media':
         raise ValueError('expected a local recording stage and destination')
@@ -728,8 +736,17 @@ def prepare_saved_mix(folder, plan, data):
             src.rename(target)
     data.update(scope='encode-only', mix=mix, mix_signal=mix['mix_signal'])
     data['timings']['mix_review_s'] = round(time.monotonic() - started, 3)
-    del data['checks'], data['mix_stamp']
+    raw_stamp = data.pop('mix_stamp')
+    del data['checks']
     save_plan(plan, data)
+    # The durable encode-only checkpoint now depends exclusively on the measured WAV.
+    raw = folder / 'mix.f32'
+    try:
+        checked_wav(inputs, mix)
+        if raw.resolve() == raw and content_stamp(raw) == raw_stamp:
+            raw.unlink()
+    except (OSError, ValueError) as exc:
+        log(f'keeping temporary float mix: {exc}')
     return mix
 
 
@@ -937,6 +954,10 @@ def capture(rest, destination):
             if not path.is_relative_to(project) or not path.is_file():
                 raise ValueError('entry needs a local project file')
     probe = 'probe' in opts
+    storage = opts.get('storage', 'auto')
+    if storage not in EXTRA['storage'].split('|'):
+        raise ValueError('expected storage=auto|separate')
+    share = storage == 'auto' and not probe and frames >= SHARE_FROM
     pipeline = opts.get('pipeline', 'auto')
     if pipeline not in EXTRA['pipeline'].split('|') or (probe and pipeline != 'auto'):
         raise ValueError('expected pipeline=auto|serial|overlap for full recordings only')
@@ -1011,8 +1032,11 @@ def capture(rest, destination):
         log(f'capturing {len(selected)} images over {frames} frames, audio={mode}, pending {plan.relative_to(project).as_posix()}')
         try:
             live = None
+            if share:
+                passthrough.append('share-shots=1')
             if overlap:
-                live = jobs.enter_context(media_process.LiveVideo(mp4, stage, fps, frames, auto=pipeline == 'auto', may_mux=audio))
+                live = jobs.enter_context(media_process.LiveVideo(mp4, stage, fps, frames, auto=pipeline == 'auto',
+                                                                  may_mux=audio))
             with progress('capture', capture_progress):
                 rc, result, err = run_engine(project, ['headless=1', 'hot=0', 'ctl=0', *default_seed(passthrough),
                                                       f'shots={start}:{end}:{step}:frame', 'shots-dir=' + stage.relative_to(project).as_posix(),
@@ -1136,6 +1160,11 @@ def capture(rest, destination):
                 jobs.close()  # Stop readers before moving any capture directory, including on early WAV rejection.
             except KeyboardInterrupt:
                 return summary('record', 'interrupted', 130, scope='mux-only' if live and live.mux_input else 'encode-only', manifest=str(plan), retry_args=retry_args)
+        if share:
+            actual = (capture_stats or {}).get('storage') or {}
+            timings.update(storage_active=actual.get('active', False), shared_frames=actual.get('shared_frames', 0),
+                           shared_png_bytes=actual.get('shared_png_bytes', 0), sharing_skipped=actual.get('sharing_skipped', 0),
+                           edit='Shared PNGs are immutable evidence. Replace a file to edit one frame, or use storage=separate.')
         if not probe and not video:
             # A failed or unverifiable bitstream must not look like a finished recording.
             (stage / 'video.mp4').unlink(missing_ok=True)

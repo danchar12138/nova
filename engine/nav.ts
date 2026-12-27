@@ -112,6 +112,48 @@ export interface Path {
     length: number;
 }
 
+/** Displacement in the initial root frame (metres, +Z forward) and accumulated yaw (radians, +Z toward +X). */
+export interface TrajectorySample { x: number; z: number; yaw: number }
+
+/** Sample a world polyline at nondecreasing travel distances in metres, from points[0] with the supplied
+ * initial yaw in radians. Measures 3D length like {@link Physics.sweepPath}, returns local horizontal motion.
+ * Holds at the end. Turns follow the shortest angle between successive headings, including skipped corners.
+ * At a corner use the incoming heading. Zero travel and vertical segments preserve the previous heading.
+ * @example const trajectory = pathTrajectory(route.points, yaw, db.horizon.map(t => distanceAt(t)));
+ * const match = matcher.search({ speed, trajectory });
+ */
+export function pathTrajectory(points: readonly Vec3[], yaw: number, distances: readonly number[]): TrajectorySample[] {
+    if (!points.length || !Number.isFinite(yaw)) throw new RangeError("path trajectory needs an origin and finite yaw");
+    for (const p of points) {
+        if (p.length !== 3 || !p.every(Number.isFinite) || !Number.isFinite(Math.fround(p[0])) ||
+            !Number.isFinite(Math.fround(p[1])) || !Number.isFinite(Math.fround(p[2])))
+            throw new RangeError("expected finite path XYZ triples within float32 range");
+    }
+    const origin = points[0]!, c = Math.cos(yaw), s = Math.sin(yaw);
+    let end = 0, length = 0, dx = 0, dz = 0, heading = yaw, angle = 0, segment = 0;
+    const result: TrajectorySample[] = [];
+    for (const d of distances) {
+        if (!Number.isFinite(d) || d < (distances[result.length - 1] ?? 0))
+            throw new RangeError("path distances must be finite, nonnegative and nondecreasing");
+        while (end < d && segment + 1 < points.length) {
+            const a = points[segment]!, b = points[++segment]!;
+            dx = b[0] - a[0]; dz = b[2] - a[2];
+            length = Math.hypot(dx, b[1] - a[1], dz);
+            end += length;
+            if (dx || dz) {
+                const next = Math.atan2(dx, dz), delta = next - heading;
+                angle += Math.atan2(Math.sin(delta), Math.cos(delta));
+                heading = next;
+            }
+        }
+        const back = length ? Math.max(0, (end - d) / length) : 0;
+        const x = points[segment]![0] - origin[0] - dx * back;
+        const z = points[segment]![2] - origin[2] - dz * back;
+        result.push({ x: c * x - s * z, z: s * x + c * z, yaw: angle });
+    }
+    return result;
+}
+
 // Detour filters candidate polygon bounds. The closest point on a diagonal can still be outside the box.
 function within(point: Vec3, snap: Vec3, extents: Vec3): boolean {
     return snap.every((x,i) => Math.abs(x - Math.fround(point[i])) <= Math.fround(extents[i]));

@@ -8,9 +8,12 @@ import { touchMaterialsUsing, trackAsset } from "./hot";
 /** Block compression request of a loader: true = by policy (BC7 for images of at least 256 x 256 texels with sides that are multiples of 4), false = never, or a format to force. */
 export type CompressOption = boolean | "bc7" | "bc5" | "bc4";
 
+type ImageRequest = "hdr" | { srgb: boolean; compress: CompressOption };
+
 // Fills `t` from the image file `url`: the cooked block-compressed mip chain when the policy (or the forced format) compresses it, otherwise the decoded pixels.
-function fillTexture(t: Texture, url: string, srgb: boolean, compress: CompressOption): void {
-    if (compress !== false && !/\.hdr$/i.test(url)) {
+function fillTexture(t: Texture, url: string, request: ImageRequest): void {
+    if (request !== "hdr" && request.compress !== false && !/\.hdr$/i.test(url)) {
+        const { srgb, compress } = request;
         const format = compress === true ? "auto" : compress;
         const use = compress === "bc5" ? "normal" : compress === "bc4" ? "mask" : srgb ? "color" : "data";
         const cooked = native.imageCook(url, use, srgb, format);
@@ -26,6 +29,7 @@ function fillTexture(t: Texture, url: string, srgb: boolean, compress: CompressO
     }
     const image = native.imageDecode(url);
     if (!image.width || !image.height) throw new Error(`could not decode ${url}`);
+    if (request === "hdr" && !image.hdr) throw new NovaError("NV-ASSET-0001", `HDRLoader: '${url}' is not an HDR image`);
     t.data = image.hdr ? new Float32Array(image.data!) : new Uint8Array(image.data!);
     t.width = image.width;
     t.height = image.height;
@@ -34,10 +38,22 @@ function fillTexture(t: Texture, url: string, srgb: boolean, compress: CompressO
     t.needsUpdate = true;
 }
 
-// Decodes `url` again into an existing texture (hot reload): the Texture object stays, its pixels and size change and the renderer uploads it again.
-function reloadTexture(t: Texture, url: string, srgb: boolean, compress: CompressOption): void {
-    fillTexture(t, url, srgb, compress);
-    touchMaterialsUsing(t);
+// Capture the file contract at load time. Validate a replacement before touching the live texture.
+function loadTexture(url: string, request: ImageRequest, onLoad?: (t: Texture) => void): Texture {
+    const t = new Texture();
+    fillTexture(t, url, request);
+    t.name = t.source = url;
+    t.colorSpace = request !== "hdr" && request.srgb ? "srgb" : "linear";
+    if (request === "hdr") {
+        t.mapping = "equirectangular";
+        t.generateMipmaps = false;
+    } else if (request.compress === "bc5") t.mipContent = "normal";
+    trackAsset("texture", url, [], t, tex => {
+        fillTexture(tex, url, request);
+        touchMaterialsUsing(tex);
+    });
+    onLoad?.(t);
+    return t;
 }
 
 /**
@@ -61,16 +77,7 @@ export class TextureLoader {
 
     load(url: string, onLoad?: (t: Texture) => void): Texture {
         const compress = this.compress, srgb = compress === "bc5" ? false : this.srgb;
-        const t = new Texture(null, 1, 1, "rgba8");
-        fillTexture(t, url, srgb, compress);
-        t.name = url;
-        t.source = url;
-        t.colorSpace = srgb ? "srgb" : "linear";
-        if (compress === "bc5") t.mipContent = "normal";
-        t.needsUpdate = true;
-        trackAsset("texture", url, [], t, (tex) => reloadTexture(tex, url, srgb, compress));
-        onLoad?.(t);
-        return t;
+        return loadTexture(url, {srgb, compress}, onLoad);
     }
     async loadAsync(url: string): Promise<Texture> {
         return this.load(url);
@@ -129,7 +136,8 @@ export function compressTexture(texture: Texture, options: CompressTextureOption
 }
 
 /**
- * Loads a Radiance `.hdr` image as an equirectangular environment map (RGBA32F, linear).
+ * Loads a Radiance RGBE (`.hdr`) panorama as a linear RGBA32F equirectangular environment map.
+ * Rejects non-HDR images on initial load and hot reload. A failed replacement leaves the last pixels intact.
  *
  * @effect 把载入的全景图用于环境照明时，图中的亮区会从对应方向照亮物体。When the loaded panorama lights the scene, its bright regions illuminate objects from the corresponding directions.
  * @example
@@ -137,29 +145,9 @@ export function compressTexture(texture: Texture, options: CompressTextureOption
  */
 export class HDRLoader {
     load(url: string, onLoad?: (t: Texture) => void): Texture {
-        const image = native.imageDecode(url);
-        if (!image.width || !image.height) throw new Error(`could not decode ${url}`);
-        if (!image.hdr) throw new Error(`HDRLoader: '${url}' is not an HDR image`);
-        const t = new Texture(new Float32Array(image.data!), image.width, image.height, "rgba32f");
-        t.name = url;
-        t.source = url;
-        t.colorSpace = "linear";
-        t.mapping = "equirectangular";
-        t.generateMipmaps = false;
-        t.needsUpdate = true;
-        trackAsset("texture", url, [], t, (tex) => reloadTexture(tex, url, false, false));
-        onLoad?.(t);
-        return t;
+        return loadTexture(url, "hdr", onLoad);
     }
     async loadAsync(url: string): Promise<Texture> {
         return this.load(url);
     }
 }
-
-/**
- * Three.js name of {@link HDRLoader}.
- *
- * @example
- * scene.environment = new RGBELoader().load("env/studio.hdr");   // the same as HDRLoader
- */
-export const RGBELoader = HDRLoader;

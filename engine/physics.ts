@@ -252,7 +252,8 @@ export interface PhysicsOptions extends WorldDesc {
 
 /** The physics world. One per game; creating a new one replaces the previous one. */
 export class Physics {
-    private readonly bodies = new Map<number, RigidBody>();
+    // One shared description per batch until a particular body is observed. Bulk reads never wrap it.
+    private readonly bodies = new Map<number, RigidBody | { motion: MotionType; userData: number; object?: never }>();
     private readonly contactListeners = new Set<(contact: Contact) => void>();
     private readonly unsubscribe: Array<() => void> = [];
     private recordBuffer: Uint8Array;
@@ -295,24 +296,41 @@ export class Physics {
 
     /**
      * Creates many bodies that share one shape and material. `transforms` holds 7 numbers per body (x y z qx qy qz qw).
-     * Returns the handles in the same order; use `physics.bulkRead` to read poses back. Bodies created this way have no
-     * `RigidBody` object (use `body(id)` when you need one). Mutable refitMesh requires separate addBody calls.
+     * Returns handles in input order. One map entry per handle shares the batch motion and userData.
+     * Contacts, hits, overlaps and {@link body} create the same RigidBody on first access. {@link bulkRead}
+     * does not allocate wrappers. To link objects individually or use refitMesh, use {@link addBody}.
      */
     addBodies(options: BodyOptions, transforms: Float32Array): Uint32Array {
-        const { object: _object, ...desc } = options;
-        void _object;
-        const ids = native.physicsCreateBodies(desc, transforms);
-        return Uint32Array.from(ids);
+        if (!this.active) throw new NovaError("NV-HANDLE-0001", "cannot add bodies to a disposed physics world");
+        if (options.object) throw new RangeError("use addBody to link an individual object");
+        const ids = Uint32Array.from(native.physicsCreateBodies(options, transforms));
+        const batch = { motion: options.motion ?? "dynamic", userData: options.userData ?? 0 };
+        for (const id of ids) this.bodies.set(id, batch);
+        return ids;
     }
 
-    /** The `RigidBody` for a handle returned by `addBodies` or an event (wraps it on first use). */
-    body(id: number, motion: MotionType = "dynamic"): RigidBody {
-        let b = this.bodies.get(id);
-        if (!b) {
-            b = new RigidBody(this, id, motion, 0, undefined);
-            this.bodies.set(id, b);
+    private resolveBody(id: number): RigidBody | undefined {
+        const entry = this.bodies.get(id);
+        if (!entry || entry instanceof RigidBody) return entry;
+        const body = new RigidBody(this, id, entry.motion, entry.userData, undefined);
+        this.bodies.set(id, body);
+        return body;
+    }
+
+    /** Resolve a body handle. Motion and userData come from creation. For a handle created directly
+     * through the native API specify its motion (default dynamic). A conflicting motion is an error. */
+    body(id: number, motion?: MotionType): RigidBody {
+        if (!this.active) throw new NovaError("NV-HANDLE-0001", "cannot resolve a body in a disposed physics world");
+        const body = this.resolveBody(id);
+        if (body) {
+            if (motion !== undefined && motion !== body.motion)
+                throw new RangeError(`body ${id} has motion '${body.motion}', received '${motion}'`);
+            return body;
         }
-        return b;
+        const state = native.physicsBodyState(id);
+        const external = new RigidBody(this, id, motion ?? "dynamic", state.userData ?? 0, undefined);
+        this.bodies.set(id, external);
+        return external;
     }
 
     /** Removes a body. See {@link RigidBody.remove} for sleeping neighbours. */
@@ -376,8 +394,8 @@ export class Physics {
     private dispatch(e: ContactEvent): void {
         const contact: Contact = {
             kind: e.kind as Contact["kind"],
-            a: this.bodies.get(e.a ?? 0),
-            b: this.bodies.get(e.b ?? 0),
+            a: this.resolveBody(e.a ?? 0),
+            b: this.resolveBody(e.b ?? 0),
             point: (e.point ?? [0, 0, 0]) as Vec3,
             normal: (e.normal ?? [0, 0, 0]) as Vec3,
             speed: e.speed ?? 0,
@@ -422,7 +440,7 @@ export class Physics {
 
     private toHit(h: RayHit): Hit | null {
         if (!h.hit) return null;
-        return { body: this.bodies.get(h.body ?? 0), ...(h.triangle !== undefined && h.triangle >= 0 ? { triangle:h.triangle } : {}), distance: h.distance ?? 0, point: (h.point ?? [0, 0, 0]) as Vec3, normal: (h.normal ?? [0, 1, 0]) as Vec3 };
+        return { body: this.resolveBody(h.body ?? 0), ...(h.triangle !== undefined && h.triangle >= 0 ? { triangle:h.triangle } : {}), distance: h.distance ?? 0, point: (h.point ?? [0, 0, 0]) as Vec3, normal: (h.normal ?? [0, 1, 0]) as Vec3 };
     }
 
     /** Closest hit of a ray; `layerMask` has bit n set for layer n (default: all layers). Sensors are ignored. */
@@ -475,7 +493,7 @@ export class Physics {
     overlapSphere(center: Vec3, radius: number, layerMask = 0xffff): RigidBody[] {
         const out: RigidBody[] = [];
         for (const id of native.physicsOverlapSphere(center, radius, layerMask)) {
-            const b = this.bodies.get(id);
+            const b = this.resolveBody(id);
             if (b) out.push(b);
         }
         return out;

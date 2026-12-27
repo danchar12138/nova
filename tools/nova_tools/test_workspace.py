@@ -19,7 +19,7 @@ class WorkspaceTests(unittest.TestCase):
             runtime.mkdir()
             (runtime / "ENGINE-GUIDE.md").write_text("canonical guide", encoding="utf-8")
             project = Path(root) / "project"
-            instantiate("blank", project, engine=Path("../nova"))
+            instantiate("blank", project, paired=True, engine=Path("../nova"))
             config = (project / "tsconfig.json").read_text(encoding="utf-8")
             self.assertIn("../nova/engine/tsconfig.base.json", config)
             self.assertEqual({p.name for p in project.iterdir()}, {"nova.json", "tsconfig.json", "src", "ENGINE-GUIDE.md"})
@@ -208,6 +208,9 @@ class WorkspaceBuilds(unittest.TestCase):
         self.dev.touch()
         (self.root / 'VERSION').write_bytes(b'1.2.3')
         (self.root / 'ENGINE-GUIDE.md').write_bytes(b'guide')
+        (self.root / 'sdk').mkdir()
+        (self.root / release.GAME_RULES).write_bytes(b'game')
+        (self.root / 'AGENTS.md').write_bytes(b'maintenance')
         self.checked = []
 
         def inspect(root, config):
@@ -233,10 +236,20 @@ class WorkspaceBuilds(unittest.TestCase):
         self.enterContext(patch.object(cmd_workspace, 'inspect_build', side_effect=inspect))
         self.enterContext(patch.object(cmd_workspace, 'restore'))
         self.enterContext(patch.object(cmd_workspace, 'check_runtime', return_value={}))
-        tree = ''.join(f'100644 blob a\t{name}\0' for name in ('VERSION', 'ENGINE-GUIDE.md'))
+        tree = ''.join(f'100644 blob a\t{name}\0' for name in ('VERSION', 'ENGINE-GUIDE.md', 'AGENTS.md', release.GAME_RULES))
         self.enterContext(patch.object(cmd_workspace, 'git', return_value=tree))
         self.enterContext(patch.object(cmd_workspace, 'baseline', side_effect=lambda stage: (stage / '.git').mkdir()))
-        self.enterContext(patch('nova_tools.onboarding.guide_entry', return_value='guide'))
+
+    def test_game_rules_replace_maintenance_and_follow_workspace_root(self):
+        self.invoke()
+        self.assertEqual((self.target / 'AGENTS.md').read_bytes(), b'game')
+        self.assertFalse((self.target / 'nova/AGENTS.md').exists())
+        self.assertFalse((self.target / 'nova/ENGINE-GUIDE.md').exists())
+        self.assertEqual((self.target / 'project/ENGINE-GUIDE.md').read_bytes(), b'guide')
+        self.assertFalse((self.target / 'project/AGENTS.md').exists())
+        self.assertFalse((self.target / 'nova/sdk/AGENTS.md').exists())
+        self.assertEqual(json.loads((self.target / 'nova/SDK.json').read_bytes())['files']['AGENTS.md'],
+                         release.file_digest(self.target / 'AGENTS.md'))
 
     def invoke(self, *options, expected=0):
         with redirect_stdout(StringIO()) as out:

@@ -3,9 +3,11 @@
 //
 //   const s = new Synth();
 //   const tone = s.mul(s.osc("saw", s.add(220, s.mul(s.osc("sine", 5), 4))), s.adsr({ attack: 0.01, decay: 0.2, sustain: 0.4, release: 0.3, hold: 0.5 }));
-//   const sound = audio.createSound(s.render(s.lowpass(tone, 1800), 1.2), s.sampleRate, 1, "lead");
+//   s.writeWav(".nova/lead.wav", s.lowpass(tone, 1800), 1.2);
 //   const wet = convolve(samples, roomImpulse(physics, [0, 1.5, 0], [3, 1.6, 2]));      // the sound as heard in the room
 
+import { writeWav, type PcmAudio, type WavFile, type WavWriteOptions } from "./audio";
+import { NovaError } from "./errors";
 import type { Physics, Vec3 } from "./physics";
 
 /** A value that is constant (a number) or comes from another node. */
@@ -20,6 +22,7 @@ export type SynthInput = number | SynthNode;
  * const samples = s.render(tone, 0.5);
  */
 export abstract class SynthNode {
+    private lastRender?: symbol;
     private lastSample = -1;
     private lastValue = 0;
     constructor(protected readonly synth: Synth) {}
@@ -27,13 +30,15 @@ export abstract class SynthNode {
     protected abstract compute(): number;
     /** Output at the sample being rendered (memoized: a node used twice is computed once). */
     value(): number {
-        if (this.lastSample !== this.synth.sample) {
+        // Frame zero can follow frame zero after a one-frame render or a failed attempt.
+        if (this.lastSample !== this.synth.sample || this.lastRender !== this.synth["activeRender"]) {
+            this.lastRender = this.synth["activeRender"];
             this.lastSample = this.synth.sample;
             this.lastValue = this.compute();
         }
         return this.lastValue;
     }
-    protected read(v: SynthInput): number { return typeof v === "number" ? v : v.value(); }
+    protected read(v: SynthInput): number { return this.synth.read(v); }
 }
 
 type Wave = "sine" | "square" | "saw" | "triangle";
@@ -154,13 +159,27 @@ class Reverb extends SynthNode {
 
 /** The synthesis graph and its clock. */
 export class Synth {
+    private activeRender?: symbol;
     /** Sample being rendered and the time of it in seconds (read by nodes). */
     sample = 0;
     get time(): number { return this.sample / this.sampleRate; }
-    constructor(readonly sampleRate = 48000) {}
+    /** Positive integer sample rate in Hz. WAV output supports 8000..384000 Hz. */
+    constructor(readonly sampleRate = 48000) {
+        if (!Number.isSafeInteger(sampleRate) || sampleRate <= 0) {
+            throw new NovaError("NV-AUDIO-0001", `Synth requires a positive integer sampleRate in Hz, got ${sampleRate}`);
+        }
+    }
 
-    /** Value of an input (a number or a node) at the current sample. */
-    read(v: SynthInput): number { return typeof v === "number" ? v : v.value(); }
+    private checkNode(node: SynthNode): void {
+        if (!(node instanceof SynthNode) || node["synth"] !== this) throw new NovaError("NV-AUDIO-0001", "Expected a node from this Synth");
+    }
+
+    /** Value of an input (a number or a node from this graph) at the current sample. */
+    read(v: SynthInput): number {
+        if (typeof v === "number") return v;
+        this.checkNode(v);
+        return v.value();
+    }
 
     /** Oscillator; `frequency` may be a node (vibrato, FM). */
     osc(wave: Wave, frequency: SynthInput): SynthNode { return new Osc(this, wave, frequency); }
@@ -197,13 +216,45 @@ export class Synth {
     /** Soft clipper (tanh), for drive and to keep the peak below 1. */
     softClip(src: SynthInput, drive = 1): SynthNode { return new Func(this, () => Math.tanh(this.read(src) * drive)); }
 
-    /** Renders `seconds` of the node's output (mono samples). The clock restarts at zero. */
+    /** Renders mono Float32 samples. Positive seconds must round to at least one frame and under 4 GiB of PCM.
+     * The clock restarts at zero. Node state such as oscillator phase persists, including after errors.
+     * Inside a custom node use {@link read} to evaluate the same graph without restarting its clock. */
     render(node: SynthNode, seconds: number): Float32Array {
-        const n = Math.max(1, Math.round(seconds * this.sampleRate));
-        const out = new Float32Array(n);
-        for (this.sample = 0; this.sample < n; this.sample++) out[this.sample] = node.value();
-        this.sample = 0;
-        return out;
+        if (this.activeRender) throw new NovaError("NV-AUDIO-0001", "Synth.render cannot restart the active graph. Use Synth.read inside a node");
+        const n = Number.isFinite(seconds) ? Math.round(seconds * this.sampleRate) : 0;
+        if (n < 1 || n * Float32Array.BYTES_PER_ELEMENT > 0xffffffff) {
+            throw new NovaError("NV-AUDIO-0001", `Synth.render requires positive seconds rounding to at least one frame and under 4 GiB of PCM, got ${seconds} s at ${this.sampleRate} Hz`);
+        }
+        this.checkNode(node);
+        let out: Float32Array;
+        try { out = new Float32Array(n); } catch { throw new NovaError("NV-AUDIO-0001", `Synth.render cannot allocate ${n} mono frames`); }
+        this.activeRender = Symbol();
+        try {
+            for (this.sample = 0; this.sample < n; this.sample++) {
+                out[this.sample] = node.value();
+                if (!Number.isFinite(out[this.sample])) throw new NovaError("NV-AUDIO-0001", `Synth.render nonfinite sample at frame ${this.sample}`);
+            }
+            return out;
+        } finally {
+            this.sample = 0;
+            this.activeRender = undefined;
+        }
+    }
+
+    /** Renders once, keeping the mono format and Hz with the editable samples for {@link encodeWav} or {@link writeWav}.
+     * @example const pcm = s.renderPcm(node, 0.5); pcm.samples[0] = 0; writeWav(".nova/edited.wav", pcm); */
+    renderPcm(node: SynthNode, seconds: number): PcmAudio {
+        return { samples: this.render(node, seconds), sampleRate: this.sampleRate, channels: 1 };
+    }
+
+    /** Renders a node directly to a standalone mono PCM16 WAV under `.nova/` or `saves/` without a mixer.
+     * Duration in seconds rounds to whole frames. Requires 8000..384000 Hz and finite samples in [-1, 1].
+     * Existing files require `overwrite: true`. To edit first, pass {@link renderPcm} output to the standalone `writeWav`.
+     * @effect 将合成节点的声音单独保存为可播放的 WAV 文件。Save synthesized audio without video or a sound device.
+     * @example const file = s.writeWav(".nova/take.wav", node, 0.5);
+     */
+    writeWav(path: string, node: SynthNode, seconds: number, options?: WavWriteOptions): WavFile {
+        return writeWav(path, () => this.renderPcm(node, seconds), options);
     }
 }
 

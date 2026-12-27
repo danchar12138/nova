@@ -126,22 +126,39 @@ def availability(row):
     return 'declared'
 
 
-def build_map(lookup, discovery_rows, names=(), *, all_members=False):
+def build_map(lookup, discovery_rows, names=(), *, all_members=False, project=None):
     """Let the caller select operations, then verify exact identities against this checkout."""
     names = list(dict.fromkeys(names))
     tools = {}
-    result = dict(mode='map', scope='Declarations only. Check constraints before use. No runtime validation.',
-                  next={'discover':['api','discover','-h','--json']})
+    result = dict(mode='map', scope='Static declarations only', next={})
     try:
         for row in discovery_rows():
             tools[row['name']] = row
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         result.update(status='partial', tools_error=str(exc)[:240])
     try:
-        result.update(lookup('', outline=dict(names=names, all=all_members)))
+        result.update(lookup('', outline=dict(names=names, all=all_members), **({'project':str(project)} if project else {})))
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         result.update(status='partial', reason=str(exc)[:240], unresolved=names)
+    if project:
+        import json
+        refs = result.pop('references', {'status':'unavailable'})
+        try:
+            spec = json.loads((project / 'nova.json').read_text(encoding='utf8'))
+            entry = spec.get('entry', 'src/main.ts') if isinstance(spec, dict) else None
+            if not isinstance(entry, str) or not entry or not (project / entry).is_file():
+                raise ValueError('check nova.json and the configured entry')
+            refs['entry'] = entry
+        except (OSError, ValueError) as exc:
+            refs.update(status='partial', config_error=str(exc)[:180])
+        if refs.get('status') != 'ok':
+            result['status'] = 'partial'
+            result['next']['check'] = ['check', str(project)]
+        if refs.get('omitted'):
+            result['next']['uses'] = ['api','--project',str(project),'--all']
+        result['project'] = dict(root=str(project), scope='First static use per declaration in tsconfig, including unexecuted code', **refs)
     if not names:
+        result['next'].update(config=['api','nova.json'], discover=['api','discover','-h','--json'])
         cli = {}
         for name,row in tools.items():
             if row['kind'] == 'error' or row.get('qualified_only'):
@@ -152,9 +169,9 @@ def build_map(lookup, discovery_rows, names=(), *, all_members=False):
             cli.setdefault('setting',[]).extend(name for name in settings if name not in tools)
         result['tools'] = {kind:' '.join(items) for kind,items in cli.items()}
         result['tool_scope'] = 'Shared runtime options listed once under run. Use command help for all options.'
-        result['expand'] = 'api map ROOT ... → members including inherited. api map NAME ... → exact contracts and tool help. api batch ROOT.member ... → full declarations.'
+        result['expand'] = 'api NAME for detail, api NAME ... to compare, api batch NAME ... for full declarations.'
         if not all_members:
-            result['next']['all'] = ['api','map','--all']
+            result['next']['all'] = ['api','--all']
         else:
             result['shared'] = 'Shared declarations shown once. shared_with lists other owners, not interchangeable types. Expand a root for exact membership.'
         return result
@@ -166,7 +183,11 @@ def build_map(lookup, discovery_rows, names=(), *, all_members=False):
         for name in routes:
             row = tools[name]
             result.setdefault('contracts',{}).setdefault(name, {k:row[k] for k in
-                ('kind','source','line','summary','signature') if row.get(k)})
+                ('kind','source','line','summary','signature','constraints') if row.get(k)})
+    if 'same_member' in result:
+        alternatives = {n:v for n,v in result.pop('same_member').items() if n not in tools}
+        if alternatives:
+            result['same_member'] = alternatives
     missing = [n for n in result.pop('unresolved',[]) if n not in tools]
     if missing:
         result['unresolved'] = missing
@@ -240,8 +261,8 @@ def discover_content(data, origin, lookup, *, preview=False):
         raise ValueError('expected a UTF-8 text task of at most 1 MiB')
     from itertools import islice
     pieces = list(islice(segments(data.decode('utf-8-sig')), 33 if preview else None))
-    result = dict(mode='discover', task=origin, items=[], next={'map': ['api', 'map']},
-                  scope='Local suggestions only. Split goals and constraints yourself. Inspect api map for missing or conflicting operations.')
+    result = dict(mode='discover', task=origin, items=[], next={'map': ['api']},
+                  scope='Local suggestions only. Split goals and constraints yourself. Inspect api for missing or conflicting operations.')
     if preview and len(pieces) > 32:
         result['truncated'] = True
         pieces = pieces[:32]
@@ -253,7 +274,7 @@ def discover_content(data, origin, lookup, *, preview=False):
                               for hit in item.get('implementation',[]) if hit.get('availability') == 'declared'
                               and hit.get('source','').startswith('engine/')))
     if roots:
-        result['next']['expand'] = ['api','map',*roots[:5]]
+        result['next']['expand'] = ['api',*roots[:5]]
     # This is a lexical coverage check, not an assertion that a goal was fulfilled.
     states = {item['status'] for item in result['items']}
     gaps = result.get('unresolved_clauses') or result.get('effect_window_limited') or states & {'no-match', 'ambiguous'}
@@ -378,6 +399,9 @@ def evaluate(path, lookup):
             raise ValueError(f'case {index}: missing text')
         pieces = list(segments(case['text']))
         groups = case.get('expected')
+        forbidden = case.get('forbidden', [])
+        if not isinstance(forbidden, list) or any(not isinstance(n, str) or not n.strip() for n in forbidden):
+            raise ValueError(f'case {index}: forbidden must list exact names')
         if not pieces or not isinstance(groups, list) or any(
                 not isinstance(g, list) or not g or any(not isinstance(n, str) or not n.strip() for n in g) for g in groups):
             raise ValueError(f'case {index}: expected searchable text and an array of nonempty name groups')
@@ -385,22 +409,24 @@ def evaluate(path, lookup):
     started = time.monotonic()
     resolve_tasks(tasks, lookup)
     elapsed = round(time.monotonic()-started, 3)
-    hits = total = complete = negatives = false_positives = 0
+    hits = total = complete = negatives = false_positives = violations = 0
     results = []
     for index, (case, (_, result, _)) in enumerate(zip(cases, tasks), 1):
         groups = case['expected']
         names = list(dict.fromkeys(card['name'] for item in result['items']
                                    for key in ('implementation', 'suggestions') for card in item.get(key, [])))[:5]
         missing = [g for g in groups if not set(g).intersection(names)]
+        conflicting = [n for n in names if n in case.get('forbidden', ())]
+        violations += bool(conflicting)
         if groups:
             total += len(groups)
             hits += len(groups) - len(missing)
-            complete += not missing
+            complete += not missing and not conflicting
         else:
             negatives += 1
             false_positives += bool(names)
-        results.append(dict(case=index, candidates=names, missing=missing, negative=not groups))
+        results.append(dict(case=index, candidates=names, missing=missing, conflicts=conflicting, negative=not groups))
     return dict(mode='evaluate', scope='retrieval only: first 5 unique implementation and suggestion names',
                 semantic=tasks[0][1].get('semantic', {'status':'unused'}), batch_seconds=elapsed,
                 goals=total, hits=hits, positive_cases=len(cases)-negatives, complete=complete,
-                negatives=negatives, false_positives=false_positives, cases=results)
+                negatives=negatives, false_positives=false_positives, violations=violations, cases=results)

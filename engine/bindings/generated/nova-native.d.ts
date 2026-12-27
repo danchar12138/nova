@@ -933,10 +933,10 @@ export interface Native {
   /** True when the path exists (and is inside the sandbox). */
   fsExists(path: string): boolean;
   /**
-   * Writes a file under <project>/.nova/ or <project>/saves/, creating directories.
+   * Publishes closed bytes under .nova/ or saves/, creating directories. Set overwrite=false to refuse an existing file.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  fsWrite(path: string, data: ArrayBufferView | ArrayBuffer): void;
+  fsWrite(path: string, data: ArrayBufferView | ArrayBuffer, overwrite: boolean): void;
   /**
    * Names of the entries of a directory (directories end with '/').
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.

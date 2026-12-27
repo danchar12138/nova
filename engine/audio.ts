@@ -15,6 +15,8 @@
 import { native } from "nova-native";
 import type { SourceInfo } from "nova-native";
 import { isDeterministic } from "./app";
+import { NovaError } from "./errors";
+import { exists, writeFile } from "./fs";
 import type { Physics, Vec3 } from "./physics";
 import type { Camera } from "./scene";
 import { trackAsset } from "./assets/hot";
@@ -467,15 +469,123 @@ export class AudioSystem {
         }
     }
 
-    /** Mixes offline stereo frames interleaved L,R. During `nova record` the native tap reuses these samples
-     * before any project postprocessing. Render up to 800 frames per simulation step at 60 Hz. The recorder
+    /** Mixes a positive integer count of offline stereo frames interleaved L,R (under 4 GiB of PCM).
+     * During `nova record` the native tap reuses these samples before any project postprocessing.
+     * Render up to 800 frames per simulation step at 60 Hz. The recorder
      * fills any remainder. Inspect audio_usage.capture_fill_frames, or pass audio=0 for independent clocks. */
     render(frames: number): Float32Array {
+        if (!Number.isInteger(frames) || frames < 1 || frames * 2 * Float32Array.BYTES_PER_ELEMENT > 0xffffffff) {
+            throw new NovaError("NV-AUDIO-0001", `AudioSystem.render requires positive integer frames and under 4 GiB of stereo PCM, got ${frames}`);
+        }
         const out = new Float32Array(frames * 2);
         const n = native.audioRender(frames, out);
         this.mixed += n;
         return out.subarray(0, n * 2);
     }
+
+    /** Advances the offline mixer once like {@link render}, keeping the stereo format with the editable samples.
+     * @example writeWav(".nova/mix.wav", () => audio.renderPcm(4800)); */
+    renderPcm(frames: number): PcmAudio {
+        return { samples: this.render(frames), sampleRate: this.sampleRate, channels: 2 };
+    }
+}
+
+/** Editable PCM for {@link encodeWav} and {@link writeWav}. One frame contains one sample per channel. */
+export interface PcmAudio {
+    /** Mono or interleaved L,R samples. PCM16 export requires finite values in [-1, 1]. */
+    samples: Float32Array;
+    /** Frames per second (Hz). Nova sound files support integers from 8000 to 384000. */
+    sampleRate: number;
+    /** 1 for mono, 2 for stereo. */
+    channels: 1 | 2;
+}
+
+/** Existing WAV files are protected unless the caller explicitly requests replacement. */
+export interface WavWriteOptions {
+    /** Replace the destination after successful encoding. Default false. */
+    overwrite?: boolean;
+}
+
+/** The actual file written by {@link writeWav}. Frame count and duration use the supplied PCM view. */
+export interface WavFile {
+    path: string;
+    sampleRate: number;
+    channels: 1 | 2;
+    frames: number;
+    seconds: number;
+    /** Total bytes including the 44-byte RIFF header. */
+    byteLength: number;
+}
+
+/** Encodes mono or stereo PCM as little-endian signed PCM16 WAV bytes without writing a file.
+ * Rounds sample × 32768 to the nearest integer (+1 maps to 32767). No gain, resampling or dither.
+ * NV-AUDIO-0001 rejects incomplete or empty frames, nonfinite values and peaks outside [-1, 1].
+ * Allocates 44 + 2 × samples.length bytes in addition to the input. RIFF sizes must fit uint32.
+ * @example const bytes = encodeWav(synth.renderPcm(node, 0.25));
+ */
+export function encodeWav(pcm: PcmAudio): Uint8Array {
+    const fail = (reason: string): never => { throw new NovaError("NV-AUDIO-0001", "encodeWav " + reason); };
+    const { samples, sampleRate, channels } = pcm ?? {};
+    if (!(samples instanceof Float32Array)) return fail("requires Float32Array samples");
+    if (!Number.isInteger(sampleRate) || sampleRate < 8000 || sampleRate > 384000) {
+        return fail(`requires an integer sampleRate of 8000..384000 Hz, got ${sampleRate}`);
+    }
+    if (channels !== 1 && channels !== 2) return fail(`requires channels 1 (mono) or 2 (stereo), got ${channels}`);
+    if (!samples.length || samples.length % channels) return fail(`requires complete frames, got ${samples.length} samples for ${channels} channels`);
+    const size = samples.length * 2;
+    if (36 + size > 0xffffffff) return fail("exceeds the 32-bit RIFF size limit");
+    let bytes: Uint8Array;
+    try { bytes = new Uint8Array(44 + size); } catch { return fail(`cannot allocate ${44 + size} bytes`); }
+    const view = new DataView(bytes.buffer);
+    const tag = (offset: number, text: string): void => {
+        for (let i = 0; i < text.length; i++) bytes[offset + i] = text.charCodeAt(i);
+    };
+    tag(0, "RIFF");
+    view.setUint32(4, 36 + size, true);
+    tag(8, "WAVEfmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true); // WAVE_FORMAT_PCM
+    view.setUint16(22, channels, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * channels * 2, true);
+    view.setUint16(32, channels * 2, true);
+    view.setUint16(34, 16, true);
+    tag(36, "data");
+    view.setUint32(40, size, true);
+    for (let i = 0; i < samples.length; i++) {
+        const value = samples[i]!;
+        if (!Number.isFinite(value) || Math.abs(value) > 1) return fail(`samples[${i}] is ${value}, expected a finite value in [-1, 1]`);
+        view.setInt16(44 + 2 * i, Math.min(32767, Math.round(value * 32768)), true);
+    }
+    return bytes;
+}
+
+/** Writes a standalone PCM16 WAV (单独导出音频) under `.nova/` or `saves/` via the project file system.
+ * Pass edited samples or a producer called once after the destination check. See {@link encodeWav} for limits.
+ * Refuses existing files unless `overwrite` is true. Publication also refuses a concurrent writer. A late I/O error cannot rewind the producer.
+ * @example
+ * const pcm = synth.renderPcm(node, 0.25);
+ * pcm.samples = convolve(pcm.samples, impulse);
+ * const file = writeWav("saves/take.wav", pcm);
+ */
+export function writeWav(path: string, source: PcmAudio | (() => PcmAudio), options: WavWriteOptions = {}): WavFile {
+    const fail = (reason: string): never => { throw new NovaError("NV-IO-0001", `writeWav '${path}' ${reason}`); };
+    if (typeof path !== "string" || !/\.wav$/i.test(path) || /[\x00-\x1f<>:"|?*]/.test(path)) return fail("requires a .wav file path");
+    const parts = path.split(/[\\/]/);
+    if ((parts[0] !== ".nova" && parts[0] !== "saves") || parts.some(p => !p || /[. ]$/.test(p))) {
+        throw new NovaError("NV-ASSET-0002", `writeWav '${path}' requires a relative path under .nova/ or saves/ without traversal`);
+    }
+    if (!options || typeof options !== "object" || Array.isArray(options) || Object.keys(options).some(k => k !== "overwrite") ||
+        (options.overwrite !== undefined && typeof options.overwrite !== "boolean")) {
+        return fail("accepts only a boolean overwrite option");
+    }
+    const overwrite = options.overwrite === true;
+    if (!overwrite && exists(path)) fail("already exists. Choose another path or pass { overwrite: true }");
+    const { samples, sampleRate, channels } = (typeof source === "function" ? source() : source) ?? {};
+    const bytes = encodeWav({ samples, sampleRate, channels });
+    writeFile(path, bytes, { overwrite });
+    const frames = samples.length / channels;
+    return { path, sampleRate, channels, frames, seconds: frames / sampleRate, byteLength: bytes.length };
 }
 
 /** Root-mean-square level of the left and right channel of interleaved stereo samples (tests and tools).

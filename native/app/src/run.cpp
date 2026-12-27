@@ -637,6 +637,7 @@ int runProject(const std::vector<std::string>& args) {
     // The CLI batch owns one sheet. Its last ordered callback hands the complete grid to the game thread.
     const bool batch = options.hasShots && options.headless && !ctlServer && !hdr && !options.autoshot &&
                        options.shotsEvery == 1 && !options.shotsDir.empty();
+    auto sharedPngs = batch && options.shareShots ? std::make_unique<PngStore>() : nullptr;
     ContactSheet batchSheet(batch ? captures.front()->count : 0);
     Result<void> sheetStatus;
     auto frameLabel = [](uint64_t frame) { return std::format("F{}", frame); };
@@ -683,6 +684,9 @@ int runProject(const std::vector<std::string>& args) {
                 captured.copyNs += shot.copyNs;
                 captured.png.encodeNs += worker.png.encodeNs;
                 captured.png.writeNs += worker.png.writeNs;
+                captured.png.shared += worker.png.shared;
+                captured.png.sharedBytes += worker.png.sharedBytes;
+                captured.png.skipped += worker.png.skipped;
             }
             captured.workerNs += worker.totalNs;
             captured.waitNs += waitNs;
@@ -735,12 +739,13 @@ int runProject(const std::vector<std::string>& args) {
             std::error_code ec;
             shot.result.files.push_back(std::filesystem::absolute(path, ec));
             shot.laterSubmission = laterSubmission;
-            shot.write =
-                std::async(std::launch::async, [file = path, pixels = std::move(image)]() mutable -> Result<PngResult> {
+            shot.write = std::async(
+                std::launch::async,
+                [file = path, pixels = std::move(image), store = sharedPngs.get()]() mutable -> Result<PngResult> {
                     PngTiming timing;
                     const auto start = nowNs();
-                    auto written =
-                        writePng(file, pixels.width, pixels.height, pixels.rgba.data(), pixels.width * 4, &timing);
+                    auto written = writePng(file, pixels.width, pixels.height, pixels.rgba.data(), pixels.width * 4,
+                                            &timing, store);
                     if (!written)
                         return written.error();
                     return PngResult{timing, nowNs() - start, std::move(pixels)};
@@ -978,6 +983,12 @@ int runProject(const std::vector<std::string>& args) {
                                           {"first_without_sdr_blit", frameOrNull(captured.firstWithoutSdr)},
                                           {"first_shifted_request", frameOrNull(captured.firstShifted)},
                                           {"shifted_to", frameOrNull(captured.shiftedTo)}};
+                if (options.shareShots) {
+                    j["output"]["capture"]["storage"] = {{"active", batch},
+                                                         {"shared_frames", captured.png.shared},
+                                                         {"shared_png_bytes", captured.png.sharedBytes},
+                                                         {"sharing_skipped", captured.png.skipped}};
+                }
                 if (captured.deferred) {
                     j["output"]["capture"]["deferred_png"] = {
                         {"scope", "successful-offline-sdr-frames-worker-times-overlap"},

@@ -161,7 +161,7 @@ def port(source, base, stage):
         incoming = digest(dest)
         if current == incoming:
             continue
-        if name == 'nova/SDK.json' or (not name.startswith('project/') and incoming != original):
+        if name == 'nova/SDK.json' or ((not name.startswith('project/') or name == 'project/ENGINE-GUIDE.md') and incoming != original):
             conflicts.append(name)
             continue
         changes.append(name)
@@ -182,7 +182,7 @@ class MissingBuild(ValueError):
 
 
 def prepare(target, name, *, previous=None, preview=False, auto_build=True):
-    from .onboarding import introduction, native_summary, guide_entry
+    from .onboarding import introduction, native_summary
     started = time.monotonic()
     target = destination(target)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -228,9 +228,10 @@ def prepare(target, name, *, previous=None, preview=False, auto_build=True):
                     native_rebuild_requires=['engine Git checkout or matching third_party/vendor'], offline_export=['new', '--export', 'WORKSPACE.zip'])
         (tools / 'local-tools.json').write_text('{}\n', encoding='utf8', newline='\n')
         (stage / 'workspace.json').write_text(json.dumps(info, indent=2)+'\n', encoding='utf8', newline='\n')
-        instantiate('blank', stage / 'project', name, engine=Path('../nova'))
+        instantiate('blank', stage / 'project', name, paired=True, engine=Path('../nova'))
         (stage / 'nova.cmd').write_text(LAUNCHER, encoding='utf8', newline='\r\n')
-        (stage / 'AGENTS.md').write_text(guide_entry(stage), encoding='utf8', newline='\n')
+        (tools / 'AGENTS.md').rename(stage / 'AGENTS.md')
+        (tools / 'ENGINE-GUIDE.md').unlink()  # instantiate copied the verified guide to project/
         (stage / '.gitignore').write_text('.nova/\n/nova/third_party/vendor/\n/nova/third_party/src/nrd/Shaders/NRDConfig.hlsli\n', encoding='utf8', newline='\n')
         (stage / '.gitattributes').write_text('* -text\n', encoding='utf8', newline='\n')
         verified = time.monotonic()
@@ -247,7 +248,7 @@ def prepare(target, name, *, previous=None, preview=False, auto_build=True):
     duration = dict(export_restore=round(exported-started, 2), verify=round(verified-exported, 2),
                     publish=round(time.monotonic()-verified, 2))
     return {**info, 'seconds': duration, 'baseline': base, 'project': str(target / 'project'), 'launcher': str(target / 'nova.cmd'),
-            'guide': str(target / 'project/ENGINE-GUIDE.md'), 'discover': ['api','map'],
+            'guide': str(target / 'project/ENGINE-GUIDE.md'), 'discover': ['api'],
             'start': introduction(target), 'next': {'check':['check'], 'run':['run','headless=1','frames=1']}}
 
 

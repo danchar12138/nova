@@ -1,6 +1,7 @@
 add_library(nova_core STATIC
   src/clock.cpp
   src/fatal.cpp
+  src/file_io.cpp
   src/image_io.cpp
   src/log.cpp
   src/pak.cpp

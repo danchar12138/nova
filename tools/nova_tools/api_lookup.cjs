@@ -129,6 +129,20 @@ function detail(row) {
     const next = {module:["api", "--module", group(row)], source:["api", "search", row.name, "--source"]};
     if (row.name === "InputEvent" || group(row) === "input") next.replay = ["run", "input", "-h", "--json"];
     const result = {...row, related, next};
+    // Inline compact option records at their point of use, retaining the full declarations as authority.
+    const inputs = {};
+    let budget = 720;
+    for (const name of related) {
+        if (!typeEdges[name]?.inputs.includes(row.name)) continue;
+        const fields = children.get(name);
+        if (!fields?.length || byName.get(name)?.kind !== 'InterfaceDeclaration') continue;
+        const shape = fields.map(r => r.signature).join(' | ');
+        if (shape.length <= budget) {
+            inputs[name] = shape;
+            budget -= shape.length;
+        }
+    }
+    if (Object.keys(inputs).length) result.parameter_fields = inputs;
     const calls = [...new Set([...(row.static_calls || []).map(site=>site.name), ...(row.test_site?.also_calls || [])])];
     if (calls.length) next.calls = ['api','batch',...calls.slice(0,input.batchLimit)];
     const ports = connections(row);
@@ -147,6 +161,8 @@ function detail(row) {
         if (types.size) result.local_types = [...types.values()].slice(0,8);
     }
     if (fields.length) {
+        if (row.kind !== "InterfaceDeclaration" || fields.length > 24)
+            result.member_names = fields.map(r => r.name.slice(row.name.length + 1)).join(' ');
         result.member_count = fields.length;
         next.members = ["api", "--members", row.name];
         if (byName.has(row.name + ".constructor")) next.constructor = ["api", row.name + ".constructor"];
@@ -743,6 +759,24 @@ function conceptHits(text, scored) {
         else scored.push({row,matched,matched_forms,score,via:'concepts'});
     }
 }
+function sameMember(unresolved) {
+    // Show real owners of the exact leaf, never substitute a guessed operation.
+    const alternatives = new Map();
+    for (const name of unresolved) {
+        const leaf = name.split('.').at(-1);
+        const sources = new Set(), matches = [];
+        for (const row of rows) {
+            if (!row.name.endsWith('.'+leaf)) continue;
+            const id = `${row.source}:${row.line}:${row.column}`;
+            if (sources.has(id)) continue;
+            sources.add(id);
+            matches.push(row.name);
+        }
+        if (matches.length && matches.length <= 12) alternatives.set(name,matches);
+    }
+    return alternatives;
+}
+
 function query(text, index=0) {
     const raw = text.trim();
     if (!input.module && !input.members && (raw === renderPath || raw.startsWith(renderPath + "."))) {
@@ -769,8 +803,14 @@ function query(text, index=0) {
     const base = {query: raw, scope, typescript_version: version};
     if (matches.length) return {...base, mode:"exact", total: matches.length, matches:matches.map(detail)};
     const search = explicit || /\p{Script=Han}/u.test(q);
-    if (!search && phrase.includes(".") && children.has(ownerOf(phrase))) {
-        return {...base, mode:"search", total:0, matches:[], next:{members:["api", "--members", ownerOf(phrase)]}};
+    if (!search && phrase.includes(".") && /^[\w$]+(?:\.[\w$]+)+$/.test(phrase)) {
+        const alternatives = sameMember([phrase]);
+        const next = children.has(ownerOf(phrase)) ? {members:["api", "--members", ownerOf(phrase)]} : {overview:["api"]};
+        if (alternatives.size) {
+            base.same_member = Object.fromEntries(alternatives);
+            next.compare = ["api", ...alternatives.get(phrase)];
+        }
+        return {...base, mode:"search", total:0, matches:[], next};
     }
     // Pasted assignments, command-qualified keys and hyphenated option names
     // are unambiguous syntax. Do not scatter their parts across unrelated APIs.
@@ -955,7 +995,11 @@ function outline({names,all}) {
     if (members.size) output.members = pack(members);
     if (aliases.size) output.shared_with = pack(aliases);
     if (contracts.size) output.contracts = Object.fromEntries(contracts);
-    if (unresolved.size) output.unresolved = [...unresolved];
+    if (unresolved.size) {
+        output.unresolved = [...unresolved];
+        const alternatives = sameMember(unresolved);
+        if (alternatives.size) output.same_member = Object.fromEntries(alternatives);
+    }
     if (!names.length) output.settings = settings.map(r=>r.name);
     return output;
 }
@@ -974,13 +1018,14 @@ if (input.targets) {
     result.targets = Object.fromEntries([...targets].filter(name => publicRows.has(name))
         .map(name => [name, card(publicRows.get(name),true)]));
 }
-if (input.project && result.mode === "search") {
+if (input.project && (input.outline || result.mode === "search")) {
     try {
         const config = path.join(input.project, "tsconfig.json");
         const indexer = require.resolve("./api_references.cjs");
         const uses = load(path.join(input.project, ".nova/cache/api.refs"), indexer, config,
             (build, ts) => build.index(ts, config, rootPath));
-        result.references = require(indexer).select(uses, rows, result, input.query.slice(7));
+        result.references = input.outline ? require(indexer).usage(uses, rows, input.outline.names, input.outline.all) :
+            require(indexer).select(uses, rows, result, input.query.slice(7));
     } catch (error) {
         result.references = {status:"unavailable", reason:error.message.slice(0,240)};
     }

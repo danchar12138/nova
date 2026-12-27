@@ -67,7 +67,7 @@ UPSTREAM = tuple(f'third_party/src/{key}/' for key in source_components().values
 
 
 def check_current_docs(root, findings):
-    allowed = {"README.md", "AGENTS.md", "DEVELOPMENT-ROADMAP.md", "ENGINE-GUIDE.md"}
+    allowed = {"README.md", "AGENTS.md", "sdk/AGENTS.md", "DEVELOPMENT-ROADMAP.md", "ENGINE-GUIDE.md"}
     root = root.resolve()
     tracked = repo_files(root)
     for required in sorted(allowed):
@@ -86,7 +86,7 @@ def check_current_docs(root, findings):
         if path.name.lower() == "cmakelists.txt":
             continue
         if rel not in allowed:
-            findings.append(("current-docs", f"{rel}: only the repository README.md, AGENTS.md, DEVELOPMENT-ROADMAP.md and ENGINE-GUIDE.md are maintained documents"))
+            findings.append(("current-docs", f"{rel}: unexpected document, maintained files are {sorted(allowed)}"))
         else:
             paths.append(path)
     retired = re.compile(r"(?:decisions/0\d{3}|\bADR\s+0\d{3}|\bPLAN\s+(?:section|§|[DPQ]\d)|(?m:^#{1,4} +v[0-9]+[.]))")

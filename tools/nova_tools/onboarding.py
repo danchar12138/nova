@@ -13,11 +13,6 @@ context = ContextVar('native status', default=None)
 TASK_NAMES = ('需求.md', '需求.txt', 'requirements.md', 'task.md', 'brief.md')
 
 
-def guide_entry(root):
-    guide = (root / 'project/ENGINE-GUIDE.md').read_text(encoding='utf8')
-    return guide.split('## 工作区入口\n', 1)[1].split('\n## ', 1)[0].strip() + '\n'
-
-
 def native_summary(result):
     out = {k: result[k] for k in ('ok','complete','config','git_head','git_dirty','input_sha256','exe_sha256',
                                      'trust','errors','modules','targets','rebuild_blockers') if result.get(k) is not None}
@@ -38,10 +33,16 @@ def native_status(config):
         workspace = REPO.parent
         data = json.loads((workspace / 'workspace.json').read_bytes())
         result['source_commit'] = data['source_commit']
+        from .project_inputs import file_digest
         try:
-            result['guide_in_sync'] = (workspace / 'AGENTS.md').read_text(encoding='utf8') == guide_entry(workspace)
-        except (OSError, UnicodeError, IndexError):
-            result['guide_in_sync'] = False
+            files = json.loads((REPO / 'SDK.json').read_bytes())['files']
+        except (OSError, ValueError, KeyError, TypeError):
+            files = {}
+        for field, path in [('rules_in_sync', workspace / 'AGENTS.md'), ('guide_in_sync', workspace / 'project/ENGINE-GUIDE.md')]:
+            try:
+                result[field] = file_digest(path) == files[path.name]
+            except (OSError, KeyError, TypeError):
+                result[field] = False
     return result
 
 
@@ -52,9 +53,9 @@ def tasks(root):
 
 def introduction(root, *, initial=True):
     from .cmd_api import discover_task
-    item = {'map_args':['api','map']}
+    item = {'map_args':['api']}
     if initial:
-        item['expand'] = 'api map ROOT ... → members, api batch SYMBOL ... → declarations'
+        item['expand'] = 'api ROOT ... → members, api batch SYMBOL ... → declarations'
     if os.environ.get('NOVA_HINTS') == 'off':
         return item
     paths = tasks(root)
@@ -129,7 +130,7 @@ def gpu_limit(text):
 
 def enrich(payload, args=()):
     links = payload.setdefault('next', {})
-    links.setdefault('map', ['api','map'])
+    links.setdefault('map', ['api'])
     if context.get():
         payload['native'] = context.get()
     if LOCAL_TOOLS and os.environ.get('NOVA_HINTS') != 'off':

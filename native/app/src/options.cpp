@@ -571,6 +571,10 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
                 options.recordInputFile = value;
                 break;
             }
+            case Option::ShareShots: {
+                options.shareShots = flag;
+                break;
+            }
             case Option::Mix: {
                 options.mix = flag;
                 break;
@@ -621,6 +625,8 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
         return usage("pixel frame must be within frames");
     if (options.frames && options.setFrame > options.frames)
         return usage("set-at frame must be within frames");
+    if (options.shareShots && (options.shotsDir.empty() || !options.headless || options.shotsEvery != 1))
+        return usage("share-shots=1 needs headless=1, shots-dir and shots=start:end:1");
     if (options.mix && (options.shotsDir.empty() || !options.frames || options.hotReload || options.speed != 1 ||
                         !(options.deterministic || options.seedSet || !options.inputFile.empty())))
         return usage("mix=1 needs shots-dir, frames, hot=0, speed=1|max and deterministic=1, seed or input");

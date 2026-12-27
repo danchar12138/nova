@@ -70,7 +70,7 @@ export function packLights(lights: readonly Light[], seconds: number, atmosphere
             lightCount++;
         }
     }
-    return { sun, lightFloats, lightCount, shadowCasters, ambient, ambientGround };
+    return { sun, sunDirection: sun?.getLightDirection(), lightFloats, lightCount, shadowCasters, ambient, ambientGround };
 }
 
 /** @internal Unjittered projection, including lens shift and parallel camera depth interval. */
@@ -95,7 +95,7 @@ export function projectFrame(f: Float32Array, proj: Matrix4, view: Matrix4, jitt
 /** @internal */
 export function packView(f: Float32Array, camera: Camera, lighting: ReturnType<typeof packLights>, previous: Matrix4,
     width: number, height: number, jitter: readonly [number, number], prevJitter: readonly [number, number], scale: number) {
-    const { sun, ambient, ambientGround } = lighting;
+    const { sun, sunDirection, ambient, ambientGround } = lighting;
     f.set(camera.matrixWorldInverse.elements, 0);
     f.set(previous.elements, 64);
     const cam = new Vector3().setFromMatrixPosition(camera.matrixWorld);
@@ -103,9 +103,8 @@ export function packView(f: Float32Array, camera: Camera, lighting: ReturnType<t
     f.set([cam.x, cam.y, cam.z, near], 80);
     f.set([width, height, 1 / width, 1 / height], 84);
     f.set([jitter[0], jitter[1], prevJitter[0], prevJitter[1]], 88);
-    if (sun) {
-        const toSun = sun.getLightDirection().negate();
-        f.set([toSun.x, toSun.y, toSun.z, sun.angularSize / 2], 92);
+    if (sun && sunDirection) {
+        f.set([-sunDirection.x, -sunDirection.y, -sunDirection.z, sun.angularSize / 2], 92);
         f.set([sun.color.r * sun.intensity, sun.color.g * sun.intensity, sun.color.b * sun.intensity, 1], 96);
     } else {
         f.set([0, 1, 0, 0], 92);
