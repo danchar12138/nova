@@ -1,3 +1,4 @@
+import { DynamicResolution, VideoMemoryMonitor } from "./budgets";
 import { applyRenderSettings } from "./settings";
 import { raySampleLimitRule, reflectionSampleRule, settingError } from "./setting-rules";
 import { BUILTIN_MATERIAL_DEFINES, rayPrograms } from "./material-defines";
@@ -5,7 +6,7 @@ import { BUILTIN_MATERIAL_DEFINES, rayPrograms } from "./material-defines";
 // Everything here is public API of nova: the passes are ordinary RenderGraph passes and the shaders live in shaders/nova.
 import {
     AreaDownsample, BufferUsage, ComputePipeline, GpuBuffer, GpuSampler, GpuTexture, GraphicsPipeline, TextureUsage, createBuffer, createComputePipeline,
-    createGraphicsPipeline, createSampler, createTexture, nativePass, nativeService, videoMemory,
+    createGraphicsPipeline, createSampler, createTexture, nativePass, nativeService,
     UiComposite,
 } from "../gpu";
 import { RenderGraph } from "../graph";
@@ -1044,88 +1045,29 @@ export class Renderer {
      * @example
      * renderer.frameBudget = 1000 / 60;   // Explicitly trade internal resolution for a 16.7 ms GPU target.
      */
-    get frameBudget(): number { return this.budgetMs; }
+    get frameBudget(): number { return this.resolution.frameBudget; }
     set frameBudget(milliseconds: number) {
-        if (!Number.isFinite(milliseconds) || milliseconds < 0) {
-            throw new NovaError("NV-UPSCALE-0003", "frameBudget must be finite and non-negative (0 disables dynamic resolution)");
-        }
-        if (milliseconds === 0 && this.budgetMs > 0 && this.modeName !== "reference") {
+        if (milliseconds === 0 && this.frameBudget > 0 && this.modeName !== "reference") {
             this.applyScale(this.scaleOverride ?? this.computeScale());
         }
-        this.budgetMs = milliseconds;
-        this.dynEma = 0;
-        this.dynSkip = 2;
+        this.resolution.frameBudget = milliseconds;
     }
 
     /** Lowest render scale dynamic resolution may choose (finite fraction 0.25 to 1). Default 0.5. Invalid values throw NV-UPSCALE-0003. */
-    get minRenderScale(): number { return this.minScale; }
-    set minRenderScale(value: number) {
-        if (!Number.isFinite(value) || value < 0.25 || value > 1) {
-            throw new NovaError("NV-UPSCALE-0003", "minRenderScale must be finite and in 0.25..1");
-        }
-        this.minScale = value;
-    }
+    get minRenderScale(): number { return this.resolution.minRenderScale; }
+    set minRenderScale(value: number) { this.resolution.minRenderScale = value; }
 
-    private budgetMs = 0;
-    private vramBudgetMb = 0;
-    private vramChecked = -100;
+    private readonly resolution = new DynamicResolution();
+    private readonly memory = new VideoMemoryMonitor();
     /** Video memory usage and budget (MB). `degraded` is a legacy name for budget pressure, not a resolution change. */
-    readonly videoMemory = { usageMB: 0, budgetMB: 0, degraded: false };
+    readonly videoMemory = this.memory.videoMemory;
 
     /**
      * Video memory budget in MB; 0 (the default) = 80% of what the OS currently lets the process use. This informs initial automatic
      * virtual geometry pool sizing. Subsequent pressure is reported and does not shrink the pool or change render scale.
      */
-    get vramBudget(): number { return this.vramBudgetMb; }
-    set vramBudget(megabytes: number) {
-        if (!Number.isFinite(megabytes) || megabytes < 0)
-            throw new NovaError("NV-RENDER-0001", "vramBudget expects a non-negative finite number of MB, 0 for automatic");
-        if (this.vramBudgetMb === megabytes) return;
-        this.vramBudgetMb = megabytes;
-        this.vramChecked = -100;
-    }
-
-    private updateVideoMemory(): void {
-        if (this.frameIndex - this.vramChecked < 16) return;
-        let info;
-        try { info = videoMemory(); } catch { return; }
-        this.vramChecked = this.frameIndex;
-        const budget = this.vramBudgetMb > 0 ? this.vramBudgetMb : info.budgetMB * 0.8;
-        const vm = this.videoMemory;
-        vm.usageMB = info.usageMB;
-        vm.budgetMB = budget;
-        this.virtualGeometry.budgetMB = budget;
-        const exceeded = budget > 0 && vm.usageMB > budget;
-        if (exceeded && !vm.degraded) console.warn(`NV-RENDER-0005: video memory budget exceeded (${vm.usageMB.toFixed(0)} MB used, ${budget.toFixed(0)} MB budget); quality settings unchanged`);
-        vm.degraded = exceeded;
-    }
-    private minScale = 0.5;
-    private dynEma = 0;
-    private dynSkip = 0;
-    private dynLastFrame = 0;
-
-    private updateDynamicResolution(): void {
-        if (this.modeName === "reference" || this.budgetMs <= 0 || (this.frameIndex & 1) !== 0) return;
-        const timing = nativeService("gpu.timing", {});
-        const frame = timing.frame as number, ms = timing.gpuMs as number;
-        if (!(ms > 0) || frame === this.dynLastFrame) return;
-        this.dynLastFrame = frame;
-        if (this.dynSkip > 0) { this.dynSkip--; return; }   // frames rendered at the old size are still draining
-        this.dynEma = this.dynEma === 0 ? ms : this.dynEma * 0.6 + ms * 0.4;
-        const target = this.budgetMs * 0.975;
-        const error = this.dynEma / target - 1;
-        if (Math.abs(error) < 0.03) return;
-        // Pixel cost grows with the square of the scale; the gain below 1 keeps the loop stable when part of the frame does not depend on resolution.
-        const desired = this.scale * Math.pow(target / this.dynEma, 0.4);
-        let steps = Math.round(Math.min(1, Math.max(this.minScale, desired)) * 64);
-        const current = Math.round(this.scale * 64);
-        if (steps === current) steps += error > 0 ? -1 : 1;
-        const next = Math.min(1, Math.max(this.minScale, steps / 64));
-        if (Math.abs(next - this.scale) < 1e-6) return;
-        this.applyScale(next, true);
-        this.dynEma = 0;
-        this.dynSkip = 2;
-    }
+    get vramBudget(): number { return this.memory.vramBudget; }
+    set vramBudget(megabytes: number) { this.memory.vramBudget = megabytes; }
 
     // Hold the previous set through one visibility gap when the projection count is unchanged.
     // Reuse only allocations. Visibility and shading always overwrite every active attachment.
@@ -1469,7 +1411,7 @@ export class Renderer {
             /** Requested budget in MB. Zero selects automatic sizing. See {@link Renderer.vramBudget}. */
             vramBudgetMB: this.vramBudget,
             /** Last successful device reading, refreshed every sixteen frames or after a budget change. */
-            videoMemory: this.vramChecked < 0 ? null : Object.freeze({ ...this.videoMemory, ageFrames: this.frameIndex - 1 - this.vramChecked }),
+            videoMemory: this.memory.snapshot(this.frameIndex - 1),
             toneMapping: this.toneOp[0], requestedMode: renderConfig.mode, mode: this.modeName, packageModes: renderConfig.packageModes,
             upscaler: reference || this.lookData ? "off" : vendor ? this.upscalerName : this.temporal ? "taa" : this.upscaling ? "spatial" : "off",
             /** Linear HDR area reduction or null. See {@link Renderer.renderScale}. */
@@ -1798,7 +1740,14 @@ export class Renderer {
         if (this.modeName !== "reference" && this.upscalerName === "dlss" && this.qualityName !== renderConfig.quality) {
             throw new NovaError("NV-UPSCALE-0003", "DLSS quality is shared; synchronize renderers before rendering");
         }
-        this.updateDynamicResolution();   // before anything of this frame is recorded: reallocated targets must not be used by commands already recorded
+        // Reallocate before recording commands. Reference always uses native resolution.
+        if (this.modeName !== "reference") {
+            const next = this.resolution.request(this.frameIndex, this.scale);
+            if (next !== undefined) {
+                this.applyScale(next, true);
+                this.resolution.reset();
+            }
+        }
         if (this.lookData && (this.modeName !== "raster" || this.upscaling || this.reducing || this.hdrOutput)) {
             throw new NovaError("NV-RENDER-0001", "look data needs SDR raster at output resolution");
         }
@@ -1951,7 +1900,8 @@ export class Renderer {
         const lightClouds: LightCloud[] = [];
         const virtualMeshes: VirtualMesh[] = [];
         const reference = this.modeName === "reference";
-        this.updateVideoMemory();
+        const geometryBudget = this.memory.sample(this.frameIndex);
+        if (geometryBudget !== undefined) this.virtualGeometry.budgetMB = geometryBudget;
         scene.traverseVisible((o) => {
             if (o instanceof Mesh) { if (!(reference && o.rayProxy)) meshes.push(o); }   // the reference traces the real thing, not the stand-ins
             else if (o instanceof VirtualMesh) { if (o.material.visible && o.count > 0) virtualMeshes.push(o); }

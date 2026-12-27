@@ -79,6 +79,7 @@ it("exact graphics > GPU adaptation never turns a measured render scale into a p
         const scale = param("render.scale", 1);
         r.renderScale = 0.625;
         r.minRenderScale = 0.375;
+        r.vramBudget = 0.001;
         r.frameBudget = 0.0001;
         for (let i = 0; i < 32 && r.renderScale !== 0.375; ++i) {
             r.render(scene, camera);
@@ -89,6 +90,13 @@ it("exact graphics > GPU adaptation never turns a measured render scale into a p
         r.render(scene, camera);
         expect(r.graphicsSnapshot()!.requestedScale).toBe(0.625);
         expect(r.renderWidth).toBe(24);
+        const pressured = r.graphicsSnapshot()!.videoMemory!;
+        expect(pressured.degraded).toBe(true);
+        r.vramBudget = 16384;
+        r.render(scene, camera);
+        expect(r.graphicsSnapshot()!.videoMemory!.budgetMB).toBe(16384);
+        expect(pressured.budgetMB).toBe(0.001);
+        expect(r.renderScale).toBe(0.375);
         r.frameBudget = 0;
         expect([r.renderWidth, scale.value]).toEqual([40, 0.625]);
         r.resize(80, 64);
