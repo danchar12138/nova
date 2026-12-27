@@ -371,3 +371,34 @@ it("exact graphics > completed frames release cached attachments through repeate
     await waitFrames(10);
     expect(cached()).toBe(baseline);
 });
+
+it("exact graphics > observation follows successful presentations, not controls or failed views", () => {
+    const host = globalThis as unknown as { __nova: { ctl(method: string, params: object): unknown };
+        __novaGraphics?: unknown; __novaRenderer?: Renderer };
+    const read = () => host.__nova.ctl("graphics.get", {});
+    const scene = new Scene(), camera = new PerspectiveCamera();
+    const a = new Renderer({ width: 32, height: 32, upscaler: "off" });
+    const b = new Renderer({ width: 48, height: 32, upscaler: "off", controls: false });
+    try {
+        a.render(scene, camera);
+        const first = a.graphicsSnapshot()!;
+        expect(Object.isFrozen(first)).toBe(true);
+        expect(read() === first).toBe(true);
+        b.render(scene, camera);
+        expect(host.__novaRenderer === a).toBe(true);
+        expect(read() === b.graphicsSnapshot()).toBe(true);
+        a.dispose();
+        expect(read() === b.graphicsSnapshot()).toBe(true);
+        expect((host.__nova.ctl("scene.render", {}) as {total:number}).total).toBe(0);
+        b.taaDepthRejection = 1 as unknown as boolean;
+        expect(codeOf(() => b.render(scene, camera))).toBe("NV-RENDER-0001");
+        expect(read()).toBeNull();
+        expect(host.__novaGraphics === undefined).toBe(true);
+        expect(codeOf(() => host.__nova.ctl("scene.render", {}))).toBe("NV-CTL-0001");
+        b.taaDepthRejection = true;
+        b.render(scene, camera);
+        expect(read() === b.graphicsSnapshot()).toBe(true);
+        expect(first.width).toBe(32);
+    } finally { a.dispose(); b.dispose(); }
+    expect(read()).toBeNull();
+});

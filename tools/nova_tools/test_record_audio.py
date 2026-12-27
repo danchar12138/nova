@@ -920,6 +920,10 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
         self.assertEqual(stopped['pending_encodes'], [])
         self.assertEqual(stopped['pending_captures'], [dict(manifest=str(plan), result='interrupted',
                          rerun_args=failed['rerun_args'], image_files=1, expected_images=2)])
+        # A successful capture with a different intent must not hide the failed attempt.
+        unrelated = [*failed['rerun_args'][1:], 'seed=73']
+        invoke(unrelated, 0)
+        self.assertEqual(invoke(recover, 0)['pending_captures'], stopped['pending_captures'])
         completed = invoke(stopped['pending_captures'][0]['rerun_args'][1:], 0)
         self.assertEqual(completed['audio']['checks'], 1)
         self.assertEqual((Path(completed['dir']) / 'frame-0003.png').read_bytes(), b'last')

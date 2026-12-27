@@ -28,8 +28,8 @@ CLUES = {
     'copies': r'重复|大量|成百|成千|上千|很多|批量|实例化|\b(?:repeat\w*|many|hundreds|thousands|instances?|instancing|copies)\b',
     'mesh': r'方[块盒]|立方体|网格|几何体|模型|物体|\b(?:cubes?|blocks?|box(?:es)?|meshes|mesh|objects?|models?|geometry)\b',
     'solid': r'实体|实心|封闭|\bsolids?\b',
-    'cut': r'开孔|挖[孔洞空]|打[孔洞]|带[洞孔]|镂空|布尔|相减|差集|\b(?:holes?|drill\w*|hollow|subtract\w*|boolean|cutout)\b',
-    'sound': r'音频|混音|声音|声道|\b(?:audio|mixer|mix|samples?|sound)\b',
+    'cut': r'切[去除掉割]|削[去掉]|挖[掉去]|\bcut (?:out|off|away)\b|开孔|挖[孔洞空]|打[孔洞]|带[洞孔]|镂空|布尔|相减|差集|\b(?:holes?|drill\w*|hollow|subtract\w*|boolean|cutout)\b',
+    'sound': r'音频|混音|声音|声道|音效|发声|响起|\b(?:audio|mixer|mix|samples?|sound)\b',
     'read': r'读回|回读|读取|取样|导出采样|\b(?:read[ -]?back|read|retrieve|inspect|offline)\b',
     'video': r'录屏|录像|视频|录影|\b(?:videos?|movies?|mp4|screen recording)\b',
     'gpu': r'\bgpu\b|着色器|\bshader\b',
@@ -47,9 +47,9 @@ TOPICS = {
     '导航寻路': (r'寻路|导航网格|\b(?:navigation|navmesh|path[ -]?finding)\b', 'DebugView.nav', '核对导航网格范围和路径端点。'),
     '物理碰撞': (r'物理(?:碰撞|模拟)|\bphysics\b', 'DebugView.physics', '核对碰撞体与可见模型是否对齐。'),
     '动画混合': (r'动画混合|\banimation blending\b', 'DebugView.skeleton', '检查过渡期间的骨骼姿态。'),
-    '体积雾': (r'体积雾|\b(?:volumetric )?fog\b', 'ctl.graphics.get', '核对运行中的雾开关和画面。'),
+    '体积雾': (r'体积雾|雾[里中]|[浓薄云烟迷]雾|雾气|\b(?:volumetric )?fog\b', 'ctl.graphics.get', '核对运行中的雾开关和画面。'),
     'UI 布局': (r'界面布局|\b(?:ui|hud)\b', 'run.autoshot', '在目标分辨率下截图核对布局。'),
-    '音频混音': (r'音频|音效|混音|\baudio\b', 'DebugView.audio', '检查混音器和活动声源。'),
+    '音频混音': (CLUES['sound'], 'DebugView.audio', '检查混音器和活动声源。'),
     '性能测量': (r'测量性能|性能(?:测试|测量|检查|分析)|\bbenchmarks?\b', 'ctl.perf.get', '固定输入和帧区间再比较耗时。'),
     '发布打包': (r'打包发布|发布打包|\bpackag(?:e|ing)\b', 'check', '先检查项目，再验证发布产物。'),
 }
@@ -96,10 +96,17 @@ def search_plan(text):
     offer('gpu block overflow', 'GPU 参数容量', 'createBuffer GpuBuffer', 'ctl.log.tail',
           '先核对报错参数、实际字节数与限制，检查调用点和着色器绑定。缓冲区需显式管理生命周期。')
     offer('sequence', '连续画面检查', 'record.probe', 'record look', '抽帧只覆盖采样点，连续动作仍需观看完整区间。')
+    if 'input' in clues and 'sound' in clues and 'read' not in clues:
+        offer('input sound', '输入触发声音', 'input.wasPressed AudioSystem.play', 'record.audio',
+              '按下沿只触发一次，按住状态另查 input.isDown。核对触发前后的混音窗口。')
+    if plans and 'video' in clues and ('save' in clues or re.search(r'有声|留[下存]|录屏|录像|with (?:sound|audio)', text, re.I)):
+        offer('video', '音画录制', 'record', 'record.audio', '需要声轨时使用 audio=1。检查解码结果与回放完整性，生成不等于观看或听音。')
     topics = {goal: m[0] for goal, (pattern, _, _) in TOPICS.items()
               if (m := re.search(pattern, text, re.I | re.ASCII))}
     shot = re.search(r'截图|截屏|\bscreen[ -]?shots?\b', text, re.I | re.ASCII)
-    if len(topics) + bool(shot) >= 2:
+    if any(p['goal'] in ('输入触发声音', '混音回读') for p in plans):
+        topics.pop('音频混音', None)
+    if len(topics) + bool(shot) + bool(plans) >= 2 or topics.get('体积雾') in ('雾里', '雾中'):
         for goal, term in topics.items():
             _, check, constraint = TOPICS[goal]
             plans.append(dict(goal=goal, matched=[term], implementation=[GOALS[goal]],

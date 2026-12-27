@@ -229,6 +229,19 @@ class TaskDiscoveryTests(unittest.TestCase):
             for card in item['implementation'] + item['verification']:
                 self.assertTrue((cmd_api.REPO / card['source']).is_file(), card)
 
+    def test_plain_language_cross_domain_discovery(self):
+        for text, expected in [
+            ('雾中有光束，按键发声，重现操作并留下有声视频',
+             {'VolumetricFog', 'input.wasPressed', 'AudioSystem.play', 'run.input', 'record'}),
+            ('把方块切掉一角', {'EditableMesh.boolean'}),
+            ('Cut off a corner of a cube', {'EditableMesh.boolean'}),
+        ]:
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(main(SimpleNamespace(rest=['discover', text, '--json'])), 0)
+            actual = {c['name'] for row in json.loads(out.getvalue())['items'] for c in row['implementation']}
+            self.assertFalse(expected - actual, (text, actual))
+
     def test_repeated_key_events_do_not_imply_replay(self):
         cases = [('按住键盘会反复触发，只在刚按下一帧怎么处理', 'input.wasPressed'),
                  ('动画播放到指定秒数时需要触发回调', 'Animator.onMarker')]

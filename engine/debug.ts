@@ -8,6 +8,7 @@
 //   // then:  nova ctl param.set key=player.speed value=8     nova ctl scene.query name=player     nova ctl state.hash
 
 import { time } from "./clock";
+import { presentedFrame } from "./render/observation";
 import { GpuBuffer, GpuTexture, copyBuffer, copyTexture } from "./gpu";
 import { NovaError } from "./errors";
 import { controlledMathRandom, Random, random } from "./random";
@@ -603,9 +604,9 @@ function ctl(method: string, rawParams: unknown): unknown {
             return toPlain(result);
         }
         case "graphics.get":
-            return (globalThis as { __novaGraphics?: unknown }).__novaGraphics ?? null;
+            return presentedFrame()?.graphics ?? null;
         case "scene.render": {
-            const renderer = (globalThis as { __novaPresented?: import("./render/renderer").Renderer }).__novaPresented;
+            const renderer = presentedFrame()?.scene;
             if (!renderer) throw new NovaError("NV-CTL-0001", "no live presenting renderer");
             return renderer.sceneSnapshot(params.offset as number | undefined, params.limit as number | undefined, params.audit as boolean | undefined);
         }

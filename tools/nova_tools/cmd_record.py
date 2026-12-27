@@ -609,9 +609,11 @@ def supersede_captures(base, intent, replacement):
                 if manifest.resolve() != manifest or not manifest.is_file():
                     continue
                 data = json.loads(manifest.read_bytes())
-                if (not isinstance(data, dict) or intent is None or data.get('scope') != 'rerun-from-start' or
-                        data.get('result') == 'superseded' or
-                        capture_intent(base.parent, data.get('rerun_args')) != intent):
+                if (not isinstance(data, dict) or data.get('scope') != 'rerun-from-start' or
+                        data.get('result') == 'superseded'):
+                    continue
+                saved = stopped_capture(base.parent, manifest, folder / 'media', data)
+                if capture_intent(base.parent, saved['rerun_args']) != intent:
                     continue
                 data['result'] = 'superseded'
                 data['superseded_by'] = str(replacement / 'capture.json')
@@ -1165,9 +1167,10 @@ def capture(rest, destination):
             manifest['mux_input'] = live.mux_input
         (stage / 'capture.json').write_text(json.dumps(manifest, ensure_ascii=False, allow_nan=False) + '\n',
                                             encoding='utf-8', newline='\n')
-        intent = capture_intent(project, rerun_args)
+        intent = capture_intent(project, rerun_args) if code == 0 else None
         with capture_writer(base):
             publish_capture(stage, out)
-            supersede_captures(base, intent, out)
+            if intent is not None:
+                supersede_captures(base, intent, out)
         plan.unlink()
     return summary('record', status, code, **evidence)

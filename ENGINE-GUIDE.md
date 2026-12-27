@@ -6,7 +6,7 @@
 
 ## 工作区入口
 
-在根目录用 `.\nova.cmd`，下文简写为 `nova`。`project/` 是你的项目，`nova/` 是可编辑的引擎。先读 `project/ENGINE-GUIDE.md` 和用户原始需求。`nova api map` 看能力地图，`nova api discover --task 需求.md` 关联实现与验证。`nova check` 检查，`nova run` 运行。候选供选择，也可以自己实现。按实际音画与操作自审，标明未验项。
+在根目录用 `.\nova.cmd`，下文简写为 `nova`。`project/` 是你的项目，`nova/` 是可编辑的引擎。先读 `project/ENGINE-GUIDE.md` 和用户原始需求。`nova api map` 看能力地图，`nova api discover "需求原话"` 关联实现与验证，长任务用 `--task 需求.md`。`nova check` 检查，`nova run` 运行。候选供选择，也可以自己实现。按实际音画与操作自审，标明未验项。
 
 ## 从空白项目开始
 

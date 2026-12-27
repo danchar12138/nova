@@ -1,3 +1,5 @@
+import { collectVisible } from "./prepared-scene";
+import { controlsOwner, publishFrame, registerControls, releaseControls, withdrawFrame } from "./observation";
 import { DynamicResolution, VideoMemoryMonitor } from "./budgets";
 import { applyRenderSettings } from "./settings";
 import { raySampleLimitRule, reflectionSampleRule, settingError } from "./setting-rules";
@@ -15,7 +17,7 @@ import { NovaError } from "../errors";
 import type { PoseChannels, SkinnedMesh } from "../anim";
 import type { Camera } from "../scene/camera";
 import {
-    AmbientLight, RectAreaLight, DirectionalLight, HemisphereLight, Light, PointLight, SpotLight,
+    AmbientLight, RectAreaLight, DirectionalLight, HemisphereLight, PointLight, SpotLight,
 } from "../scene/light";
 import { LeafMaterial, Material, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, OpenPBRMaterial, SlangMaterial } from "../scene/material";
 import { geometryLayoutVersion, type BufferGeometry } from "../scene/geometry";
@@ -23,7 +25,6 @@ import { auditGeometry, geometrySource, type GeometryAudit } from "../scene/geom
 import { InstanceOrder } from "../scene/instance-order";
 import { InstancedMesh, Mesh } from "../scene/mesh";
 import { Scene } from "../scene/object3d";
-import { VirtualMesh } from "../scene/virtualmesh";
 import { display, onDisplayResize, onFrame, renderConfig, time } from "../app";
 import { ENV_DATA_BYTES, EnvironmentCache, type ReferenceEnvironmentInputs } from "./environment";
 import { RadianceCache } from "./radiance_cache";
@@ -35,7 +36,6 @@ import { VirtualGeometrySystem } from "./vgeo";
 import { HybridTargets } from "./hybrid";
 import { PtAccumulator, PtSettings } from "./pt";
 import { RestirDI, type EmissiveMaterial, type RestirSettings } from "./restir";
-import { LightCloud } from "../scene/lightcloud";
 import { CASCADES, CascadedShadows } from "./shadows";
 import { ReferenceTracer } from "./reference";
 import { inspectMaterialSupport, inspectSceneMaterials, type SceneMaterialSupport } from "./material-support";
@@ -44,7 +44,6 @@ import { GlobalIllumination } from "./ddgi";
 import { DecalSystem } from "./decals";
 import { RefractionSource } from "./refraction";
 import { ScreenSpaceReflections } from "./ssr";
-import { Decal } from "../scene/decal";
 import { AmbientOcclusion } from "./ao";
 import { Atmosphere, type ReferenceAtmosphereInputs } from "./atmosphere";
 import { VolumetricFog } from "./fog";
@@ -902,11 +901,10 @@ export class Renderer {
             this.graph.present(() => this.canvas);
             if (this.canvasHdr) this.graph.present(() => this.canvasHdr!);
         }
-        const host = globalThis as { __novaRenderer?: Renderer };
-        if (options.controls !== false && !host.__novaRenderer) {
+        if (options.controls !== false && !controlsOwner()) {
             try { this.stopParams = bindParams(this.paramBindings()); }
             catch (error) { this.dispose(); throw error; }
-            host.__novaRenderer = this;
+            registerControls(this);
         }
         if (options.followDisplay ?? (this.presenting && !explicitSize)) {
             this.stopResize = onDisplayResize((w, h) => {
@@ -1030,8 +1028,6 @@ export class Renderer {
         this.scale = value;
         this.disposeRenderTargets();
         this.updateRenderSize();
-        // Resizing away and back restores dimensions, but the new attachments have never been drawn.
-        this.pixelsReady = false;
         this.targets.createRenderTargets(this.renderWidth, this.renderHeight);
         // Dynamic resolution retains output-sized color and any pending reset, never render-sized depth.
         if (!dynamic) this.history.invalidate("render-size");
@@ -1182,12 +1178,12 @@ export class Renderer {
     private lastGraphics: GraphicsSnapshot | null = null;
     private lastDrawables: Mesh[] = [];
 
-    /** Last submitted graph, not GPU completion. Null before first render or after a failed render.
+    /** Frozen snapshot of the last submitted graph, not GPU completion. Null before first render, after failure or disposal.
      * See {@link GraphicsSnapshot} for actual paths, sizes in pixels, timings in ms and logical storage.
      * 阴影闪烁或缺失时，先核对 {@link GraphicsSnapshot.shadowMaps} 与 {@link GraphicsSnapshot.rayTracedShadows}。
      * @example console.log(renderer.graphicsSnapshot()?.shadowMaps);
      */
-    graphicsSnapshot(): GraphicsSnapshot | null { return this.lastGraphics && { ...this.lastGraphics }; }
+    graphicsSnapshot(): GraphicsSnapshot | null { return this.lastGraphics; }
 
     /** Scene exposure (实际曝光倍率) of the latest successful render, captured when called. Fixed includes
      * physical exposure. The automatic factor starts at 1, nextAutomatic is the histogram result for the
@@ -1468,7 +1464,7 @@ export class Renderer {
             /** Histogram metering used for this frame. See {@link Renderer.readExposure} for actual factors. */
             autoExposure: !!this.frameFloats[106],
             debugView: this.debugView, exposureScale: this.frameFloats[107]!,
-            hdr: this.canvasHdr ? { format: this.hdrFormat, paperWhiteNits: this.paperWhiteNits, peakNits: this.peakNits } : null,
+            hdr: this.canvasHdr ? Object.freeze({ format: this.hdrFormat, paperWhiteNits: this.paperWhiteNits, peakNits: this.peakNits }) : null,
             quality: this.qualityName, renderScale: this.scale, requestedScale: this.scaleOverride ?? null, frameBudgetMs: this.frameBudget,
             width: this.width, height: this.height, renderWidth: this.renderWidth, renderHeight: this.renderHeight,
             /** Actual resolve pipeline switches, null in reference mode. */
@@ -1530,13 +1526,9 @@ export class Renderer {
     }
 
     private publishGraphics(geometryUploadBytes: number, positionHistoryVertices: number, geometryRangeUploadBytes: number): void {
-        this.lastGraphics = this.collectGraphics(geometryUploadBytes, positionHistoryVertices, geometryRangeUploadBytes);
+        this.lastGraphics = Object.freeze(this.collectGraphics(geometryUploadBytes, positionHistoryVertices, geometryRangeUploadBytes));
         this.pixelsReady = !this.lastGraphics.reference;
-        if (this.presenting) {
-            const host = globalThis as { __novaGraphics?: GraphicsSnapshot; __novaPresented?: Renderer };
-            host.__novaGraphics = this.lastGraphics;
-            host.__novaPresented = this;
-        }
+        if (this.presenting) publishFrame(this, this.lastGraphics);
     }
 
     /**
@@ -1692,6 +1684,8 @@ export class Renderer {
     }
 
     private disposeRenderTargets(): void {
+        // Recreating the same dimensions does not restore the submitted attachments.
+        this.pixelsReady = false;
         this.releaseCoverage();
         this.history.releaseRenderSize();
         this.targets.disposeRenderTargets();
@@ -1722,6 +1716,8 @@ export class Renderer {
     render(scene: Scene, camera: Camera): void {
         if (this.disposed) return;   // a requestAnimationFrame loop may outlive the renderer; like Three.js after dispose, nothing happens
         this.lastGraphics = null;
+        this.lastDrawables.length = 0;
+        if (this.presenting) withdrawFrame(this);
         this.ssr.validate();
         this.ssrPasses = this.hazePasses = 0;
         this.autoExposureRequested = this.autoExposure;
@@ -1754,7 +1750,7 @@ export class Renderer {
         const uploaded = this.resources.uploadedBytes, tables = this.resources.rangeUploadBytes;
         this.atmosphereState?.beforeRender();
         const history = this.resources.historyVertices;
-        this.prepare(scene, camera);
+        const drawables = this.prepare(scene, camera);
         // Observe the inputs before a one-shot effect can disable itself during apply().
         const sampleChange = this.changedStack(this.sampleEffects, this.previousSamples);
         this.temporalEffectsChanged = this.changedStack(this.effects, this.previousEffects) || sampleChange;
@@ -1763,6 +1759,7 @@ export class Renderer {
         this.resources.commitMotion();
         this.frameIndex++;
         this.info.frame = this.frameIndex;
+        this.lastDrawables = drawables;
         this.publishGraphics(this.resources.uploadedBytes - uploaded, this.resources.historyVertices - history,
             this.resources.rangeUploadBytes - tables);
     }
@@ -1774,16 +1771,13 @@ export class Renderer {
         this.stopResize = null;
         this.stopParams?.();
         this.stopParams = null;
+        this.lastGraphics = null;
         this.lastDrawables = [];
         this.reflectionSamplesByMaterial.clear();
         this.reflectionSampleMask = this.reflectionMaskRequest = null;
         this.previousSamples.length = this.previousEffects.length = 0;
-        const host = globalThis as { __novaRenderer?: Renderer; __novaPresented?: Renderer; __novaGraphics?: unknown };
-        if (host.__novaPresented === this) {
-            delete host.__novaPresented;
-            delete host.__novaGraphics;
-        }
-        if (host.__novaRenderer === this) delete host.__novaRenderer;
+        withdrawFrame(this);
+        releaseControls(this);
         this.setAnimationLoop(null);
         for (const b of [this.frameBuffer, this.instanceBuffer, this.materialBuffer, this.lightBuffer, this.envBuffer, this.exposureState, this.cullArgs, this.cullVisible, this.cullCounters, this.cullPlaneBuffer]) b?.dispose();
         this.depthProbe?.dispose(); this.depthResult?.dispose();
@@ -1888,27 +1882,16 @@ export class Renderer {
 
     // ---- per frame ------------------------------------------------------------------------------------------------
 
-    private prepare(scene: Scene, camera: Camera): void {
+    private prepare(scene: Scene, camera: Camera): Mesh[] {
         scene.updateMatrixWorld();
         if (!camera.parent) camera.updateMatrixWorld();
         else camera.updateWorldMatrix(true, false);
         this.sssFocal = camera.projectionMatrix.elements[5]! * this.renderHeight * 0.5;
 
-        const meshes: Mesh[] = [];
-        const lights: Light[] = [];
-        const decals: Decal[] = [];
-        const lightClouds: LightCloud[] = [];
-        const virtualMeshes: VirtualMesh[] = [];
         const reference = this.modeName === "reference";
         const geometryBudget = this.memory.sample(this.frameIndex);
         if (geometryBudget !== undefined) this.virtualGeometry.budgetMB = geometryBudget;
-        scene.traverseVisible((o) => {
-            if (o instanceof Mesh) { if (!(reference && o.rayProxy)) meshes.push(o); }   // the reference traces the real thing, not the stand-ins
-            else if (o instanceof VirtualMesh) { if (o.material.visible && o.count > 0) virtualMeshes.push(o); }
-            else if (o instanceof Light) lights.push(o);
-            else if (o instanceof Decal) decals.push(o);
-            else if (o instanceof LightCloud) lightClouds.push(o);
-        });
+        const { meshes, lights, decals, lightClouds, virtualMeshes } = collectVisible(scene, reference);
 
         const sunLight = lights.find((l): l is DirectionalLight => l instanceof DirectionalLight) ?? null;
         const shadowsOn = this.sunShadows && !!sunLight && sunLight.castShadow && camera instanceof PerspectiveCamera;
@@ -2599,13 +2582,13 @@ export class Renderer {
             this.trackPathState(lightFloats, lightCount, camera.projectionMatrix.elements);
         }
 
-        this.lastDrawables = drawables;
         this.info.drawCalls = this.instanceCount;
         this.info.triangles = triangles;
         this.info.instances = this.instanceCount;
         this.info.culled = 0;
         this.info.lights = lightCount + (sun ? 1 : 0);
         this.info.materials = materials.length;
+        return drawables;
     }
 
     // Keep the actual packed inputs rather than a 32-bit digest. Repeated changes to the sign bit of a camera
