@@ -248,7 +248,7 @@ def prepare(target, name, *, previous=None, preview=False, auto_build=True):
     duration = dict(export_restore=round(exported-started, 2), verify=round(verified-exported, 2),
                     publish=round(time.monotonic()-verified, 2))
     return {**info, 'seconds': duration, 'baseline': base, 'project': str(target / 'project'), 'launcher': str(target / 'nova.cmd'),
-            'guide': str(target / 'project/ENGINE-GUIDE.md'), 'discover': ['api'],
+            'guide': str(target / 'project/ENGINE-GUIDE.md'),
             'start': introduction(target), 'next': {'check':['check'], 'run':['run','headless=1','frames=1']}}
 
 

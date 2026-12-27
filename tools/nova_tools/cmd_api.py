@@ -207,7 +207,8 @@ MODES = {'discover': 'Pair implementation and verification candidates from quote
 def command_parser(mode=''):
     from .contracts import Parser
     p = Parser(prog=('nova api ' + mode).strip(), description=MODES.get(mode,
-               'Live names and static project use. One name opens details, several compare contracts. Use batch for full details, search for source, discover for suggestions.'))
+               'Overview and static project uses. For complex tasks inspect --all first. One name opens details, several compare. '
+               'Use batch for declarations, search --source for evidence, discover for suggestions. No match does not rule out support.'))
     p.add_argument('--json', action='store_true', help='JSON is already the default')
     if mode == 'discover':
         p.add_argument('words', nargs='*', metavar='TEXT', help='inline requirements instead of a file')
@@ -221,10 +222,10 @@ def command_parser(mode=''):
         p.add_argument('--project', metavar='DIR', help='include sources of this project (defaults to current or paired workspace project)')
         p.add_argument('--live', action='store_true', help='read graphics.get fields and match shader paths to recorded programs and texture writers via perf.get sources=true')
     if not mode:
-        p.add_argument('--all', action='store_true', help='include shared members and all project use sites in the overview')
+        p.add_argument('--all', action='store_true', help='full name map with shared declarations listed once and all static use sites')
         p.add_argument('--project', metavar='DIR', help='show static project uses in the overview or for selected names')
         p.add_argument('--members', metavar='SYMBOL', help='page through direct members, including inherited API')
-    p.add_argument('--module', metavar='NAME')
+    p.add_argument('--module', metavar='NAME', help='focus on one module from the map. Follow next.page for more')
     p.add_argument('--limit', type=int, help='1..100, default 20')
     p.add_argument('--offset', type=int, help='zero-based result offset')
     return p

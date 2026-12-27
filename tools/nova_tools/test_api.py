@@ -327,6 +327,7 @@ class TaskDiscoveryTests(unittest.TestCase):
         catalog = cmd_api.capability_map()
         self.assertEqual(catalog['mode'], 'map')
         self.assertNotIn('members',catalog)
+        self.assertIn('api --all', catalog['expand'])
         self.assertLess(len(json.dumps(catalog, ensure_ascii=False)), 18000)
         self.assertIn('VolumetricFog',catalog['modules']['render'].split())
         self.assertIn('check',catalog['tools']['command'].split())
@@ -340,6 +341,8 @@ class TaskDiscoveryTests(unittest.TestCase):
 
     def test_outline_is_exact_and_follows_declarations_across_kinds(self):
         full = cmd_api.capability_map(all_members=True)
+        self.assertLess(list(full).index('expand'), list(full).index('modules'))
+        self.assertIn('next.page', full['expand'])
         self.assertIn('Object3D',full['shared_with']['Mesh'].split())
         self.assertNotIn('position',full['members']['Mesh'].split())
         self.assertIn('actions.pressed',full['members']['input'].split())

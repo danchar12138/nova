@@ -6,13 +6,14 @@ from pathlib import Path
 import sys
 import uuid
 
+from .onboarding import ORIENT, entry_points
 from .common import EXIT_ERROR, EXIT_USAGE, LOCAL_TOOLS, REPO, summary
 from .contracts import (BACKGROUND, RUN, Parser, children, help_args, native_options, option_rule,
                         parameters, replay_help, validate_options)
 
 # Public names and short purposes only. Load a single handler for the next level.
 TOOLS = {
-    'api': 'Discover APIs, settings, errors, sources and live graphics',
+    'api': 'Map APIs, settings and project uses. Add --all for cross-module discovery',
     'new': 'Create an independent workspace, blank project or migrate edits' if not LOCAL_TOOLS else 'Create a blank project or export this workspace offline',
     'check': 'Check project configuration and TypeScript',
     'run': 'Run or capture a frame',
@@ -58,7 +59,7 @@ def runtime_binding(command, key, domain):
 
 
 def build_parser():
-    parser = Parser(prog="nova", description="Nova tools. Start with nova api. Compare with nova api NAME ... or use --all across modules. Verify with nova api SYMBOL. nova search WORDS finds sources. nova api discover TEXT suggests candidates.",
+    parser = Parser(prog="nova", description="Nova | AI-Native Game Engine. " + ORIENT,
                     epilog="nova COMMAND -h for details. Add --json for a machine-readable contract.", allow_abbrev=False)
     parser.add_argument("--version", action="store_true", help="print the source engine version as JSON")
     sub = parser.add_subparsers(dest="command", metavar="<command>")
@@ -321,7 +322,7 @@ def main(argv, *, run_started=None):
             if name in commands:
                 info = contract(name, argv[1:], commands[name])
             elif name in ('--help', '-h', '--json'):
-                info = dict(map_args=['api'], task_args=['api','discover','-h','--json'], commands={key: p.description for key,p in commands.items()},
+                info = dict(**entry_points(), commands={key: p.description for key,p in commands.items()},
                             help_args={k: help_args(k) for k in commands},
                             guide='project/ENGINE-GUIDE.md' if LOCAL_TOOLS else 'ENGINE-GUIDE.md', api='nova api', runtime='nova ctl list', background=list(BACKGROUND))
             else:

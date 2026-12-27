@@ -56,6 +56,21 @@ class Discovery(unittest.TestCase):
             for method in cmd_ctl.methods():
                 self.assertIn(('ctl', method, '-h', '--json'), visited)
 
+    def test_empty_help_and_fresh_project_offer_the_same_recovery_routes(self):
+        from .onboarding import introduction
+        root = self.invoke()
+        with tempfile.TemporaryDirectory() as temp:
+            start = introduction(Path(temp))
+            new = self.invoke('new', str(Path(temp) / 'empty'))
+            self.assertTrue(Path(new['guide']).is_file())
+        for key in ('map_args', 'all_args', 'task_args', 'expand'):
+            self.assertEqual(root[key], start[key])
+            self.assertEqual(root[key], new[key])
+        self.assertEqual(root['all_args'], ['api', '--all'])
+        self.assertIn('discover', root['expand'])
+        self.assertIn('--source', root['expand'])
+        self.assertIn('api --all', cli.build_parser().description)
+
     def test_machine_help_preserves_constraints_without_repeating_the_method_table(self):
         catalog = self.invoke('ctl', '-h', '--json')
         method = self.invoke(*catalog['help_args']['time.step'])

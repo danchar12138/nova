@@ -257,7 +257,8 @@ def check_content_boundary(root, findings):
             reject(f"{rel}: retired content or restoration path")
     # Test vectors are individually reviewed; a new source asset requires an explicit decision.
     vectors = {"tests/projects/lib-tests/" + name for name in ("tone48k.ogg", "assets/ext-textures.gltf", "assets/transmission.gltf")}
-    media = set(".png .tga .jpg .jpeg .gif .bmp .webp .exr .dds .hdr .ktx .ktx2 .svg .glb .gltf .fbx .obj .blend .nwm .nvg .nvt .ogg .flac .wav .mp3 .mp4 .mov .webm .zip .pak".split())
+    branding = {'.github/assets/nova.svg', '.github/assets/social.png', 'native/app/nova.ico'}
+    media = set(".ico .png .tga .jpg .jpeg .gif .bmp .webp .exr .dds .hdr .ktx .ktx2 .svg .glb .gltf .fbx .obj .blend .nwm .nvg .nvt .ogg .flac .wav .mp3 .mp4 .mov .webm .zip .pak".split())
     check_source_layout(root, reject)
     archives = check_archives(root, reject)
     vendor = root / "third_party/vendor"
@@ -268,7 +269,7 @@ def check_content_boundary(root, findings):
             present.add(rel.removeprefix("third_party/vendor/"))
         elif path.name.casefold() == ".gitmodules" and (rel != ".gitmodules" or not path.exists()):
             reject(f"{rel}: nested repositories are forbidden")
-        elif (path.suffix.lower() in media or ".zip.part" in path.name.lower()) and rel not in vectors and rel != '.github/assets/nova.svg':
+        elif (path.suffix.lower() in media or ".zip.part" in path.name.lower()) and rel not in vectors and rel not in branding:
             reject(f"{rel}: project media does not belong in the engine")
     for extra in sorted(present - archives):
         reject(f"third_party/vendor/{extra}: unlisted dependency archive")
@@ -281,7 +282,9 @@ def check_content_boundary(root, findings):
             if path.is_symlink() or path.resolve() != path.absolute():
                 reject(f"{rel}: linked runtime input")
             elif path.is_file() and path.name != ".gitkeep":
-                if path.suffix.lower() not in allowed_suffixes or path.name == "nova.json":
+                if rel == "native/app/nova.ico":
+                    continue
+                if (path.suffix.lower() not in allowed_suffixes and rel != "native/app/nova.rc.in") or path.name == "nova.json":
                     reject(f"{rel}: runtime accepts source and configuration, not project content")
                     continue
                 text = path.read_text(encoding="utf-8", errors="replace")

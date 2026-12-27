@@ -51,11 +51,19 @@ def tasks(root):
             if (p := parent / name).is_file() and p.resolve() == p]
 
 
+# Shared by human help, machine help and workspace creation. Keep recurring output small.
+ORIENT = ('Start or resume with nova api (modules, tools, static uses). For complex tasks inspect nova api --all '
+          'across modules. nova api discover TEXT suggests candidates only. Check gaps, dependencies and exclusions '
+          'against nova api SYMBOL and nova search NAME --source.')
+
+
+def entry_points():
+    return dict(map_args=['api'], all_args=['api', '--all'], task_args=['api', 'discover', '-h', '--json'], expand=ORIENT)
+
+
 def introduction(root, *, initial=True):
     from .cmd_api import discover_task
-    item = {'map_args':['api']}
-    if initial:
-        item['expand'] = 'api ROOT ... → members, api batch SYMBOL ... → declarations'
+    item = entry_points() if initial else {'map_args':['api']}
     if os.environ.get('NOVA_HINTS') == 'off':
         return item
     paths = tasks(root)
@@ -102,6 +110,8 @@ def introduction(root, *, initial=True):
             if len(hints) == 3:
                 break
         item.update(hints=hints, status=data['status'])
+        if not initial or len(data['items']) > len(hints) or data.get('truncated'):
+            item['scope'] = 'Preview only. Check the original task and api --all for gaps and exclusions.'
         if state.resolve()==state:
             state.parent.mkdir(exist_ok=True)
             state.write_text(key,encoding='ascii')

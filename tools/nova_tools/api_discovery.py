@@ -131,6 +131,12 @@ def build_map(lookup, discovery_rows, names=(), *, all_members=False, project=No
     names = list(dict.fromkeys(names))
     tools = {}
     result = dict(mode='map', scope='Static declarations only', next={})
+    if not names:
+        # Keep recovery visible even if a terminal clips the map or project references.
+        result['expand'] = ('Read modules and members in slices. Shared declarations appear once. ' if all_members else
+                            'For complex tasks or gaps inspect api --all. ') + (
+            'Compare via api NAME ... or verify via api batch SYMBOL ... If clipped use api --module NAME '
+            'or api --members SYMBOL and follow next.page.')
     try:
         for row in discovery_rows():
             tools[row['name']] = row
@@ -169,7 +175,6 @@ def build_map(lookup, discovery_rows, names=(), *, all_members=False, project=No
             cli.setdefault('setting',[]).extend(name for name in settings if name not in tools)
         result['tools'] = {kind:' '.join(items) for kind,items in cli.items()}
         result['tool_scope'] = 'Shared runtime options listed once under run. Use command help for all options.'
-        result['expand'] = 'api NAME for detail, api NAME ... to compare, api batch NAME ... for full declarations.'
         if not all_members:
             result['next']['all'] = ['api','--all']
         else:
@@ -261,8 +266,8 @@ def discover_content(data, origin, lookup, *, preview=False):
         raise ValueError('expected a UTF-8 text task of at most 1 MiB')
     from itertools import islice
     pieces = list(islice(segments(data.decode('utf-8-sig')), 33 if preview else None))
-    result = dict(mode='discover', task=origin, items=[], next={'map': ['api']},
-                  scope='Local suggestions only. Split goals and constraints yourself. Inspect api for missing or conflicting operations.')
+    result = dict(mode='discover', task=origin, next={'map': ['api'], 'all': ['api', '--all']},
+                  scope='Candidates only. Check every goal, dependency and exclusion against the map and exact declarations.', items=[])
     if preview and len(pieces) > 32:
         result['truncated'] = True
         pieces = pieces[:32]

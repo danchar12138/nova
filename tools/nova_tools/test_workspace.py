@@ -237,7 +237,8 @@ class WorkspaceBuilds(unittest.TestCase):
         self.enterContext(patch.object(cmd_workspace, 'restore'))
         self.enterContext(patch.object(cmd_workspace, 'check_runtime', return_value={}))
         tree = ''.join(f'100644 blob a\t{name}\0' for name in ('VERSION', 'ENGINE-GUIDE.md', 'AGENTS.md', release.GAME_RULES,
-                                                          '.github/assets/nova.svg', '.github/ISSUE_TEMPLATE/bug.yml'))
+                                                          '.github/assets/nova.svg', '.github/assets/social.png',
+                                                          '.github/ISSUE_TEMPLATE/bug.yml'))
         self.enterContext(patch.object(cmd_workspace, 'git', return_value=tree))
         self.enterContext(patch.object(cmd_workspace, 'baseline', side_effect=lambda stage: (stage / '.git').mkdir()))
 

@@ -99,7 +99,7 @@ def _inputs(root, copies, *, source_only=False):
         for path in _walk(root, prefix):
             if path.lower().endswith(NATIVE) or path.endswith(('/CMakeLists.txt', '/configure.raw', '/REVISION.txt')):
                 files.add(path)
-    binary = set()
+    binary = {'native/app/nova.ico'} if (root / 'native/app/nova.ico').is_file() else set()
     if not source_only:
         for folder in HEADERS:
             files.update(name for name in _walk(root, SDK + folder) if name.lower().endswith(NATIVE))
@@ -114,7 +114,7 @@ def _inputs(root, copies, *, source_only=False):
                 if not name.startswith('Kits/FidelityFX/') or '..' in Path(name).parts or '\\' in name:
                     raise ValueError('invalid FidelityFX header path: ' + name)
                 files.add(SDK + 'fidelityfx/' + name)
-        binary = set(copies.values()) | {SDK + path for path in LIBS}
+        binary |= set(copies.values()) | {SDK + path for path in LIBS}
         if (root / SDK / 'kit').exists():
             binary.add(SDK + 'kit/bin/cmcldeps.exe')
     with ThreadPoolExecutor(max_workers=4) as pool:

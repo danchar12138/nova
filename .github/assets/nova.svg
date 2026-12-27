@@ -1,10 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 300" width="1200" height="300" role="img" aria-label="Nova — Real-time game engine for Windows x64">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 336" width="1200" height="336" role="img" aria-label="Nova — AI-Native Game Engine for Windows x64">
   <defs>
     <linearGradient id="sky" x2="1" y2="0.3"><stop stop-color="#090f1c"/><stop offset="1" stop-color="#172247"/></linearGradient>
     <linearGradient id="ice" x2="0.8" y2="1"><stop stop-color="#92fff0"/><stop offset="1" stop-color="#77a4ff"/></linearGradient>
+    <clipPath id="corners"><rect width="1200" height="336" rx="18"/></clipPath>
   </defs>
-  <rect width="1200" height="300" rx="18" fill="url(#sky)"/>
-  <g transform="translate(937 146) rotate(-28) scale(1.17 .73)" fill="none" stroke-width="1.6" opacity=".78">
+  <g clip-path="url(#corners)">
+  <rect width="1200" height="336" rx="18" fill="url(#sky)"/>
+  <g transform="translate(929 168) rotate(-28) scale(1.17 .73)" fill="none" stroke-width="1.6" opacity=".78">
     <ellipse rx="263" ry="36" transform="rotate(0.0)" stroke="rgb(90,241,255)"/>
     <ellipse rx="263" ry="38" transform="rotate(4.5)" stroke="rgb(93,238,255)"/>
     <ellipse rx="263" ry="40" transform="rotate(9.0)" stroke="rgb(96,235,255)"/>
@@ -47,9 +49,11 @@
     <ellipse rx="263" ry="114" transform="rotate(175.5)" stroke="rgb(207,124,255)"/>
     <ellipse rx="263" ry="116" transform="rotate(180.0)" stroke="rgb(210,121,255)"/>
   </g>
-  <path fill="url(#ice)" d="M66 180V68h22l79 112h-34l-39-57v57zm49-112h34l22 32V68h27v112h-20z"/>
+  <path fill="url(#ice)" d="M66 165V53h22l79 112h-34l-39-57v57zm49-112h34l22 32V53h27v112h-20z"/>
   <g font-family="Segoe UI,Arial,sans-serif">
-    <text x="224" y="180" font-size="156" font-weight="700" letter-spacing="-7" fill="#f4f8ff">Nova</text>
-    <text x="67" y="244" font-size="29" letter-spacing="1" fill="#bed9ed">Real-time game engine for Windows x64</text>
+    <text x="224" y="165" font-size="156" font-weight="700" letter-spacing="-7" fill="#f4f8ff">Nova</text>
+    <text x="64" y="237" font-size="46" font-weight="600" letter-spacing="-1"><tspan fill="#87ebf8">AI-Native</tspan><tspan fill="#ecf2ff"> Game Engine</tspan></text>
+    <text x="67" y="288" font-size="23" letter-spacing="1.1" fill="#b4c9e3">Windows x64 · Direct3D 12 · TypeScript</text>
+  </g>
   </g>
 </svg>

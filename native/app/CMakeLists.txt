@@ -10,6 +10,14 @@ target_link_libraries(nova_app_lib PUBLIC nova_core nova_asset nova_platform nov
 
 add_executable(nova src/main.cpp utf8.manifest)
 nova_configure_target(nova)
+# Shipping receives only the game's resources during packaging.
+if(NOT CMAKE_BUILD_TYPE STREQUAL "Shipping")
+  enable_language(RC)
+  configure_file(nova.rc.in nova.rc @ONLY)
+  set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/nova.rc" PROPERTIES
+    INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}" OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/nova.ico")
+  target_sources(nova PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/nova.rc")
+endif()
 target_link_libraries(nova PRIVATE nova_app_lib)
 nova_copy_streamline(nova)
 nova_copy_fidelityfx(nova)

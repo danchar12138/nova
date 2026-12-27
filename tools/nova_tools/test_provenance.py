@@ -105,6 +105,13 @@ class BuildProvenance(unittest.TestCase):
             self.assertIn(name, self.inspect(False)['changed_inputs'])
             path.write_bytes(data)
 
+    def test_icon_tracks_binary_edits_without_text_normalization(self):
+        icon = 'native/app/nova.ico'
+        self.put(icon, b'a\r\nb')
+        self.run_build()
+        self.put(icon, b'a\nb')
+        self.assertIn(icon, self.inspect(False)['changed_inputs'])
+
     def test_fidelityfx_manifest_and_jolt_inputs(self):
         before = self.inspect()
         prefix = p.SDK + 'fidelityfx/'
