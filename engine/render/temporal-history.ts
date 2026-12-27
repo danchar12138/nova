@@ -6,7 +6,7 @@ type Source = "point" | "integrated" | null;
 type ResetReason = "output-size" | "render-size" | "mode" | "cut" | "effects" | "no-resolve"
     | "ray-sample-limit" | "denoiser" | "ssr" | "shadows";
 
-/** Per-view history. The target set owns output color and current depth; only the spare depth
+/** @internal Per-view history. The target set owns output color and current depth; only the spare depth
  * and supersampled color pair belong here. No references to the renderer, scene or effects. */
 export class TemporalHistoryState {
     private index = 0;

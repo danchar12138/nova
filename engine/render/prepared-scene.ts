@@ -14,6 +14,7 @@ interface PreparedSceneFrame {
     virtualMeshes: VirtualMesh[];
 }
 
+/** @internal Collect visible inputs, excluding ray proxies in reference mode. */
 export function collectVisible(scene: Scene, reference: boolean): PreparedSceneFrame {
     const meshes: Mesh[] = [];
     const lights: Light[] = [];

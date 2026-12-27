@@ -1,6 +1,6 @@
 import { TextureUsage, type GpuTexture, createTexture } from "../gpu";
 
-/** Renderer-owned attachments. Project-owned textures never enter this set. */
+/** @internal Renderer-owned attachments. Project-owned textures never enter this set. */
 export class RenderTargetSet {
     visibility!: GpuTexture;
     depth!: GpuTexture;
