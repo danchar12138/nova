@@ -1,0 +1,28 @@
+name: 报告缺陷 · Bug report
+description: 可复现的崩溃、错误结果或性能退化
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: 请移除凭据、个人路径和未公开素材。Please redact sensitive information.
+  - type: textarea
+    id: environment
+    attributes:
+      label: 运行环境
+      description: SDK 版本或提交号、Windows 版本。涉及画面时请注明 GPU 和驱动。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 如何复现
+      description: 从哪个目录执行了哪些命令？只提供复现所需的最小输入。
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 预期与实际结果
+      description: 说明差异，附相关错误码或测量值。
+    validations:
+      required: true

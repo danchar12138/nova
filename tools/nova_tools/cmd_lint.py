@@ -90,7 +90,7 @@ def check_current_docs(root, findings):
         else:
             paths.append(path)
     retired = re.compile(r"(?:decisions/0\d{3}|\bADR\s+0\d{3}|\bPLAN\s+(?:section|§|[DPQ]\d)|(?m:^#{1,4} +v[0-9]+[.]))")
-    link = re.compile(r'(?<!!)\[[^\]\n]+\]\(([^\s)]+)(?:\s+"[^"\n]*")?\)')
+    link = re.compile(r'\[[^\]\n]+\]\(([^\s)]+)(?:\s+"[^"\n]*")?\)')
     for path in paths:
         text = path.read_text(encoding="utf-8")
         rel = path.relative_to(root).as_posix()
@@ -268,7 +268,7 @@ def check_content_boundary(root, findings):
             present.add(rel.removeprefix("third_party/vendor/"))
         elif path.name.casefold() == ".gitmodules" and (rel != ".gitmodules" or not path.exists()):
             reject(f"{rel}: nested repositories are forbidden")
-        elif (path.suffix.lower() in media or ".zip.part" in path.name.lower()) and rel not in vectors:
+        elif (path.suffix.lower() in media or ".zip.part" in path.name.lower()) and rel not in vectors and rel != '.github/assets/nova.svg':
             reject(f"{rel}: project media does not belong in the engine")
     for extra in sorted(present - archives):
         reject(f"third_party/vendor/{extra}: unlisted dependency archive")

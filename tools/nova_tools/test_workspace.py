@@ -236,7 +236,8 @@ class WorkspaceBuilds(unittest.TestCase):
         self.enterContext(patch.object(cmd_workspace, 'inspect_build', side_effect=inspect))
         self.enterContext(patch.object(cmd_workspace, 'restore'))
         self.enterContext(patch.object(cmd_workspace, 'check_runtime', return_value={}))
-        tree = ''.join(f'100644 blob a\t{name}\0' for name in ('VERSION', 'ENGINE-GUIDE.md', 'AGENTS.md', release.GAME_RULES))
+        tree = ''.join(f'100644 blob a\t{name}\0' for name in ('VERSION', 'ENGINE-GUIDE.md', 'AGENTS.md', release.GAME_RULES,
+                                                          '.github/assets/nova.svg', '.github/ISSUE_TEMPLATE/bug.yml'))
         self.enterContext(patch.object(cmd_workspace, 'git', return_value=tree))
         self.enterContext(patch.object(cmd_workspace, 'baseline', side_effect=lambda stage: (stage / '.git').mkdir()))
 
@@ -248,8 +249,10 @@ class WorkspaceBuilds(unittest.TestCase):
         self.assertEqual((self.target / 'project/ENGINE-GUIDE.md').read_bytes(), b'guide')
         self.assertFalse((self.target / 'project/AGENTS.md').exists())
         self.assertFalse((self.target / 'nova/sdk/AGENTS.md').exists())
-        self.assertEqual(json.loads((self.target / 'nova/SDK.json').read_bytes())['files']['AGENTS.md'],
-                         release.file_digest(self.target / 'AGENTS.md'))
+        files = json.loads((self.target / 'nova/SDK.json').read_bytes())['files']
+        self.assertEqual(files['AGENTS.md'], release.file_digest(self.target / 'AGENTS.md'))
+        self.assertFalse(any(name.startswith('.github/') for name in files))
+        self.assertFalse((self.target / 'nova/.github').exists())
 
     def invoke(self, *options, expected=0):
         with redirect_stdout(StringIO()) as out:

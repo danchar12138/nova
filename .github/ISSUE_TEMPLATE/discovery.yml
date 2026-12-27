@@ -1,0 +1,21 @@
+name: 创作需求与易用性 · Usability
+description: 找不到操作、接口难用或需要补充基础能力
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: 请移除凭据、个人路径和未公开素材。Please redact sensitive information.
+  - type: textarea
+    id: goal
+    attributes:
+      label: 最初想实现什么？
+      description: 请保留原始问法、限制条件和希望看到的结果。无需知道 API 名称。
+    validations:
+      required: true
+  - type: textarea
+    id: attempt
+    attributes:
+      label: 在哪一步遇到困难？
+      description: 注明 SDK 版本或提交号、尝试过的入口及返回结果。尚未找到入口也可以直接说明。
+    validations:
+      required: true

@@ -37,6 +37,7 @@ class CurrentDocumentationTests(unittest.TestCase):
         broken = dict(docs)
         broken["ENGINE-GUIDE.md"] = "[missing](not-here.ts)"
         self.assertTrue(self.scan(broken))
+        self.assertTrue(self.scan({**docs, "README.md": "![Nova](.github/assets/missing.svg)"}))
         for text in ("ADR 0034", "PLAN section 8.3", "### v2.0 regression"):
             self.assertTrue(self.scan({**docs, "DEVELOPMENT-ROADMAP.md": text}))
 

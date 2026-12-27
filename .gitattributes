@@ -17,3 +17,4 @@
 *.nvec binary
 third_party/*/** -text
 third_party/vendor/* binary
+third_party/** linguist-vendored

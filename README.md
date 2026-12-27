@@ -1,14 +1,23 @@
-# Nova
+# ![Nova — Real-time game engine for Windows x64](.github/assets/nova.svg)
 
-**Windows x64 · Direct3D 12 · TypeScript · C++ · Slang**
+**Nova 是一套为开发者和 AI 编程助手设计的实时游戏引擎。** 从一个空的帧回调开始，用 TypeScript 编写场景和交互。遇到镜头穿墙、物理碰撞或渲染问题时，可以在同一个工作区查找能力、读实现、改代码，再用回放验证结果。
 
-Nova 是一套可直接编辑源码的实时游戏引擎。从空白项目开始，用 TypeScript 编写交互和场景，按需选用渲染、几何、物理与声音工具。你也可以直接编写 GPU 计算和绘制过程，逐帧检查它们如何改变最终画面。
+[下载游戏 SDK](https://github.com/danchar12138/nova/releases/latest) · [引擎指南](ENGINE-GUIDE.md) · [开发路线](DEVELOPMENT-ROADMAP.md) · [反馈问题](https://github.com/danchar12138/nova/issues/new/choose)
 
-[下载 SDK](https://github.com/danchar12138/nova/releases/latest) · [引擎指南](ENGINE-GUIDE.md) · [开发路线](DEVELOPMENT-ROADMAP.md) · [维护约定](AGENTS.md)
+## 选择起点
 
-## 制作游戏
+需要支持 Direct3D 12 的 Windows x64 电脑。以下命令在 PowerShell 中执行。
 
-在支持 Direct3D 12 的 Windows x64 电脑上解压 Release 中的 SDK，用 PowerShell 在解压目录运行以下命令。目标目录应为空或尚未创建。
+| 你的目标 | 从哪里开始 | 包含什么 |
+| --- | --- | --- |
+| 制作游戏 | [Releases](https://github.com/danchar12138/nova/releases) 中以 `SDK.zip` 结尾的附件 | 可运行的引擎、可编辑源码和游戏开发工具 |
+| 使用主分支新能力或修改 C++ | [克隆仓库](#从源码构建) | 引擎源码、锁定的依赖和原生构建工具 |
+
+**主分支可能领先于发行版。** 使用 SDK 时请以对应版本的发布说明和包内指南为准。GitHub 自动生成的 Source code 压缩包没有 Git 历史，不能代替完整克隆。
+
+### 创建游戏工作区
+
+在解压后的 SDK 根目录运行以下命令。选择一个空目录或尚未创建的目录。
 
 ```powershell
 .\nova.cmd new --workspace ..\MyGame
@@ -17,30 +26,50 @@ Set-Location ..\MyGame
 .\nova.cmd run
 ```
 
-从 `project/src/main.ts` 开始。初始入口只有一个空的帧回调。根目录 `AGENTS.md` 提供游戏开发规则。工作区里的引擎源码可以就地阅读和修改，项目内的 `ENGINE-GUIDE.md` 对应你下载的版本。先看当前引擎提供哪些操作，再按需核对声明和源码。
+首次运行时场景为空。打开 `project/src/main.ts` 写下第一帧。游戏代码在 `project/`，引擎实现在 `nova/`。让 AI 接手时，打开整个 `MyGame` 工作区，根目录的 `AGENTS.md` 会指向游戏开发入口。
+
+### 从源码构建
 
 ```powershell
-.\nova.cmd api
-.\nova.cmd api Physics Camera
+git clone https://github.com/danchar12138/nova.git
+Set-Location nova
+.\nova.cmd build
+```
+
+首次构建会校验并展开依赖。构建成功后可以在干净的源码提交上执行上面的工作区创建命令。
+
+## 跟拍镜头靠近墙壁时，怎样避免穿墙？
+
+在主分支根目录试一次。先描述现象，再查候选操作的参数，最后追到实现。
+
+```powershell
+.\nova.cmd api "第三人称视角靠近墙壁"
 .\nova.cmd api Physics.limitCamera
 .\nova.cmd search Physics.limitCamera --source
 ```
 
-## 开发引擎
+第一条命令会给出候选操作和适用条件。打开 [Physics.limitCamera](engine/physics.ts) 可以看到它从支点向期望机位做球形扫掠。
 
-克隆仓库后，在仓库根目录执行 `nova.cmd`。首次构建会校验并展开 Git 中锁定的工具和依赖，预留足够的本地磁盘空间。发行 SDK 使用预编译的原生程序。修改 C++ 需要仓库中的构建工具。
-
-```powershell
-.\nova.cmd build
-.\nova.cmd api
-.\nova.cmd accept engineering
+```ts
+const { position, hit } = physics.limitCamera(pivot, desired, 0.12, { ignore: player })
 ```
 
-| 从哪里读起 | 负责什么 |
-| --- | --- |
-| [engine/index.ts](engine/index.ts) | TypeScript 公共入口和可组合的高层实现 |
-| [native](native) · [shaders](shaders) | 平台、GPU、实时计算与着色器 |
-| [tools](tools) · [tests](tests) | 命令入口、诊断、回放与工程验证 |
-| [third_party](third_party) | 依赖源码、锁定输入及[组件来源](third_party/components.json) |
+这里的 `0.12` 是探测半径，单位为米。用 `position` 设置机位，用 `hit` 检查遮挡物。**如果支点已经在墙里，这个方法无法把它推出去。** 这也是为什么值得在接入前看一眼实现。
 
-工程检查能复现输入、报告测量值和定位错误。请在真实运行中另行审看连续画面、声音与交互。对外分发前请逐项核对所用组件、模型与运行库的授权范围。
+## 深入引擎
+
+| 想了解什么 | 从这里读起 |
+| --- | --- |
+| TypeScript 暴露了哪些能力，如何组合 | [公共入口](engine/index.ts) · [物理](engine/physics.ts) · [相机](engine/scene/camera.ts) |
+| 一帧怎样从场景走到 GPU | [渲染模块](engine/render) · [原生实现](native) · [Slang 着色器](shaders) |
+| 怎样复现一次操作并核对画面与声音 | [引擎指南](ENGINE-GUIDE.md) · [命令实现](tools/nova_tools) · [测试](tests) |
+
+`record` 可以保留回放输入和连续画面，混音器启用时还会采集声音。工程检查能定位偏差。镜头是否舒服、音效是否及时、操作是否顺手，仍需亲自看、听和试玩。
+
+## 反馈与贡献
+
+- **运行结果异常**　[报告缺陷](https://github.com/danchar12138/nova/issues/new?template=bug.yml)，附版本、最短复现步骤和预期结果。提交前请移除个人路径、凭据和未公开素材。
+- **知道想做什么，却找不到合适的操作**　[描述创作需求](https://github.com/danchar12138/nova/issues/new?template=discovery.yml)。保留最初的问法和尝试过的入口，有助于判断是检索遗漏、接口难用还是能力缺失。
+- **准备改代码**　先看[当前路线](DEVELOPMENT-ROADMAP.md)和[维护约定](AGENTS.md)。提交时说明改动前后的可观察差异、复现方法和未验证范围。完整工程检查可运行 `.\nova.cmd accept engineering`。
+
+本仓库未声明开源许可证。对外分发前请核对项目授权及[第三方组件](third_party/components.json)、模型和运行库的各自条款。

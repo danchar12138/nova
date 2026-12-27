@@ -86,7 +86,7 @@ def snapshot(root, *, missing_build=None):
         spec, rel = row.split('\t', 1)
         if not spec.startswith(('100644 blob ', '100755 blob ')) or rel.startswith('runtime/') or rel == 'SDK.json':
             raise ValueError('unexpected source entry: ' + rel)
-        if rel not in OMIT and not rel.startswith('third_party/vendor/'):
+        if rel not in OMIT and not rel.startswith(('third_party/vendor/', '.github/')):
             files['AGENTS.md' if rel == GAME_RULES else rel] = checked(root, rel)
     if 'AGENTS.md' not in files:
         raise ValueError('missing tracked game instructions: ' + GAME_RULES)
