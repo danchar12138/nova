@@ -15,6 +15,7 @@ The run is deterministic (seed=1: fixed 1/60 s steps), headless, on the same mac
 """
 import json
 import math
+import os
 import shutil
 import subprocess
 import tempfile
@@ -61,6 +62,24 @@ def find_tests(project):
     return sorted(tests.rglob("*.test.ts")) if tests.is_dir() else []
 
 
+def read_progress(path):
+    # The next test may atomically replace progress.json during this read. Ordinary Windows
+    # opens deny rename, which can fail the test run precisely when the observer polls it.
+    if os.name != 'nt':
+        return path.read_bytes()
+    import _winapi
+    import msvcrt
+    share_read_write_delete = 1 | 2 | 4
+    handle = _winapi.CreateFile(str(path), _winapi.GENERIC_READ, share_read_write_delete, 0, _winapi.OPEN_EXISTING, 0, 0)
+    try:
+        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+    except OSError:
+        _winapi.CloseHandle(handle)
+        raise
+    with os.fdopen(fd, 'rb') as stream:
+        return stream.read()
+
+
 def run_ts_tests(project, root=REPO, config="dev", text_filter="", timeout=None, *, upscaler=None):
     """Runs the project's TS tests in the engine. Returns {"passed","failed","skipped","tests":[...]} or {"error": ...}."""
     project = Path(project).resolve()
@@ -97,7 +116,7 @@ def run_ts_tests(project, root=REPO, config="dev", text_filter="", timeout=None,
 
         def last_progress():
             try:
-                state = json.loads((folder / "progress.json").read_bytes())
+                state = json.loads(read_progress(folder / "progress.json"))
                 return state if isinstance(state, dict) else None
             except (OSError, ValueError):
                 return None

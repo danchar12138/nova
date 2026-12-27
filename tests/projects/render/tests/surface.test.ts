@@ -1,4 +1,4 @@
-import { createComputePipeline, TextureUsage, RenderSurface, SpatialResolve, display, viewRelative, Vector3, PerspectiveCamera, Group, WorldPartition } from "nova";
+import { createComputePipeline, TextureUsage, RenderSurface, SpatialResolve, display, viewRelative, Vector3, PerspectiveCamera, Group, WorldPages, MeshBasicMaterial, WorldPartition } from "nova";
 import { expect, it } from "nova/test";
 
 it("standalone stages > custom path > per-view spatial, temporal, resize, fit and invalid input", async () => {
@@ -54,14 +54,43 @@ it("standalone stages > custom path > multi-view residency is independent from t
     expect(() => w.update(at(NaN))).toThrow("finite");
 });
 
+it("standalone stages > custom path > prediction never replaces the view or moves its fade on reversal", () => {
+    const w = new WorldPages({cellSize:10,loadRadius:9,unloadRadius:15,fadeWidth:3,budgetMs:100,
+        tileQuads:1,heightAt:()=>0,terrainMaterial:new MeshBasicMaterial()});
+    const here = {x:12.5,z:5};
+    for (const x of [100,-100,0]) {
+        w.updateAhead(here,{x,z:0},1);
+        expect(w.isLoaded(0,0)).toBe(true);
+        let weight = -1;
+        w.forEachReady((c,v)=>{ if (!c.x && !c.z) weight = v; });
+        expect(weight).toBeCloseTo(.5,6);
+    }
+    w.update([]);
+});
+
+it("standalone stages > custom path > late load, per-view weights and cancellation on teleport", () => {
+    const w = new WorldPartition({cellSize:10,loadRadius:8,budgetMs:0,fadeInSeconds:1,*load(){yield;}});
+    const a = {x:5,z:5}, b = {x:205,z:5};
+    const weight = (view:typeof a) => { let value = -1; w.forEachReady((c,v)=>{ if (!c.x) value = v; },view); return value; };
+    expect(()=>w.update(a)).toThrow("deltaSeconds");
+    w.update(a,1); expect(weight(a)).toBe(-1);
+    w.update(a,1); expect(weight(a)).toBe(0);
+    w.update([a,b],.5); expect(weight(a)).toBeCloseTo(.5,6); expect(weight(b)).toBe(0);
+    w.update(a,.5); expect(weight(a)).toBe(1); expect(w.cellCount).toBe(1);
+    w.update(b,0); expect(weight(a)).toBe(-1); expect(w.isLoaded(20,0)).toBe(false);
+    w.update([],0); expect(w.cellCount).toBe(0);
+});
+
 it("standalone stages > custom path > phase integration, filtered slopes and medium path splitting", async () => {
     const view = new RenderSurface(), kernel = createComputePipeline({file:"footprint.slang"});
     try {
-        const output = view.target("test","rgba32float",8,2,TextureUsage.Storage | TextureUsage.CopySrc);
+        const output = view.target("test","rgba32float",8,3,TextureUsage.Storage | TextureUsage.CopySrc);
         kernel.dispatchThreads({output:output.uav},[8,1]);
         const {pixels} = await output.readFloats();
         let coverage = 0;
         for (let i=0; i<32; i+=4) {
+            expect(pixels[i+64]).toBeCloseTo(pixels[i+65],5);
+            expect(pixels[i+66]).toBe(1); expect(pixels[i+67]).toBe(0);
             coverage += pixels[i];
             expect(pixels[i+1]).toBeCloseTo(.25,5);
             expect(pixels[i+2]).toBeCloseTo(1-Math.exp(-1),5);

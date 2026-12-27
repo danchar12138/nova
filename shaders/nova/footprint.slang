@@ -12,6 +12,18 @@ float periodicCoverage(float phase, float lo, float hi, float width)
     return saturate((area.y - area.x) / width);
 }
 
+// Single non-repeating interval. For a varying signal on a grid, weight each intersected
+// cell by the product of its axis coverages, then sum. Pass offsets relative to the cell
+// to retain precision. For footprints spanning many cells, use filtered levels instead.
+float intervalCoverage(float center, float lo, float hi, float width)
+{
+    if (width <= 1e-6)
+        return center >= lo && center < hi ? 1.0 : 0.0;
+    float a = saturate((lo - center) / width + 0.5);
+    float b = saturate((hi - center) / width + 0.5);
+    return max(0.0, b - a);
+}
+
 // First-order coverage of a negative-inside signed distance. Supply fwidth(distance).
 float edgeCoverage(float distance, float width)
 {

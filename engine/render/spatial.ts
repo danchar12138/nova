@@ -44,6 +44,12 @@ export class SpatialResolve {
         }
     }
 
+    /** @internal Include both passes when the packaged view starts at one sample. */
+    prepareSum(): void {
+        this.accumulate ??= createComputePipeline({ file: "nova/spatial.slang", entry: "accumulate", name: "nova linear sum" });
+        this.average ??= createComputePipeline({ file: "nova/spatial.slang", entry: "show", name: "nova linear mean" });
+    }
+
     /** Add a live storage 2D rgba16float or rgba32float texture. Reuse it after this call.
      * Optional borrowed {@link HistogramExposure} state before metering removes its current multiplier
      * (x, positive) from RGB. Keep fixed exposure constant. Clipped samples cannot be recovered. */
@@ -55,8 +61,8 @@ export class SpatialResolve {
             this.scratch?.dispose();
             this.scratch = createTexture({ width, height, format: "rgba32float", usage: TextureUsage.Storage, name: "nova linear sum" });
         }
-        this.accumulate ??= createComputePipeline({ file: "nova/spatial.slang", entry: "accumulate", name: "nova linear sum" });
-        this.accumulate.dispatchThreads({ hdr: hdr.uav, accum: this.scratch.uav, size: [width,height], count: this.samples,
+        this.prepareSum();
+        this.accumulate!.dispatchThreads({ hdr: hdr.uav, accum: this.scratch.uav, size: [width,height], count: this.samples,
             ...(exposureState ? { autoExposure: 1, exposureState } : {}) }, [width,height]);
         this.samples++;
     }
@@ -67,9 +73,8 @@ export class SpatialResolve {
         if (!this.samples) throw new NovaError("NV-RENDER-0001", "SpatialResolve needs add() before resolve()");
         this.check(output);
         if (exposureState !== undefined) checkExposureState(exposureState);
-        this.average ??= createComputePipeline({ file: "nova/spatial.slang", entry: "show", name: "nova linear mean" });
         const size: [number, number] = [output.width, output.height];
-        this.average.dispatchThreads({ hdr: output.uav, accum: this.scratch!.uav, size, count: this.samples,
+        this.average!.dispatchThreads({ hdr: output.uav, accum: this.scratch!.uav, size, count: this.samples,
             ...(exposureState ? { autoExposure: 1, exposureState } : {}) }, size);
     }
 

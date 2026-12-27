@@ -1,3 +1,4 @@
+import { renderConfig } from "../app";
 import { display } from "../display";
 import { NovaError } from "../errors";
 import { AreaDownsample, createComputePipeline, createSampler, createTexture, present, TextureUsage,
@@ -10,7 +11,7 @@ function fail(message: string): never { throw new NovaError("NV-RENDER-0001", `R
 /** Per-view resources for custom draws, compute or external passes. No scene or Renderer required.
  * @effect 自绘跟随窗口像素，按需复用空间抗锯齿、时域重建与等比呈现。Resize targets and resolve a custom view before UI.
  * Use stable nointerpolation IDs for procedural seeds. In Slang import nova.footprint for cellSeed,
- * periodicCoverage(phase,lo,hi,fwidth(phase)) and edgeCoverage(signedDistance,width). Filter before thresholding.
+ * periodicCoverage(phase,lo,hi,fwidth(phase)) and edgeCoverage(signedDistance,width). For varying cells sum intervalCoverage weighted by each value.
  * For varying normals use filteredRoughness, for cross-view coverage use keepCoverage(seed,weight).
  * Share {@link fitShadowCascades} across draw paths. For linear scattering see {@link FogPasses} or
  * import nova.mediumintegral and composeMedium(mediumSegment(source, extinction, metres), float4(rgb,0)).
@@ -59,6 +60,7 @@ export class RenderSurface {
         checkShifts(shifts, false);
         if (this.sampling) fail("nested draws need a separate view");
         const t = this.allocate("linear", "rgba16float", width, height, TextureUsage.Sampled | TextureUsage.Storage | TextureUsage.RenderTarget | TextureUsage.CopySrc);
+        if (renderConfig.packageRecording) this.sum.prepareSum();
         this.sampling = true;
         this.sum.reset();
         try {
@@ -80,7 +82,7 @@ export class RenderSurface {
               width = display.width, height = display.height): GpuTexture {
         if (!input.depth || !input.motion) fail("reprojection requires reversed depth and UV motion, use sample for spatial AA");
         const history = this.previous?.width === width && this.previous.height === height ? this.previous : undefined;
-        const output = this.allocate(this.previous === this.targets.get("a") ? "b" : "a", "rgba16float", width, height,
+        const output = this.allocate(this.previous && this.previous === this.targets.get("a") ? "b" : "a", "rgba16float", width, height,
                                      TextureUsage.Storage | TextureUsage.Sampled | TextureUsage.CopySrc);
         this.temporal ??= new TemporalResolve();
         this.temporal.dispatch({ ...input, history, output });
@@ -106,6 +108,11 @@ export class RenderSurface {
         const x = Math.floor((width-w)/2), y = Math.floor((height-h)/2);
         const usage = TextureUsage.Sampled | TextureUsage.Storage;
         let image = source;
+        // The recording viewport cannot predict the desktop or a later window resize.
+        if (renderConfig.packageRecording) {
+            this.area ??= new AreaDownsample();
+            this.fit ??= createComputePipeline({file:"nova/fit.slang"});
+        }
         if (w < source.width || h < source.height) {
             this.area ??= new AreaDownsample();
             image = this.allocate("reduced", "rgba8unorm", w, h, usage);

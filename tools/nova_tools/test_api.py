@@ -724,7 +724,13 @@ class ApiLookupTests(unittest.TestCase):
 
     def test_type_alias_search_keeps_its_declared_definition(self):
         result = lookup("world metres")
-        point, = [row for row in result["matches"] if row["name"] == "Point"]
+        matches = list(result["matches"])
+        while result.get("next_offset") is not None:
+            self.assertEqual(result["next_offset"], len(matches))
+            result = lookup("world metres", offset=result["next_offset"])
+            self.assertTrue(result["matches"])
+            matches.extend(result["matches"])
+        point, = [row for row in matches if row["name"] == "Point"]
         self.assertIn("export type Point =", point["signature"])
         self.assertNotIn(": any", point["signature"])
 
@@ -749,7 +755,10 @@ class ApiLookupTests(unittest.TestCase):
         self.assertEqual(batch['results'][1]['mode'], 'tool')
         timing = invoke('record.fps', 'record.audio', 'record.speed')['contracts']
         mix = timing['record.audio']['constraints']['mix']
-        self.assertEqual(timing['record.fps']['constraints']['requires_audio_off_if_other_than'], mix['fps'])
+        rates = timing['record.fps']['constraints']
+        self.assertEqual(rates['default'], mix['fps'])
+        self.assertEqual(rates['mixed_stream_fps'], [60, 30])
+        self.assertEqual(rates['mixed_sequence_fps'], [60])
         self.assertEqual(timing['record.speed']['constraints']['with_mix'], mix['speed'])
         absent = invoke('Unknown.localToWorld')
         self.assertFalse(absent['matches'])

@@ -299,13 +299,15 @@ RESULT_FIELDS = dict(manifest='attempt or published capture JSON', video='MP4 wh
 SHARE_FROM = 600
 EXTRA = {'preview': 'off|mp3', 'storage': 'stream|auto|separate', 'pipeline': 'auto|serial|overlap', 'audio': 'auto|1|0', 'audio-checks': 'FILE', 'probe': 'FIRST:LAST:STEP', 'retry': 'NAME', 'fps': 'uint:1..1000'}
 DEFAULT_AUDIO = 'auto'
+HALF_FPS = record_audio.FPS // 2
 CAPTURE_IDLE_TIMEOUT = 300
 MIX_SPEEDS = ('1', 'max')
 BINDINGS = {'preview': dict(default='off', description='Optional preview.mp4 with MP3 for AAC-limited players. Requires FFmpeg with libmp3lame on PATH. Keeps verified AAC master.'),
             'frames': dict(required_unless=['retry', 'recover']),
-            'fps': dict(default=record_audio.FPS, description='Streaming fps=30 needs an even tick count. Simulation stays at 60 Hz. Mixed PNG sequences require fps=60.'),
+            'fps': dict(default=record_audio.FPS, mixed_stream_fps=[record_audio.FPS, HALF_FPS],
+                        mixed_sequence_fps=[record_audio.FPS], description='Streaming fps=30 needs an even tick count. Simulation stays at 60 Hz. Mixed PNG sequences require fps=60.'),
             'speed': dict(with_mix=MIX_SPEEDS),
-            'storage': dict(default='stream', min_frames=SHARE_FROM,
+            'storage': dict(default='stream', share_from_frames=SHARE_FROM,
                             description='Stream SDR to H.264. auto retains and shares byte-identical PNGs within a long recording via hard links. Replace instead of editing in place. Use separate for independent files.'),
             'pipeline': dict(default='auto', native_overlap_min_frame_pixels=media_process.MIN_FRAME_PIXELS,
                              native_overlap_min_total_pixels=media_process.MIN_TOTAL_PIXELS,
@@ -504,7 +506,7 @@ def encode_capture(folder, fps, frames, audio, *, live=None, mux_only=False):
         stamps = media.pop('video_pts_100ns', None)
         media.pop('pcm_windows', None)
         media.pop('pcm_shape', None)
-    video_frames = frames // 2 if mux_only and fps == 30 else frames
+    video_frames = frames // 2 if mux_only and fps == HALF_FPS else frames
     if video and media is not None:
         if type(media.get('frames')) is not int or media['frames'] != video_frames:
             return '', f"decoded MP4 frame count {media.get('frames')} differs from recording ({video_frames})", media
@@ -600,7 +602,7 @@ def encoding_settings(config, pending):
         raise ValueError('capture not ready for encoding')
     frames, fps, audio = (config.get(key) for key in ('frames', 'fps', 'audio'))
     if (type(frames) is not int or frames < 1 or type(fps) is not int or fps < 1
-            or type(audio) is not bool or (audio and fps != 60 and not (config.get('stream') and fps == 30 and frames % 2 == 0))):
+            or type(audio) is not bool or (audio and fps != 60 and not (config.get('stream') and fps == HALF_FPS and frames % 2 == 0))):
         raise ValueError('invalid recording frame count, fps or audio mode')
     return frames, fps, audio
 
@@ -982,7 +984,7 @@ def capture(rest, destination):
     stream = storage == 'stream'
     if stream and not can_stream:
         raise ValueError('storage=stream requires a full SDR recording with pipeline=auto')
-    half_rate = stream and fps == 30
+    half_rate = stream and fps == HALF_FPS
     if half_rate and frames % 2:
         raise ValueError('fps=30 needs an even number of 60 Hz simulation frames')
     if audio and ((fps != record_audio.FPS and not half_rate) or (speed not in MIX_SPEEDS and float(speed) != float(MIX_SPEEDS[0]))):

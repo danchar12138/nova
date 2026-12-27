@@ -29,6 +29,9 @@ export interface WorldPartitionOptions {
     /** Width in metres inside loadRadius for smooth distance coverage (default zero). The project
      * applies the weight to its draws, including shadow or reflection passes. This does not blend materials. */
     fadeWidth?: number;
+    /** Smooth the weight after each loader completes, including late arrivals (default zero).
+     * When enabled, pass simulation delta seconds on every update. No wall clock is sampled. */
+    fadeInSeconds?: number;
     /** Builds a cell. Add objects to `cell.group`. */
     load: CellLoader;
     /** Called before a cell's group is removed from the world (release GPU resources that are not shared). */
@@ -51,6 +54,8 @@ export interface WorldPartitionStats {
 
 interface CellState extends WorldCell {
     distance: number;
+    residentDistance: number;
+    age: number;
     iterator: Iterator<void> | null;
     ready: boolean;
 }
@@ -77,11 +82,11 @@ export class WorldPartition extends Group {
     constructor(options: WorldPartitionOptions) {
         super();
         this.type = "WorldPartition";
-        this.options = { fadeWidth: 0, unloadRadius: options.loadRadius + options.cellSize, budgetMs: 2, unload: options.unload, ...options } as WorldPartition["options"];
-        const {cellSize,loadRadius,unloadRadius,budgetMs,fadeWidth} = this.options;
-        if (![cellSize,loadRadius,unloadRadius,budgetMs,fadeWidth].every(Number.isFinite) || cellSize <= 0 || loadRadius <= 0 ||
-            unloadRadius < loadRadius || budgetMs < 0 || fadeWidth < 0 || fadeWidth > loadRadius)
-            throw new Error("WorldPartition needs finite positive cellSize, 0 < loadRadius <= unloadRadius, 0 <= fadeWidth <= loadRadius and budgetMs >= 0");
+        this.options = { fadeWidth: 0, fadeInSeconds: 0, unloadRadius: options.loadRadius + options.cellSize, budgetMs: 2, unload: options.unload, ...options } as WorldPartition["options"];
+        const {cellSize,loadRadius,unloadRadius,budgetMs,fadeWidth,fadeInSeconds} = this.options;
+        if (![cellSize,loadRadius,unloadRadius,budgetMs,fadeWidth,fadeInSeconds].every(Number.isFinite) || cellSize <= 0 || loadRadius <= 0 ||
+            unloadRadius < loadRadius || budgetMs < 0 || fadeWidth < 0 || fadeWidth > loadRadius || fadeInSeconds < 0)
+            throw new Error("WorldPartition needs finite positive cellSize, 0 < loadRadius <= unloadRadius, 0 <= fadeWidth <= loadRadius and nonnegative budgetMs and fadeInSeconds");
     }
 
     private key(x: number, z: number): string { return `${x},${z}`; }
@@ -93,24 +98,33 @@ export class WorldPartition extends Group {
     get cellCount(): number { return this.cells.size; }
 
     /** Visit ready cells once with nearest-view distance and smooth coverage. Cache in project batches for
-     * custom rendering (Slang nova.footprint keepCoverage on stable IDs). Zero coverage can remain resident until unloadRadius. A slow loader can finish late. */
-    forEachReady(visit: (cell: WorldCell, weight: number, distance: number) => void): void {
-        const {loadRadius,fadeWidth} = this.options;
+     * custom rendering (Slang nova.footprint keepCoverage on stable IDs). Zero coverage can remain resident until unloadRadius.
+     * Pass a specific view to evaluate each camera independently without advancing the loader. */
+    forEachReady(visit: (cell: WorldCell, weight: number, distance: number) => void, view?: {x:number; z:number}): void {
+        if (view && (!Number.isFinite(view.x) || !Number.isFinite(view.z))) throw new Error("WorldPartition needs a finite view");
+        const {loadRadius,fadeWidth,fadeInSeconds} = this.options;
         for (const cell of this.cells.values()) if (cell.ready) {
-            const t = fadeWidth ? Math.max(0,Math.min(1,(loadRadius-cell.distance)/fadeWidth)) : 1;
-            visit(cell, t*t*(3-2*t), cell.distance);
+            const distance = view ? Math.hypot(cell.centerX-view.x,cell.centerZ-view.z) : cell.distance;
+            const t = fadeWidth ? Math.max(0,Math.min(1,(loadRadius-distance)/fadeWidth)) : Number(distance <= loadRadius);
+            const a = fadeInSeconds ? Math.min(1,cell.age/fadeInSeconds) : 1;
+            visit(cell, t*t*(3-2*t) * a*a*(3-2*a), distance);
         }
     }
 
     /** Advance the shared residency budget once for all views. Centers within any load radius are queued,
-     * cells outside every unload radius are released. Pass [] to cancel queued loads and release all cells. */
-    update(position: { x: number; z: number } | readonly { x: number; z: number }[]): void {
+     * cells outside every unload radius are released. Pass [] to cancel queued loads and release all cells.
+     * Optional prefetch extends residency only. It never changes visible weights or takes priority over a nearer view. */
+    update(position: { x: number; z: number } | readonly { x: number; z: number }[], deltaSeconds?: number,
+           prefetch?: {x:number; z:number}): void {
         const o = this.options, size = o.cellSize;
         const views: readonly {x:number;z:number}[] = Array.isArray(position) ? position : [position as {x:number;z:number}];
+        const dt = deltaSeconds ?? (o.fadeInSeconds ? NaN : 0);
+        if (!Number.isFinite(dt) || dt < 0) throw new Error("WorldPartition needs nonnegative deltaSeconds for fadeInSeconds");
+        const requests = prefetch && views.length ? [...views, prefetch] : views;
         const range = Math.ceil(o.loadRadius / size) + 1;
-        if (!Number.isSafeInteger(range) || views.some(p => !Number.isSafeInteger(Math.floor(p.x/size)) || !Number.isSafeInteger(Math.floor(p.z/size))))
+        if (!Number.isSafeInteger(range) || requests.some(p => !Number.isSafeInteger(Math.floor(p.x/size)) || !Number.isSafeInteger(Math.floor(p.z/size))))
             throw new Error("WorldPartition needs finite views and safe cell coordinates");
-        for (const view of views) {
+        for (const view of requests) {
             const cx = Math.floor(view.x / size), cz = Math.floor(view.z / size);
             for (let dz = -range; dz <= range; dz++) for (let dx = -range; dx <= range; dx++) {
                 const x = cx + dx, z = cz + dz;
@@ -121,7 +135,7 @@ export class WorldPartition extends Group {
                 if (this.cells.has(k)) continue;
                 const group = new Group();
                 group.name = `cell ${x},${z}`;
-                const cell = { x, z, centerX, centerZ, distance, group, iterator: null, ready: false };
+                const cell = { x, z, centerX, centerZ, distance, residentDistance: distance, age: 0, group, iterator: null, ready: false };
                 this.cells.set(k,cell);
                 this.queue.push(cell);
             }
@@ -129,13 +143,15 @@ export class WorldPartition extends Group {
         for (const [k,cell] of this.cells) {
             cell.distance = Infinity;
             for (const view of views) cell.distance = Math.min(cell.distance,Math.hypot(cell.centerX-view.x,cell.centerZ-view.z));
-            if (cell.distance <= o.unloadRadius) continue;
+            cell.residentDistance = prefetch && views.length ? Math.min(cell.distance,Math.hypot(cell.centerX-prefetch.x,cell.centerZ-prefetch.z)) : cell.distance;
+            if (cell.ready) cell.age += dt;
+            if (cell.residentDistance <= o.unloadRadius) continue;
             this.release(cell);
             this.cells.delete(k);
             if (this.active === cell) this.active = null;
         }
         let keep = 0;
-        for (const cell of this.queue) if (cell.distance <= o.unloadRadius) this.queue[keep++] = cell;
+        for (const cell of this.queue) if (cell.residentDistance <= o.unloadRadius) this.queue[keep++] = cell;
         this.queue.length = keep;
         this.queue.sort((a,b) => a.distance-b.distance);
         // Build within the budget.

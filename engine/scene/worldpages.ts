@@ -71,11 +71,11 @@ export class WorldPages extends WorldPartition {
         });
     }
 
-    /** Looks ahead along XZ velocity in m/s. Shift is capped at one third of the configured load radius. */
-    updateAhead(position: { x: number; z: number }, velocity: { x: number; z: number }, seconds: number): void {
+    /** Keep the current view resident while prefetching along XZ velocity in m/s. Lookahead is capped at one third of loadRadius. */
+    updateAhead(position: { x: number; z: number }, velocity: { x: number; z: number }, seconds: number, deltaSeconds?: number): void {
         if (![position.x, position.z, velocity.x, velocity.z, seconds].every(Number.isFinite) || seconds < 0) throw new Error("invalid streaming prediction");
         const speed = Math.hypot(velocity.x, velocity.z);
         const t = speed > 0 ? Math.min(seconds, this.options.loadRadius / (3 * speed)) : 0;
-        this.update({ x: position.x + velocity.x * t, z: position.z + velocity.z * t });
+        this.update(position, deltaSeconds, t > 0 ? { x: position.x + velocity.x * t, z: position.z + velocity.z * t } : undefined);
     }
 }
