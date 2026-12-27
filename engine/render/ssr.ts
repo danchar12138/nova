@@ -33,6 +33,7 @@ export interface ReflectionCapture {
  * and perspective FrameData, returns pixel coordinates, reverse depth and weight (0 on miss).
  * Use sampleSsr with unjittered clip position in the captured view and reverse depth gradient per pixel, or
  * sample your own image at the hit. See shaders/nova/ssr.slang and nova/resolve.slang.
+ * @effect 用画面中可见的物体计算光滑表面的倒影，屏幕外信息不可用。Reflect visible objects on glossy surfaces using only screen data.
  * @example
  * const ssr = new ScreenSpaceReflections();
  * ssr.capture(litColor, { depth }); // before build to reflect this frame

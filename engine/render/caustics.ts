@@ -115,6 +115,7 @@ export function isCausticCaster(material: Material): boolean {
  * a direct light term by the lighting. The reference tracer fills a denser map (`referencePhotons`, `referenceCellSize`). A scene whose caustics cover more than
  * `capacity` voxels (`capacity` x `cellSize`^2 square meters at the finest level: 236 m2 by default) drops the photons that find no free voxel: raise `capacity`.
  *
+ * @effect 模拟光线经透明物体折射后汇聚的亮斑。Concentrate refracted light into bright patterns on receiving surfaces.
  * @example
  * renderer.mode = "hybrid";
  * renderer.caustics.enabled = true;       // default: automatic, on whenever the scene has a caster and a light that reaches it

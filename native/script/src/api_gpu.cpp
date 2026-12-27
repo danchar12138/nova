@@ -215,10 +215,8 @@ Result<void> gpuDispatch(uint64_t pipeline, std::span<const uint8_t> params, uin
                          const std::vector<uint64_t>& reads, const std::vector<uint64_t>& writes) {
     NOVA_NEED_GPU();
     if (auto r = requireValid(*g, pipeline, "dispatch"); !r) return r;
-    if (params.size() > gpu::kMaxParamBytes) {
-        return makeError(err::GPU_7, std::format("dispatch: the parameter block is {} bytes, the limit is {}; move large data into a buffer and pass its handle",
-                                                 params.size(), gpu::kMaxParamBytes));
-    }
+    if (auto r = gpu::validateParamBytes(params.size(), "dispatch"); !r)
+        return r;
     for (uint64_t id : reads) {
         if (auto r = requireValid(*g, id, "dispatch reads"); !r) return r;
     }
@@ -242,10 +240,8 @@ Result<void> gpuDispatchIndirect(uint64_t pipeline, std::span<const uint8_t> par
     NOVA_NEED_GPU();
     if (auto r = requireValid(*g, pipeline, "dispatchIndirect"); !r) return r;
     if (auto r = requireValid(*g, indirectBuffer, "dispatchIndirect buffer"); !r) return r;
-    if (params.size() > gpu::kMaxParamBytes) {
-        return makeError(err::GPU_7, std::format("dispatch: the parameter block is {} bytes, the limit is {}; move large data into a buffer and pass its handle",
-                                                 params.size(), gpu::kMaxParamBytes));
-    }
+    if (auto r = gpu::validateParamBytes(params.size(), "dispatchIndirect"); !r)
+        return r;
     for (uint64_t id : reads) {
         if (auto r = requireValid(*g, id, "dispatch reads"); !r) return r;
     }
@@ -267,9 +263,8 @@ Result<void> gpuDispatchIndirect(uint64_t pipeline, std::span<const uint8_t> par
 Result<void> gpuDraw(const gpu::DrawArgs& args, std::span<const uint8_t> params) {
     NOVA_NEED_GPU();
     if (auto r = requireValid(*g, args.pipeline, "draw"); !r) return r;
-    if (params.size() > gpu::kMaxParamBytes) {
-        return makeError(err::GPU_7, std::format("draw: the parameter block is {} bytes, the limit is {}", params.size(), gpu::kMaxParamBytes));
-    }
+    if (auto r = gpu::validateParamBytes(params.size(), "draw"); !r)
+        return r;
     for (uint64_t id : args.colorTargets) {
         if (auto r = requireValid(*g, id, "draw colorTargets"); !r) return r;
     }

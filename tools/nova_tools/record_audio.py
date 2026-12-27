@@ -42,27 +42,38 @@ def validate_checks(checks, frames):
 
 
 def mixer_active(usage, folder, frames, required=False):
+    if not isinstance(usage, dict):
+        raise ValueError('missing native AudioSystem usage for capture')
     initializations = usage.get('initializations')
     rendered = usage.get('offline_sample_frames')
     if type(initializations) is not int or type(rendered) is not int:
         raise ValueError('missing native AudioSystem usage for capture')
-    if initializations == rendered == 0 and not (folder / 'mix.f32').exists():
+    filled = usage.get('capture_fill_frames', 0)
+    plays = usage.get('plays', 0)
+    if (type(filled) is not int or not 0 <= filled <= rendered or type(plays) is not int or plays < 0
+            or usage.get('device_open', False) is not False):
+        raise ValueError('inconsistent offline AudioSystem usage for capture')
+    raw = folder / 'mix.f32'
+    if raw.is_symlink():
+        raise ValueError('linked capture mix.f32')
+    if initializations == rendered == plays == 0 and not raw.exists():
         if required:
             raise ValueError('audio=1 or audio-checks requires an AudioSystem')
         return False
     if initializations < 1 or not 0 < rendered <= frames * STEP or rendered % STEP:
         raise ValueError('inconsistent AudioSystem usage for capture')
+    if not raw.is_file() or raw.stat().st_size != frames * BLOCK.size:
+        raise ValueError('missing or incomplete captured 48 kHz stereo mix.f32')
     return True
 
 
-def measure(temp, out, frames, checks, replay_results=(), selected=None):
+def measure(temp, out, frames, checks, replay_results=(), selected=None, *, capture=None):
     rows = []
     failures = []
     wav = out / 'mix.wav'
     raw = temp / 'mix.f32'
     if raw.stat().st_size != frames * BLOCK.size:
         raise OSError('unexpected length of captured 48 kHz stereo mix')
-    pcm_nonzero = False
     zero_block, zero_pcm = bytes(BLOCK.size), bytes(PCM.size)
     with raw.open('rb') as stream, wave.open(str(wav), 'wb') as sink:
         sink.setparams((2, 2, RATE, 0, 'NONE', 'not compressed'))
@@ -75,7 +86,7 @@ def measure(temp, out, frames, checks, replay_results=(), selected=None):
                 offset = (frame - start - 1) * BLOCK.size
                 # Only exact digital zero. Quiet signals, NaNs and negative zero use the normal conversion.
                 if data.startswith(zero_block, offset):
-                    rows.append(dict(frame=frame, peak=0.0, rms=0.0))
+                    rows.append(dict(frame=frame, peak=0.0, rms=0.0, pcm_nonzero=False))
                     sink.writeframesraw(zero_pcm)
                     continue
                 samples = BLOCK.unpack_from(data, offset)
@@ -83,9 +94,8 @@ def measure(temp, out, frames, checks, replay_results=(), selected=None):
                 if not math.isfinite(rms):
                     raise OSError('non-finite audio at frame ' + str(frame))
                 peak = max(map(abs, samples))
-                rows.append(dict(frame=frame, peak=peak, rms=rms))
                 pcm = PCM.pack(*(max(-32768, min(32767, round(x * 32768))) for x in samples))
-                pcm_nonzero |= pcm != zero_pcm
+                rows.append(dict(frame=frame, peak=peak, rms=rms, pcm_nonzero=pcm != zero_pcm))
                 sink.writeframesraw(pcm)
     for i, check in enumerate(checks):
         for row in rows[check['start'] - 1:check['end']]:
@@ -93,9 +103,28 @@ def measure(temp, out, frames, checks, replay_results=(), selected=None):
                     and row['peak'] <= check.get('maxPeak', math.inf)):
                 failures.append(dict(check=i, **row))
                 break
+    # Digital activity is measured separately on either side of PCM16 rounding.
+    def activity(key):
+        active = [row['frame'] for row in rows if row[key]]
+        return dict(frames=len(active), first=active[0] if active else None, last=active[-1] if active else None)
+
+    raw_activity, pcm_activity = activity('peak'), activity('pcm_nonzero')
+    signals = dict(mix_signal='nonzero' if raw_activity['frames'] else 'silent',
+                   pcm_signal='nonzero' if pcm_activity['frames'] else 'silent',
+                   quantized_to_silence=bool(raw_activity['frames'] and not pcm_activity['frames']),
+                   float_activity=raw_activity, pcm_activity=pcm_activity, wav_sha256=file_digest(wav))
+    if capture and 'audio_usage' in capture:
+        usage = capture['audio_usage']
+        rendered = usage['offline_sample_frames']
+        signals['leading_unmixed_frames'] = frames - rendered // STEP
+        if raw_activity['frames'] and raw_activity['first'] <= signals['leading_unmixed_frames']:
+            raise OSError('nonzero mix before the first native AudioSystem block')
+        if 'capture_fill_frames' in usage:
+            signals['project_sample_frames'] = rendered - usage['capture_fill_frames']
     path = out / 'mix.json'
-    path.write_text(json.dumps(dict(assessment=technical_assessment(), sample_rate=RATE, channels=2, fps=FPS, checks=checks, failures=failures,
-                                    levels=rows), allow_nan=False) + '\n', encoding='utf-8', newline='\n')
+    timeline = dict(assessment=technical_assessment(), sample_rate=RATE, channels=2, fps=FPS, checks=checks,
+                    failures=failures, levels=rows, **signals, **(capture or {}))
+    path.write_text(json.dumps(timeline, allow_nan=False) + '\n', encoding='utf-8', newline='\n')
     review = out / 'review.html'
     # Only numeric indices from the replay may enter the HTML (never the project's expressions or values).
     failed_frames = {r['frame'] for r in replay_results if not r['ok'] and type(r['frame']) is int}
@@ -112,10 +141,8 @@ def measure(temp, out, frames, checks, replay_results=(), selected=None):
         if frame in audio_frames:
             row['sound'] = True
     review.write_text(PLAYER.replace('/*levels*/', json.dumps(rows)), encoding='utf-8', newline='\n')
-    return dict(pcm_signal='nonzero' if pcm_nonzero else 'silent',
-                quantized_to_silence=not pcm_nonzero and any(r['peak'] > 0 for r in rows),
-                wav=str(wav), wav_sha256=file_digest(wav), timeline=str(path), review=str(review), frames=frames, samples_per_channel=frames * STEP,
-                peak=max(r['peak'] for r in rows), silent_frames=sum(r['peak'] == 0 for r in rows),
+    return dict(**signals, wav=str(wav), timeline=str(path), review=str(review), frames=frames, samples_per_channel=frames * STEP,
+                peak=max(r['peak'] for r in rows), silent_frames=frames - raw_activity['frames'],
                 checks=len(checks), failed=len(failures), first_failure=min(failures, key=lambda x: x['frame'], default=None))
 
 
@@ -142,7 +169,7 @@ function show(n){
  const image=el('img'), source=r.held??n;
  if(source && shown!==source){image.src=`frame-${String(source).padStart(4,'0')}.png`;shown=source;}
  image.hidden=!source;
- el('b').textContent=`帧 ${n}/${rows.length}　${source===n?"":source?`本帧未截图，停留在 F${source}`:"本帧未截图"}　峰值 ${r.peak.toFixed(4)}　RMS ${r.rms.toFixed(4)} ${r.game?"操作断言失败":""} ${r.sound?"音频断言失败":""}`;
+ el('b').textContent=`帧 ${n}/${rows.length}　${source===n?"":source?`本帧未截图，停留在 F${source}`:"本帧未截图"}　浮点峰值 ${r.peak.toPrecision(4)}　RMS ${r.rms.toPrecision(4)}　WAV ${r.pcm_nonzero?"非零":r.peak?"量化为静音":"静音"} ${r.game?"操作断言失败":""} ${r.sound?"音频断言失败":""}`;
 }
 function seek(n){audio.pause();show(n);audio.currentTime=(current-0.5)/60;}
 function tick(){if(!audio.paused){show(1+Math.floor(audio.currentTime*60));requestAnimationFrame(tick);}}

@@ -73,6 +73,7 @@ export interface TemporalInputs {
  * the center can keep its own motion. This assumes comparable projections and modest axial motion.
  * Sparse lines may still vanish. For same-frame coverage see {@link SpatialResolve}. Transparent layers,
  * sky and thin surfaces can retain history. See {@link Renderer.taaDepthRejection} for the tradeoff.
+ * @effect 按运动矢量重投影历史画面，减少细节闪烁与边缘锯齿。Reproject history to stabilize shimmering edges across frames.
  * @example
  * const taa = new TemporalResolve();
  * // Use the actual projection jitter. Omit history on a cut.

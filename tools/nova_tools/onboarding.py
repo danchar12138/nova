@@ -92,11 +92,13 @@ def introduction(root, *, initial=True):
         for row in data['items']:
             if not row.get('implementation') or not row.get('verification') or not row.get('constraints'):
                 continue
-            if not row.get('goal') and row['status'] != 'exact':
+            if not row.get('goal') and row['status'] != 'exact' and row.get('via') != 'effect':
                 continue
             hints.append(dict(line=row['line'], goal=row.get('goal',row['implementation'][0]['name']), status=row['status'], matched=row.get('matched',[]),
                               try_args=row['implementation'][0]['lookup_args'], verify_args=row['verification'][0]['lookup_args'],
                               constraint=row['constraints'][0]))
+            if row.get('via') == 'effect':
+                hints[-1].update(via='effect', effect=row['effect'], alignment=row['alignment'])
             if len(hints) == 3:
                 break
         item.update(hints=hints, status=data['status'])
@@ -109,15 +111,20 @@ def introduction(root, *, initial=True):
 
 
 def gpu_limit(text):
-    found = re.search(r'(dispatch|draw): the parameter block is (\d+) bytes, the limit is (\d+)', text)
-    if not found or 'NV-GPU-0007' not in text:
+    if 'NV-GPU-0007' not in text:
         return None
-    src = 'native/script/src/api_gpu.cpp'
+    found = re.search(r'([^:\n]+): parameter block is (\d+) bytes, limit (\d+) bytes', text)
+    if not found:
+        found = re.search(r"(b0 '[^']+') needs (\d+) bytes, limit (\d+) bytes", text)
+    if not found:
+        return None
+    src = 'native/gpu/include/nova/gpu/gpu.h'
     path = REPO / src
     checks = [i for i,line in enumerate(path.read_text(encoding='utf8').splitlines(),1)
-              if found[1]+': the parameter block' in line] if path.is_file() else []
-    return dict(code='NV-GPU-0007', operation=found[1], actual_bytes=int(found[2]), limit_bytes=int(found[3]),
-                source=src, candidate_lines=checks, lookup_args=['api','batch','createBuffer','GpuBuffer'],
+              if re.search(r'\bkMaxParamBytes\s*=', line)] if path.is_file() else []
+    return dict(code='NV-GPU-0007', operation=found[1].removeprefix('NV-GPU-0007').strip(),
+                actual_bytes=int(found[2]), limit_bytes=int(found[3]), source=src, candidate_lines=checks,
+                lookup_args=['api','batch','MaxGpuParamBytes','createBuffer','GpuBuffer'],
                 action='Move large data into a buffer and pass its handle.')
 
 

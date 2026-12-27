@@ -1,10 +1,14 @@
+from contextlib import redirect_stdout
+from io import StringIO
+import json
 from pathlib import Path
+import subprocess
 import os
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from . import cmd_workspace
+from . import cli, cmd_build, cmd_fetch, cmd_workspace, release
 from .cmd_new import instantiate
 
 
@@ -30,11 +34,13 @@ class WorkspaceTests(unittest.TestCase):
             data = dict(schema=1, version='1.2.3', platform='Windows-x64', files={'VERSION':file_digest(root / 'VERSION')})
             data['snapshot'] = _digest(data)
             (root / 'SDK.json').write_bytes(document(data))
-            copy_snapshot(root, root / 'out')
+            def unexpected_build(config):
+                self.fail(f'SDK tried to compile {config}')
+            copy_snapshot(root, root / 'out', missing_build=unexpected_build)
             self.assertFalse((root / 'out/scratch').exists())
             (root / 'VERSION').write_bytes(b'1.2.3\n')
             with self.assertRaisesRegex(ValueError, 'mismatch'):
-                copy_snapshot(root, root / 'next')
+                copy_snapshot(root, root / 'next', missing_build=unexpected_build)
 
     def test_preserve_requirements_and_rollback_publish_on_error(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -75,9 +81,15 @@ class WorkspaceTests(unittest.TestCase):
             with patch.dict(os.environ,NOVA_HINTS='off'):
                 self.assertNotIn('task',onboarding.introduction(root))
             self.assertIsNone(onboarding.gpu_limit('NV-GPU-0007: texture width'))
-            hint = onboarding.gpu_limit('NV-GPU-0007 dispatch: the parameter block is 144 bytes, the limit is 128')
+            hint = onboarding.gpu_limit('NV-GPU-0007 dispatch: parameter block is 144 bytes, limit 128 bytes (16 bytes over).')
             self.assertEqual((hint['actual_bytes'], hint['limit_bytes']), (144,128))
             self.assertTrue(hint['candidate_lines'])
+            self.assertEqual(hint['operation'], 'dispatch')
+            self.assertIn('MaxGpuParamBytes', hint['lookup_args'])
+            for msg in ("demo.slang main b0 P (field 'b' at byte 128, 16 bytes): parameter block is 144 bytes, limit 128 bytes",
+                        "b0 'P' needs 144 bytes, limit 128 bytes"):
+                result = onboarding.gpu_limit('NV-GPU-0007 ' + msg)
+                self.assertEqual((result['actual_bytes'], result['limit_bytes']), (144, 128))
 
     def test_publication_retries_short_windows_lock_but_never_replaces_a_target(self):
         locked = PermissionError('busy')
@@ -89,9 +101,52 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(rename.call_count, 2)
                 wait.assert_called_once()
             target.mkdir()
-            with patch.object(Path, 'rename', side_effect=locked) as rename, self.assertRaises(PermissionError):
+            with patch.object(Path, 'rename') as rename, self.assertRaises(FileExistsError):
                 cmd_workspace.publish(stage, target)
-            rename.assert_called_once()
+            rename.assert_not_called()
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows sharing rules')
+    def test_open_descendant_blocks_rename_but_publishes_verified_bytes(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(cmd_fetch.time, 'sleep'):
+            root = Path(temp).resolve()
+            target = root / 'published'
+            with cmd_fetch.staging(root) as stage:
+                busy = stage / 'runtime/bin/held.exe'
+                busy.parent.mkdir(parents=True)
+                busy.write_bytes(b'held open')
+                (stage / 'other').touch()
+                with busy.open('rb') as stream:
+                    with self.assertRaises(PermissionError):
+                        stage.rename(target)
+                    cmd_workspace.publish_into(stage, target)
+                    self.assertEqual((target / 'runtime/bin/held.exe').read_bytes(), stream.read())
+                    self.assertTrue((target / 'other').is_file())
+            self.assertFalse(stage.exists())
+
+    def test_persistent_lock_and_failed_copy_roll_back_only_owned_entries(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(cmd_fetch.time, 'sleep'):
+            stage, target = (Path(temp).resolve() / name for name in ('stage', 'target'))
+            (stage / 'nova').mkdir(parents=True)
+            (stage / 'project').mkdir()
+            busy = stage / 'project/file'
+            busy.write_bytes(b'data')
+            target.mkdir()
+            request = target / 'request'
+            request.write_bytes(b'original')
+            rename = Path.rename
+            def locked(path, dest):
+                if path in (busy, busy.parent):
+                    error = PermissionError('busy')
+                    error.winerror = 32
+                    raise error
+                return rename(path, dest)
+            with patch.object(Path, 'rename', locked), patch.object(cmd_fetch, '_sha256', side_effect=['x', 'y']):
+                with self.assertRaisesRegex(ValueError, 'copy mismatch'):
+                    cmd_workspace.publish_into(stage, target)
+            self.assertEqual(list(target.iterdir()), [request])
+            self.assertEqual(request.read_bytes(), b'original')
+            self.assertTrue((stage / 'nova').is_dir())
+            self.assertEqual(busy.read_bytes(), b'data')
 
     def test_destination_rejects_existing_and_source_tree_paths(self):
         with tempfile.TemporaryDirectory() as root:
@@ -140,3 +195,103 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(cmd_workspace.port(old,base,new)['conflicts'], ['nova/third_party/x/a.c'])
             self.assertEqual(src.read_bytes(), b'author')
             self.assertEqual(dest.read_bytes(), b'engine')
+
+
+class WorkspaceBuilds(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve() / 'source'
+        self.target = self.root.parent / 'work'
+        self.dev = self.root / 'build/native/dev' / release.ORIGIN
+        self.dev.parent.mkdir(parents=True)
+        self.dev.touch()
+        (self.root / 'VERSION').write_bytes(b'1.2.3')
+        (self.root / 'ENGINE-GUIDE.md').write_bytes(b'guide')
+        self.checked = []
+
+        def inspect(root, config):
+            self.checked.append(config)
+            if not (release.runtime_dir(root, config) / release.ORIGIN).exists():
+                return dict(complete=False, errors=['missing'], rebuild_blockers=[])
+            return dict(ok=True, complete=True, config=config, origin_sha256='x', version='1.2.3',
+                        links={'nova': dict(git_head='base', git_dirty=False)}, artifacts={},
+                        input_sha256='src', exe_sha256='exe', errors=[])
+
+        def build(config, *, root):
+            self.assertEqual((config, root), ('shipping', self.root))
+            receipt = release.runtime_dir(root, config) / release.ORIGIN
+            receipt.parent.mkdir(parents=True)
+            receipt.touch()
+            return 0, dict(config=config, warnings=0, seconds=2)
+
+        self.enterContext(patch.object(cmd_workspace, 'REPO', self.root))
+        self.clean = self.enterContext(patch.object(release, 'clean_commit', return_value='base'))
+        self.build = self.enterContext(patch.object(cmd_build, 'build', side_effect=build))
+        self.enterContext(patch.object(release, 'inputs', return_value=[]))
+        self.enterContext(patch.object(release, 'inspect_build', side_effect=inspect))
+        self.enterContext(patch.object(cmd_workspace, 'inspect_build', side_effect=inspect))
+        self.enterContext(patch.object(cmd_workspace, 'restore'))
+        self.enterContext(patch.object(cmd_workspace, 'check_runtime', return_value={}))
+        tree = ''.join(f'100644 blob a\t{name}\0' for name in ('VERSION', 'ENGINE-GUIDE.md'))
+        self.enterContext(patch.object(cmd_workspace, 'git', return_value=tree))
+        self.enterContext(patch.object(cmd_workspace, 'baseline', side_effect=lambda stage: (stage / '.git').mkdir()))
+        self.enterContext(patch('nova_tools.onboarding.guide_entry', return_value='guide'))
+
+    def invoke(self, *options, expected=0):
+        with redirect_stdout(StringIO()) as out:
+            code = cli.main(['new', '--workspace', str(self.target), *options])
+        result = json.loads(out.getvalue())
+        self.assertEqual(code, expected, result)
+        if expected:
+            self.assertFalse(self.target.exists())
+        return result
+
+    def test_dev_only_builds_shipping_once_then_rechecks_both_exports(self):
+        result = self.invoke()
+        self.assertEqual(result['auto_builds'], [dict(config='shipping', warnings=0, seconds=2)])
+        self.assertEqual(self.checked, ['dev', 'shipping', 'shipping', 'dev', 'shipping'])
+        self.target = self.root.parent / 'second'
+        self.assertEqual(self.invoke()['auto_builds'], [])
+        self.build.assert_called_once_with('shipping', root=self.root)
+
+    def test_no_build_on_preview_opt_out_dirty_checkout_or_missing_dev(self):
+        for flag in ('--preview', '--no-build'):
+            self.assertEqual(self.invoke(flag, expected=1)['build_args'], ['build', '--config', 'shipping'])
+        self.dev.unlink()
+        self.assertEqual(self.invoke(expected=1)['build_args'], ['build', '--config', 'dev'])
+        self.dev.touch()
+        self.clean.side_effect = ValueError('dirty')
+        self.assertEqual(self.invoke(expected=1)['message'], 'dirty')
+        self.build.assert_not_called()
+
+    def test_failed_warned_or_unverified_build_never_publishes(self):
+        self.build.side_effect = [(4, dict(error='kit')), (0, dict(warnings=1)), (0, dict(warnings=0))]
+        self.assertEqual(self.invoke(expected=4)['build']['error'], 'kit')
+        self.assertEqual(self.invoke(expected=2)['build']['warnings'], 1)
+        self.assertIn('verified links', self.invoke(expected=1)['message'])
+
+
+class CheckoutHooks(unittest.TestCase):
+    def test_hook_query_is_read_only_and_respects_custom_configuration(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        build = self.enterContext(patch.object(cmd_build, 'build'))
+        hook = self.root / '.githooks/pre-commit'
+        hook.parent.mkdir()
+        hook.write_bytes(b'#!/bin/sh\nexit 0\n')
+        cmd_workspace.git(self.root, 'init', '-q')
+        config = self.root / '.git/config'
+        before = config.read_bytes()
+        with patch.object(cmd_build, 'REPO', self.root), redirect_stdout(StringIO()) as out:
+            self.assertEqual(cli.main(['build', '--hooks']), 0)
+        build.assert_not_called()
+        self.assertEqual(before, config.read_bytes())
+        hooks = json.loads(out.getvalue())['hooks']
+        self.assertEqual(hooks['state'], 'unset')
+        subprocess.run(hooks['enable_git_args'], check=True, env=cmd_workspace.git_env())
+        configured = cmd_build.hook_status(self.root)
+        self.assertEqual(configured['state'], 'configured')
+        subprocess.run(configured['unset_git_args'], check=True, env=cmd_workspace.git_env())
+        cmd_workspace.git(self.root, 'config', '--local', 'core.hooksPath', 'custom')
+        self.assertEqual(cmd_build.hook_status(self.root)['state'], 'custom')
+        self.assertEqual(cmd_workspace.git(self.root, 'config', '--local', '--get', 'core.hooksPath'), 'custom')

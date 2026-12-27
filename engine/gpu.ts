@@ -5,44 +5,18 @@
 // Every wrapper has dispose(). Using an object after dispose() throws NV-HANDLE-0001 and names where it was created;
 // dropping one without dispose() is reported as NV-LEAK-0001 when it is garbage collected.
 
-import { native } from "nova-native";
+import { native, type ReadbackResult, type TextureDesc as NativeTextureDesc } from "nova-native";
 import { display } from "./display";
-import type { ReadbackResult } from "nova-native";
 import { NovaError, callerLocation } from "./errors";
 import { packFiniteHalf, halfTable } from "./math/half";
 
-// ---- usage flags --------------------------------------------------------------------------------------------------
+import {
+    BufferUsage, DefaultGpuTextureFormat, GpuFormatRoles, MaxGpuParamBytes, TextureUsage,
+    type GpuAddress, type GpuBlend, type GpuColorFormat, type GpuCull, type GpuDepthCompare,
+    type GpuDepthFormat, type GpuFilter, type GpuTextureFormat, type ParamValues,
+} from "./bindings/generated/gpu-contract";
 
-/** Buffer usage bits. Combine with `|`. */
-export const BufferUsage = {
-    /** Read and written by shaders through a bindless handle. */
-    Storage: 1,
-    Vertex: 2,
-    Index: 4,
-    Indirect: 8,
-    /** Can be the source of a copy or readback. */
-    CopySrc: 16,
-    /** Can be the destination of a copy or upload. */
-    CopyDst: 32,
-    /** Vertex or index data a ray tracing BLAS is built from ({@link GpuAccelStruct}). */
-    AccelInput: 64,
-    /** A large buffer that DirectStorage writes into (the virtualized geometry page pool). */
-    Streaming: 128,
-} as const;
-
-/** Texture usage bits. Combine with `|`. */
-export const TextureUsage = {
-    /** Sampled by shaders (SRV). */
-    Sampled: 1,
-    /** Written by compute shaders (UAV). */
-    Storage: 2,
-    RenderTarget: 4,
-    DepthStencil: 8,
-    CopySrc: 16,
-    CopyDst: 32,
-    /** A texture that DirectStorage writes into (the virtual texture page pool): it rests in the COMMON state between command lists. */
-    Streaming: 64,
-} as const;
+export * from "./bindings/generated/gpu-contract";
 
 // ---- shared base: lifetime tracking -------------------------------------------------------------------------------
 
@@ -236,24 +210,12 @@ export class GpuBuffer extends GpuObject {
     }
 }
 
-/** Creation parameters of a {@link GpuTexture}. */
-export interface TextureDesc {
+/** Creation parameters of a {@link GpuTexture}. See {@link GpuTextureFormat} for all accepted format names. */
+export interface TextureDesc extends NativeTextureDesc {
     /** Texels. */
     width: number;
     /** Texels. */
     height: number;
-    /** Texels; more than 1 makes a 3D texture. */
-    depth?: number;
-    /** Number of 2D array layers. Must be 1 for a 3D texture. */
-    arrayLayers?: number;
-    mipLevels?: number;
-    /** For example "rgba8unorm", "rgba16float", "r32float", "d32float". */
-    format?: string;
-    /** Also create an sRGB-decoding view of a sampled rgba8unorm texture (one extra descriptor, no copy). */
-    srgbView?: boolean;
-    /** TextureUsage bits; defaults to Sampled. */
-    usage?: number;
-    name?: string;
 }
 
 /** A GPU texture (GPU 纹理, 2D, array or 3D). Use {@link GpuTexture.read} for raw bytes or
@@ -265,7 +227,7 @@ export class GpuTexture extends GpuObject {
     readonly arrayLayers: number;
     readonly width: number;
     readonly height: number;
-    readonly format: string;
+    readonly format: GpuTextureFormat;
     readonly mipLevels: number;
     /** Requested TextureUsage flags. */
     readonly usage: number;
@@ -283,7 +245,7 @@ export class GpuTexture extends GpuObject {
         this.height = desc.height;
         this.depth = desc.depth ?? 1;
         this.arrayLayers = desc.arrayLayers ?? 1;
-        this.format = desc.format ?? "rgba8unorm";
+        this.format = desc.format ?? DefaultGpuTextureFormat;
         this.mipLevels = desc.mipLevels ?? 1;
         this.usage = desc.usage ?? TextureUsage.Sampled;
         this.srgbIndex = desc.srgbView ? info.srgbIndex! : null;
@@ -337,7 +299,7 @@ export class GpuTexture extends GpuObject {
      * const rgb = await renderer.sceneColor.readFloats("rgb");
      * const exr = encodeExrFloat(rgb);
      */
-    async readFloats(selection: "all" | "rgb" = "all"): Promise<{ width: number; height: number; format: string; channels: number; pixels: Float32Array }> {
+    async readFloats(selection: "all" | "rgb" = "all"): Promise<{ width: number; height: number; format: GpuTextureFormat; channels: number; pixels: Float32Array }> {
         this.alive("readFloats");
         const match = /^(r|rg|rgba)(16|32)float$/.exec(this.format);
         if ((!match && this.format !== "depth32float") || this.depth !== 1 || this.arrayLayers !== 1)
@@ -391,20 +353,20 @@ export interface TextureReadback {
 
 /** Creation parameters of a {@link GpuSampler}. */
 export interface SamplerDesc {
-    filter?: "nearest" | "linear";
-    address?: "clamp" | "repeat" | "mirror" | "border";
+    filter?: GpuFilter;
+    address?: GpuAddress;
     /** Texel minification filter. Omitted uses filter (whose default is linear). */
-    minFilter?: "nearest" | "linear";
+    minFilter?: GpuFilter;
     /** Texel magnification filter. Omitted uses filter. */
-    magFilter?: "nearest" | "linear";
+    magFilter?: GpuFilter;
     /** Filter between mip levels. Omitted uses filter. */
-    mipFilter?: "nearest" | "linear";
+    mipFilter?: GpuFilter;
     /** U address mode. Omitted uses address (whose default is clamp). */
-    addressU?: "clamp" | "repeat" | "mirror" | "border";
+    addressU?: GpuAddress;
     /** V address mode. Omitted uses address. */
-    addressV?: "clamp" | "repeat" | "mirror" | "border";
+    addressV?: GpuAddress;
     /** W address mode for volume textures. Omitted uses address. */
-    addressW?: "clamp" | "repeat" | "mirror" | "border";
+    addressW?: GpuAddress;
     /** Unitless tap cap, 1..16, used only when min/mag/mip are all linear. */
     maxAnisotropy?: number;
     name?: string;
@@ -470,9 +432,6 @@ interface LayoutNode {
     element?: LayoutNode;
     fields?: LayoutNode[];
 }
-
-/** Values for a shader's parameter block, keyed by field name. */
-export type ParamValues = Record<string, unknown>;
 
 interface PackContext {
     reads: Set<number>;
@@ -655,7 +614,13 @@ interface Packed {
 }
 
 function packParams(layout: LayoutNode, values: ParamValues | undefined): Packed {
-    const size = (layout.size + 3) & ~3;
+    if (!Number.isSafeInteger(layout.size) || layout.size < 0)
+        throw new NovaError("NV-GPU-0007", `Invalid reflected b0 size ${layout.size} for '${layout.name}'`);
+    const size = Math.ceil(layout.size / 4) * 4;
+    if (size > MaxGpuParamBytes) {
+        throw new NovaError("NV-GPU-0007", `b0 '${layout.name}' needs ${size} bytes, limit ${MaxGpuParamBytes} bytes. ` +
+            "Move large fields to a GpuBuffer and pass a DescriptorHandle<StructuredBuffer<T>>. See MaxGpuParamBytes.");
+    }
     const buffer = new ArrayBuffer(size);
     const ctx: PackContext = { reads: new Set(), writes: new Set() };
     if (values !== undefined) packNode(new DataView(buffer), 0, layout, values, "", ctx);
@@ -803,7 +768,7 @@ export class GpuAccelStruct extends GpuObject {
 
 // ---- pipelines ----------------------------------------------------------------------------------------------------
 
-/** Creation parameters of a {@link ComputePipeline}. */
+/** Creation parameters of a {@link ComputePipeline}. See {@link MaxGpuParamBytes} for the reflected b0 limit and buffer alternative. */
 export interface ComputePipelineDesc {
     /** Slang entry and module imports search project `shaders/` before engine `shaders/`.
      * 替换着色器模块时，只需在项目放置同路径文件。For `import nova.shadowdata` use `shaders/nova/shadowdata.slang`.
@@ -865,6 +830,7 @@ class PipelineLayout {
 }
 
 /** A compiled Slang compute shader. Its shader file is watched: edits recompile it in place (hot reload).
+ * Creation and reload reject reflected b0 layouts above {@link MaxGpuParamBytes}.
  * @example const kernel: ComputePipeline = createComputePipeline({ file: "input.slang", entry: "main" });
  */
 export class ComputePipeline extends GpuObject {
@@ -877,6 +843,7 @@ export class ComputePipeline extends GpuObject {
         return this.tracked.threadGroup;
     }
 
+    /** Validates the reflected b0 layout against {@link MaxGpuParamBytes} before installation. */
     constructor(desc: ComputePipelineDesc) {
         const info = native.gpuCreateComputePipeline({ ...desc, name: desc.name ?? desc.file });
         super("ComputePipeline", info.id!, desc.name ?? desc.file);
@@ -884,7 +851,7 @@ export class ComputePipeline extends GpuObject {
     }
 
     /**
-     * Records a dispatch of `groups` thread groups. `params` fills the shader's parameter block by field name.
+     * Records a dispatch of `groups` thread groups. `params` fills b0 by field name. See {@link MaxGpuParamBytes} for the byte limit and buffer alternative.
      * Resources passed through `.uav` count as written, all other resources as read (for barriers).
      */
     dispatch(params: ParamValues | undefined, groups: readonly [number, number?, number?]): void {
@@ -903,7 +870,7 @@ export class ComputePipeline extends GpuObject {
 
     /**
      * Records a dispatch whose group counts are three uint32 values (x, y, z) read from `buffer` at byte `offset` when the GPU gets here; the
-     * buffer needs the Indirect usage and is typically written by an earlier compute pass.
+     * buffer needs the Indirect usage and is typically written by an earlier compute pass. See {@link MaxGpuParamBytes} for the separate b0 budget.
      */
     dispatchIndirect(params: ParamValues | undefined, buffer: GpuBuffer, offset = 0): void {
         this.alive("dispatchIndirect");
@@ -912,13 +879,13 @@ export class ComputePipeline extends GpuObject {
         native.gpuDispatchIndirect(this.id, packed.bytes, buffer.id, offset, packed.reads, packed.writes);
     }
 
-    /** Like dispatch, but takes the number of threads (texels) to cover and rounds the group count up. */
+    /** Like dispatch, but takes the number of threads (texels) to cover and rounds the group count up. The same {@link MaxGpuParamBytes} applies. */
     dispatchThreads(params: ParamValues | undefined, threads: readonly [number, number?, number?]): void {
         this.recordDispatch(params, threads, true);
     }
 }
 
-/** Creation parameters of a {@link GraphicsPipeline}. */
+/** Creation parameters of a {@link GraphicsPipeline}. See {@link MaxGpuParamBytes} for the reflected b0 limit and buffer alternative. */
 export interface GraphicsPipelineDesc {
     /** Same Slang entry and import precedence as {@link ComputePipelineDesc.file}. */
     file: string;
@@ -928,13 +895,15 @@ export interface GraphicsPipelineDesc {
     meshEntry?: string;
     amplificationEntry?: string;
     pixelEntry: string;
-    colorFormats?: string[];
-    depthFormat?: string;
-    cull?: "none" | "back" | "front";
-    blend?: "none" | "alpha" | "additive";
+    /** {@link GpuColorFormat} per render target. Use [] for depth-only rendering. */
+    colorFormats?: GpuColorFormat[];
+    /** {@link GpuDepthFormat} matching the depth target. Omit when no depth target is bound. */
+    depthFormat?: GpuDepthFormat;
+    cull?: GpuCull;
+    blend?: GpuBlend;
     depthTest?: boolean;
     depthWrite?: boolean;
-    depthCompare?: string;
+    depthCompare?: GpuDepthCompare;
     /** Vertex path: adds a per-instance input `uint instance : INSTANCE` that reads `DrawOptions.instanceBuffer` (use with `indirect` draws). */
     instanceInput?: boolean;
     name?: string;
@@ -970,20 +939,29 @@ export interface DrawOptions {
 
 /**
  * A compiled Slang raster pipeline: vertex + pixel, or mesh (+ amplification) + pixel. Hot reloads like {@link ComputePipeline}.
+ * Creation and reload reject reflected b0 layouts above {@link MaxGpuParamBytes}.
  *
  * @example
  * const triangle = new GraphicsPipeline({ file: "triangle.slang", meshEntry: "meshMain", pixelEntry: "pixelMain", colorFormats: ["rgba8unorm"], cull: "none" });
  * // draw it from a render graph: new RenderGraph().raster("triangle", triangle, () => ({ time: time.elapsed }), { ... })
  */
-export class GraphicsPipeline extends GpuObject {
+export class GraphicsPipeline<const F extends GpuTextureFormat = GpuColorFormat> extends GpuObject {
     private readonly tracked: PipelineLayout;
 
-    constructor(desc: GraphicsPipelineDesc) {
-        const info = native.gpuCreateGraphicsPipeline({ ...desc, name: desc.name ?? desc.file });
+    /** Checks live texture formats against {@link GpuColorFormat} and validates the shader against {@link MaxGpuParamBytes}. */
+    constructor(desc: Omit<GraphicsPipelineDesc, "colorFormats"> & {
+        colorFormats?: (F & (GpuTextureFormat extends F ? unknown : GpuColorFormat))[];
+    }) {
+        const colorFormats: GpuTextureFormat[] | undefined = desc.colorFormats;
+        if (colorFormats && !colorFormats.every((f): f is GpuColorFormat => GpuFormatRoles[f] === "Color")) {
+            throw new NovaError("NV-GPU-0007", `GraphicsPipelineDesc.colorFormats [${colorFormats}] must use GpuColorFormat. Use depthFormat for a depth attachment.`);
+        }
+        const info = native.gpuCreateGraphicsPipeline({ ...desc, colorFormats, name: desc.name ?? desc.file });
         super("GraphicsPipeline", info.id!, desc.name ?? desc.file);
         this.tracked = new PipelineLayout(info.id!, info);
     }
 
+    /** Record a draw with reflected b0 values. See {@link MaxGpuParamBytes} for the byte limit and buffer alternative. */
     draw(params: ParamValues | undefined, options: DrawOptions): void {
         this.alive("draw");
         const packed = packParams(this.tracked.current(), params);
@@ -1067,8 +1045,27 @@ export function present(texture: GpuTexture): void {
 
 /** Creates a {@link GpuBuffer}. Shorthand for `new GpuBuffer(desc)`. */
 export const createBuffer = (desc: BufferDesc): GpuBuffer => new GpuBuffer(desc);
-/** Creates a {@link GpuTexture}. Shorthand for `new GpuTexture(desc)`. */
-export const createTexture = (desc: TextureDesc): GpuTexture => new GpuTexture(desc);
+/** Narrow a dynamic format name to an exact {@link GpuTextureFormat} before creating a texture. */
+export function isGpuTextureFormat(value: unknown): value is GpuTextureFormat {
+    return typeof value === "string" && Object.hasOwn(GpuFormatRoles, value);
+}
+
+/** Creates a {@link GpuTexture}. Dynamic strings are checked against {@link GpuTextureFormat} before allocation. */
+export function createTexture<const F extends string>(desc: Omit<TextureDesc, "format"> & {
+    format?: F & (string extends F ? unknown : never);
+}): GpuTexture;
+export function createTexture(desc: TextureDesc): GpuTexture;
+export function createTexture(desc: Omit<TextureDesc, "format"> & { format?: string }): GpuTexture {
+    const { format } = desc;
+    if (format !== undefined && !isGpuTextureFormat(format)) {
+        const entries = Object.entries(GpuFormatRoles);
+        const depth = entries.filter(([, role]) => role === "Depth").map(([name]) => name);
+        const other = entries.filter(([, role]) => role !== "Depth").map(([name]) => name);
+        throw new NovaError("NV-GPU-0007", `TextureDesc.format '${format}' is invalid. ` +
+            `Depth formats (${depth.join(", ")}) use TextureUsage.DepthStencil for depth targets. Other formats include ${other.join(", ")}.`);
+    }
+    return new GpuTexture({ ...desc, format });
+}
 /**
  * Creates a {@link GpuSampler}. Shorthand for `new GpuSampler(desc)`.
  *
@@ -1076,9 +1073,9 @@ export const createTexture = (desc: TextureDesc): GpuTexture => new GpuTexture(d
  * const sampler = createSampler({ filter: "nearest", address: "clamp" });
  */
 export const createSampler = (desc?: SamplerDesc): GpuSampler => new GpuSampler(desc);
-/** Compiles a Slang compute shader. Shorthand for `new ComputePipeline(desc)`. */
+/** Compiles a Slang compute shader. See {@link MaxGpuParamBytes} for the b0 limit and buffer alternative. */
 export const createComputePipeline = (desc: ComputePipelineDesc): ComputePipeline => new ComputePipeline(desc);
-/** Compiles a Slang raster pipeline. Shorthand for `new GraphicsPipeline(desc)`. */
+/** Compiles a Slang raster pipeline. See {@link MaxGpuParamBytes} for the b0 limit and buffer alternative. */
 export const createGraphicsPipeline = (desc: GraphicsPipelineDesc): GraphicsPipeline => new GraphicsPipeline(desc);
 
 // ---- native extensions ----------------------------------------------------------------------------------------------

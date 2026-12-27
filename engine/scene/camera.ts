@@ -27,7 +27,10 @@ export class Camera extends Object3D {
     }
 }
 
-/** Perspective camera (透视投影). `fov` is the vertical field of view (垂直视野角度) in degrees. After edits call {@link PerspectiveCamera.updateProjectionMatrix}. */
+/** Perspective camera (透视投影). `fov` is the vertical field of view (垂直视野角度) in degrees. After edits call {@link PerspectiveCamera.updateProjectionMatrix}.
+ *
+ * @effect 同样大小的物体离镜头越远，看起来就越小。Objects of the same size appear smaller the farther they are from the camera.
+ */
 export class PerspectiveCamera extends Camera {
     readonly isPerspectiveCamera = true;
 
@@ -44,7 +47,10 @@ export class PerspectiveCamera extends Camera {
     }
 }
 
-/** Orthographic projection (正交投影，远近物体保持相同投影比例，远处与近处等大). `left/right/top/bottom` are view-space extents in meters. */
+/** Orthographic projection (正交投影，远近物体保持相同投影比例，远处与近处等大). `left/right/top/bottom` are view-space extents in meters.
+ *
+ * @effect 物体沿视线远离镜头时，在画面中仍保持原来的大小。An object moving away along the viewing direction keeps the same size on screen.
+ */
 export class OrthographicCamera extends Camera {
     readonly isOrthographicCamera = true;
 

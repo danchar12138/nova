@@ -75,6 +75,7 @@ export type SkyInputs = {
  * Radiance is in the engine's scene units (diffuse white lit by an illuminance of E has radiance E / pi, before exposure). Lengths of the atmosphere are in kilometers, the scene is in meters.
  *
  * Project specifies solar direction and radiance. Assign with renderer.atmosphere.
+ * @effect 太阳高度改变时，通过大气散射改变天空和地平线颜色。Sky and horizon colors respond to the elevation of the sun.
  * @example renderer.atmosphere = new Atmosphere();
  */
 export class Atmosphere {

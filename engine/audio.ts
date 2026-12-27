@@ -34,7 +34,9 @@ export interface SoundPlayOptions {
     volume?: number;
     /** Per-play pitch and playback speed multiplier (音调和播放速度), default 1. */
     pitch?: number;
-    /** Repeat the entire sound (循环播放) from the start, default false. */
+    /** Repeat the entire sound (循环播放) from the start, default false.
+     * @effect 一段声音播完后从头循环播放。Loop the sound from the beginning when it ends.
+     */
     loop?: boolean;
     /** World position in metres for spatial sound (空间方向、声源定位), panned toward the left or right ear relative to the listener. */
     position?: Vec3;
@@ -113,10 +115,15 @@ export class AudioBus {
      * @example audio.bus("music").volume = 0.5; // Make the soundtrack quieter without changing the effects bus. */
     get volume(): number { return this.vol; }
     set volume(v: number) { this.fade(v, 0.02); }
-    /** Silences the bus without losing its volume. */
+    /** Silences the bus without losing its volume.
+     *
+     * @effect 静音时整组声音消失，解除静音后按保留的音量播放。Muting silences the whole group, and unmuting brings it back at the saved volume.
+     */
     get muted(): boolean { return this.mute; }
     set muted(m: boolean) { this.mute = m; this.apply(0.02); }
     /** Ramp audio bus gain (总线增益渐变) linearly to `volume` over `seconds`.
+     *
+     * @effect 整组声音在指定时间内逐渐变响或变轻，目标音量为零时淡出至无声。The group grows louder or quieter over the chosen duration, fading to silence if the target is zero.
      * @example audio.bus("music").fade(0, 2); // Two-second fade for the music group. */
     fade(volume: number, seconds: number): void {
         this.vol = Math.max(0, volume);
@@ -203,7 +210,9 @@ export class AudioSource {
     }
     /** Adjust one playing source's volume (单个音源音量). Linear gain, not a loudness measurement.
      * For background music assigned to the music bus, {@link AudioBus.volume} controls the whole group.
-     * @example const source = audio.play(sound, { bus: "music" }); source.volume = 0.5; */
+     * @effect 调小正在播放的声音而不影响其他声源。Turn down a single playing sound without affecting the others.
+     * @example const source = audio.play(sound, { bus: "music" }); source.volume = 0.5;
+     */
     set volume(v: number) { native.audioSetVolume(this.handle, v); }
     set pitch(v: number) { native.audioSetPitch(this.handle, v); }
     /** The values the mixer applies right now. */
@@ -281,6 +290,7 @@ export class AudioSystem {
      * Duck a bus while another plays (自动压低音量). Background music can dip during voice playback and recover on release. `when` triggers `bus` to drop to `gain` over `attack` seconds and recover over `release` seconds. Evaluated in `update()`.
      * @returns a function that removes the rule.
      *
+     * @effect 用对白控制配乐音量时，人声响起后配乐自动变轻，对白结束后逐渐恢复。When dialogue controls the music level, the music dips as speech begins and rises again when it ends.
      * @example
      * audio.duck({ bus: "music", when: "voice", gain: 0.3, attack: 0.05, release: 0.6 });   // music dips under dialogue
      */
@@ -306,6 +316,7 @@ export class AudioSystem {
      * A spatial reverb zone (声场区域，进出时混响渐变). While the listener is inside the sphere (`radius`) or box (`size`) around `center`, the bus (default "sfx") gets a reverb of `wet`/`room`/`damping`
      * that fades in over `blend` metres at the border. Evaluated in `update()` from the listener position. A cave, a hall or a tunnel is one zone.
      *
+     * @effect 走进区域时，指定的一组声音逐渐带上回响，走出后回响淡去。As the listener enters the area, the selected sounds gradually gain a reverberant tail that fades on exit.
      * @example
      * const cave = audio.reverbZone({ center: [0, 0, 0], radius: 8, wet: 0.35, room: 0.8, bus: "sfx" });
      * // ...later: cave.remove();
@@ -364,7 +375,10 @@ export class AudioSystem {
         return sound;
     }
 
-    /** Starts a sound. With `position` the source is spatial (pan, distance, occlusion); without it plays flat. */
+    /** Starts a sound. With `position` the source is spatial (pan, distance, occlusion); without it plays flat.
+     *
+     * @effect 触发时播放一段声音，默认只响一次。可指定声源位置。Play a sound once by default, optionally from a position in space.
+     */
     play(sound: Sound, options: SoundPlayOptions = {}): AudioSource {
         const spatial = options.position !== undefined;
         const handle = native.audioPlay({
@@ -384,7 +398,10 @@ export class AudioSystem {
         native.audioSetListener({ position, forward, up });
     }
 
-    /** Hear spatial audio from the camera (听者跟随镜头). `update()` applies its pose. Pass null to stop following. */
+    /** Hear spatial audio from the camera (听者跟随镜头). `update()` applies its pose. Pass null to stop following.
+     *
+     * @effect 听者跟随镜头时，即使声源静止，转动视角也会改变声音传来的方向。With the listener following the camera, turning the view changes where a stationary sound seems to come from.
+     */
     follow(camera: Camera | null): void { this.camera = camera; }
 
     private updateOcclusion(source: AudioSource): void {

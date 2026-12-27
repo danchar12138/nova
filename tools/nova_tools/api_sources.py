@@ -142,6 +142,8 @@ def terms(query, result):
     # neighbor never masquerades as an exact reference or a type-checked call site.
     words = {query.lower(): 'literal'}
     rows = result['matches'][:3] or result.get('semantic', {}).get('suggestions', [])[:2]
+    if result.get('effects'):
+        rows = [*rows[:1], *result['effects'][:2]]
     if rows and rows[0]['name'] == query:
         rows = rows[:1]
         for name in rows[0].get('related_types', []):
@@ -151,7 +153,7 @@ def terms(query, result):
         owner = name.partition('.')[0]
         for part in (name, name.split('.')[-1], owner if owner[:1].isupper() else ''):
             if len(part) >= 3 and part not in ('constructor', 'get', 'set'):
-                words.setdefault(part.lower(), ('declaration ' if result['matches'] else 'semantic ') + name)
+                words.setdefault(part.lower(), ('declaration ' if row in result['matches'] else 'semantic ') + name)
     return words
 
 
@@ -342,6 +344,21 @@ def ranked(query, result, groups, semantic, limit):
         item = {key:row[key] for key in ('name','source','line','lookup_args','matched') if key in row}
         item.update(kind='api', via='exact' if exact else 'catalog' if result['matches'] else 'semantic')
         scored.append((score, item))
+    for row in result.get('alternatives', []):
+        if row.get('via') == 'symbol phrase':
+            item = {key:row[key] for key in ('name','source','line','lookup_args','matched') if key in row}
+            scored.append((114, dict(kind='api', via='symbol phrase', **item)))
+    if result['matches']:
+        covered = {w for hit in result['matches'] for w in hit.get('matched', [])}
+        for row in suggestions:
+            terms = set(row.get('terms', [])) - covered
+            if (terms or (row.get('terms') and not result.get('effects'))) and row.get('via') == 'operation':
+                item = {k:row[k] for k in ('name','source','line','lookup_args','terms','similarity') if k in row}
+                scored.append((98, dict(kind='api', via='semantic', **item)))
+                covered.update(terms)
+    for i, row in enumerate(result.get('effects', [])):
+        item = {key:row[key] for key in ('name','source','line','lookup_args','span','effect','alignment') if key in row}
+        scored.append((110 - 4*i, dict(kind='api', via='effect', **item)))
     for kind, hits in groups.items():
         for neg, _, _, hit in sorted(hits, key=lambda h:h[:3])[:12]:
             if kind == 'test' and hit['via'] != 'filename' and (result['matches'] or len(groups) > 1):
@@ -355,7 +372,12 @@ def ranked(query, result, groups, semantic, limit):
                 if points < 42:
                     continue
             scored.append((points, dict(kind=kind, **hit)))
+    # An isolated code vector can be useful when inspecting source, but for a
+    # sentence it must not silently rank boilerplate ahead of an actual operation.
+    prose = len(re.findall(r'\w+', query)) >= 5 or len(re.findall(r'[\u3400-\u9fff]', query)) >= 8
     for item in semantic['suggestions']:
+        if prose and item['kind'] != 'project' and item['similarity'] < 0.62:
+            continue
         if item['kind'] != 'test' or not scored:
             scored.append((item['similarity'] * 100 + (18 if item['kind'] == 'project' else 0), item))
     selected, seen = [], set()

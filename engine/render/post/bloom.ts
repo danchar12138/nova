@@ -9,6 +9,7 @@ import { PostEffect, type PostContext } from "../post";
  * the image is unchanged and nothing needs a brightness threshold: bright pixels glow because they carry more light to spread.
  * The image-space size of the glow follows the image size, so it looks the same at every resolution.
  *
+ * @effect 明亮区域向周围扩散，形成柔和的发光边缘。Bright highlights spread a halo into adjacent pixels.
  * @example
  * ```ts
  * const renderer = new Renderer();

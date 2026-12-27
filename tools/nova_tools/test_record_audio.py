@@ -58,14 +58,20 @@ class RecordAudio(unittest.TestCase):
         old = self.root / '.nova/record/video.mp4'
         old.parent.mkdir(parents=True)
         old.write_bytes(b'previous')
-        for usage in ({}, dict(initializations=1, offline_sample_frames=0), dict(initializations=0, offline_sample_frames=800)):
+        for usage in ({}, ['unknown'], dict(initializations=1, offline_sample_frames=0),
+                      dict(initializations=0, offline_sample_frames=800),
+                      dict(initializations=0, offline_sample_frames=0, plays=1),
+                      dict(initializations=0, offline_sample_frames=0, capture_fill_frames=1),
+                      dict(initializations=1, offline_sample_frames=800, capture_fill_frames=801)):
             def run(project, args, *, capture_log, timeout):
                 shots = capture_dir(project, args)
                 (shots / 'frame-0001.png').write_bytes(b'frame')
                 return 0, dict(sim_frames=1, audio_usage=usage), ''
             with patch.object(record, 'exe_path', return_value=exe), patch.object(record, 'run_engine', side_effect=run) as engine,                     patch.object(record, 'encode_mp4') as encoder, redirect_stdout(StringIO()) as out:
                 self.assertNotEqual(record.record([str(self.root), 'frames=1', 'audio=auto']), 0)
-            self.assertEqual(json.loads(out.getvalue())['result'], 'mix-error')
+            result = json.loads(out.getvalue())
+            self.assertEqual(result['result'], 'mix-error')
+            self.assertEqual(json.loads(Path(result['manifest']).read_bytes())['audio_usage'], usage)
             engine.assert_called_once()
             encoder.assert_not_called()
             self.assertEqual(old.read_bytes(), b'previous')
@@ -277,6 +283,10 @@ for i in range(30):
                 info = invoke(['frames=2', 'audio-checks=checks.json', 'pipeline=serial'], 130)
                 checks.unlink()
                 plan = Path(info['manifest'])
+                checkpoint = json.loads(plan.read_bytes())
+                self.assertEqual(checkpoint['audio_mode'], 'auto')
+                self.assertTrue(checkpoint['audio_required'])
+                self.assertEqual(checkpoint['audio_usage']['offline_sample_frames'], 1600)
                 retry = info['retry_args'][2:]
                 self.assertEqual(info['scope'], 'mix-and-encode')
                 self.assertEqual(invoke(['recover'], 0)['pending_encodes'][0]['resume_from'], 'mix')
@@ -294,8 +304,18 @@ for i in range(30):
             saved.replace(raw)
             with patch.object(audio, 'measure', side_effect=OSError(28, 'disk full')):
                 self.assertEqual(invoke(retry, 1)['retry_args'], info['retry_args'])
+            conflict = plan.parent / 'media/mix.json'
+            conflict.write_bytes(b'unrelated evidence')
+            self.assertIn('mix.json', invoke(retry, record.EXIT_USAGE)['message'])
+            self.assertEqual(conflict.read_bytes(), b'unrelated evidence')
+            self.assertFalse((conflict.parent / 'mix.wav').exists())
+            conflict.unlink()
             encoder.assert_not_called()
             result = invoke(retry, 2)
+            self.assertEqual(result['audio_mode'], 'auto')
+            self.assertTrue(result['audio_required'])
+            self.assertEqual(result['mix_signal'], 'silent')
+            self.assertEqual(result['audio_usage'], checkpoint['audio_usage'])
             self.assertEqual(result['result'], 'audio-check-failed')
             self.assertEqual(result['audio']['first_failure']['frame'], 1)
             self.assertEqual(json.loads(plan.read_bytes())['retry']['result'], result['result'])
@@ -495,6 +515,8 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
                     self.assertNotEqual(invoke([str(self.root), 'retry=' + bad])[0], 0)
                 self.assertNotEqual(invoke([*args, 'audio=0'])[0], 0)
                 wav = failed / 'mix.wav'
+                unrelated = failed / 'capture.tmp'
+                unrelated.write_bytes(b'private')
                 data = wav.read_bytes()
                 wav.unlink()
                 self.assertEqual(invoke([str(self.root), 'recover'])[1]['pending_encodes'], [])
@@ -512,6 +534,9 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
                 report = json.loads(Path(result['manifest']).read_bytes())
                 self.assertEqual(report['retry']['scope'], 'encode-only')
                 self.assertEqual(report['result'], 'encode-error')
+                self.assertEqual(unrelated.read_bytes(), b'private')
+                self.assertEqual(result['audio_mode'], '1')
+                self.assertEqual(result['mix_signal'], 'silent')
                 self.assertEqual(Path(result['video']), failed / 'video.mp4')
                 self.assertEqual(Path(result['video']).read_bytes(), b'encoded')
                 self.assertNotEqual(invoke(args)[0], 0)
@@ -770,7 +795,9 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
         mix = audio.measure(self.root, self.root, 61, checks, [result])
         self.assertEqual((mix['failed'], mix['silent_frames'], mix['first_failure']['frame']), (2, 60, 4))
         timeline = json.loads(Path(mix['timeline']).read_text())
-        self.assertEqual(timeline['levels'][-1], dict(frame=61, rms=0.5, peak=0.5))
+        self.assertEqual(timeline['levels'][-1], dict(frame=61, rms=0.5, peak=0.5, pcm_nonzero=True))
+        self.assertEqual(timeline['wav_sha256'], mix['wav_sha256'])
+        self.assertEqual(timeline['pcm_signal'], 'nonzero')
         html = Path(mix['review']).read_text(encoding='utf-8')
         self.assertNotIn('untrusted', html)
         self.assertIn('"game": true', html)
@@ -799,6 +826,35 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
         path.write_bytes(path.read_bytes()[:-1])
         with self.assertRaisesRegex(ValueError, 'truncated'):
             record.pcm_signal(path, 1)
+
+    def test_pcm_count_rejects_gaps_even_for_silent_audio_with_matching_timestamps(self):
+        (self.root / 'mix.f32').write_bytes(bytes(audio.BLOCK.size * 60))
+        audio.measure(self.root, self.root, 60, [])
+        for delta in (-2401, 2401, -2400, 192):
+            media = dict(frames=60, video_pts_100ns=[round(i * 1e7 / 60) for i in range(60)],
+                         has_audio=True, audio_peak=0, audio_pcm_frames=48000 + delta, av_delta_s=0, av_start_delta_s=0)
+            with patch.object(record, 'encode_mp4', return_value=('video.mp4', '', media)):
+                video, why, measured = record.encode_capture(self.root, 60, 60, True)
+            self.assertEqual(bool(video), abs(delta) <= 2400, why)
+            self.assertEqual(record.encoding_evidence(measured)['audio_pcm_delta_frames'], delta)
+
+    def test_float_and_pcm_activity_are_independent_of_play_count(self):
+        def block(x):
+            return audio.BLOCK.pack(*([x] * audio.SAMPLES))
+
+        (self.root / 'mix.f32').write_bytes(block(0) + block(1e-9) + block(-0.25) + block(1e-9))
+        mix = audio.measure(self.root, self.root, 4, [])
+        self.assertEqual(mix['float_activity'], dict(first=2, last=4, frames=3))
+        self.assertEqual(mix['pcm_activity'], dict(first=3, last=3, frames=1))
+        self.assertFalse(mix['quantized_to_silence'])
+        timeline = json.loads(Path(mix['timeline']).read_bytes())
+        self.assertEqual([row['pcm_nonzero'] for row in timeline['levels']], [False, False, True, False])
+
+    def test_late_mixer_cannot_claim_an_active_prefix_was_unmixed(self):
+        (self.root / 'mix.f32').write_bytes(audio.BLOCK.pack(*([0.25] * audio.SAMPLES)) + bytes(audio.BLOCK.size))
+        usage = dict(initializations=1, offline_sample_frames=800, capture_fill_frames=800)
+        with self.assertRaisesRegex(OSError, 'before the first native'):
+            audio.measure(self.root, self.root, 2, [], capture=dict(audio_usage=usage))
 
     def test_bad_sample_data(self):
         for data in (b'bad', audio.BLOCK.pack(*([float('nan')] * 1600))):
@@ -884,6 +940,9 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
             shots = capture_dir(project, args)
             pending = json.loads((shots.parent / 'attempt.json').read_bytes())
             self.assertEqual(pending['result'], 'unconfirmed')
+            self.assertEqual(pending['audio_mode'], 'auto')
+            self.assertTrue(pending['audio_required'])
+            self.assertIsNone(pending['audio_usage'])
             self.assertEqual(pending['images'], dict(first=1, step=2, expected=2))
             replay = project / next(a[6:] for a in args if a.startswith('input='))
             self.assertEqual(json.loads(replay.read_bytes()), dict(seed=73))
@@ -904,6 +963,8 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
         failed = invoke([str(self.root), 'frames=3', 'probe=1:3:2', 'audio-checks=limits.json', 'input=events.json'], 130)
         plan = Path(failed['manifest'])
         self.assertEqual(failed['image_files'], 1)
+        self.assertIsNone(failed['audio_usage'])
+        self.assertNotIn('mix_signal', failed)
         self.assertEqual(json.loads(plan.read_bytes())['result'], 'interrupted')
         self.assertFalse((self.root / '.nova/probe').exists())
         checks.unlink()
@@ -1091,6 +1152,13 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
         self.assertEqual(active['audio_mode'], 'auto')
         self.assertEqual(active['audio_usage']['capture_fill_frames'], 12000)
         self.assertEqual(active['audio_usage']['offline_sample_frames'], 24000)
+        timeline = json.loads(Path(active['audio']['timeline']).read_bytes())
+        self.assertEqual(timeline['audio_mode'], 'auto')
+        self.assertEqual(timeline['audio_usage'], active['audio_usage'])
+        self.assertEqual(timeline['leading_unmixed_frames'], 30)
+        self.assertEqual(timeline['project_sample_frames'], 12000)
+        self.assertEqual(timeline['float_activity']['first'], 31)
+        self.assertEqual(timeline['pcm_activity']['first'], 31)
         self.assertEqual(Path(active['audio']['wav']).read_bytes(), reference)
         self.assertEqual(active['input']['startup_seed'], dict(source='replay', value=73))
         self.assertEqual(active['input']['replay'], dict(queued=1, frame_ack=1))
@@ -1321,7 +1389,8 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
     def test_auto_encoder_thresholds_come_from_actual_image_size_and_total_work(self):
         folder = self.root / 'media'
         folder.mkdir()
-        for w, h, n, expected in [(1920,1080,600,False), (3840,2160,119,False), (3840,2160,120,True), (2560,1440,300,True)]:
+        for w, h, n, expected in [(1280,720,1200,False), (1920,1080,479,False), (1920,1080,480,True),
+                                  (1920,1080,636,True), (3840,2160,119,False), (3840,2160,120,True), (2560,1440,300,True)]:
             Image.new('RGB', (w,h)).save(folder / 'frame-0001.png')
             with patch.object(record.media_process, 'run_media', side_effect=OSError('started')) as start:
                 with record.media_process.LiveVideo('unused', folder, 60, n, auto=True) as live:

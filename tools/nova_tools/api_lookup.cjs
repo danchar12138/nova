@@ -66,7 +66,7 @@ function load(cache, indexer, config, build) {
     finally { try { fs.unlinkSync(temp); } catch {} }
     return index;
 }
-const {rows, settings, version, nativeNames} = load(path.join(rootPath, "build/cache/api.idx"),
+const {rows, settings, version, nativeNames, typeEdges} = load(path.join(rootPath, "build/cache/api.idx"),
     require.resolve("./api_index.cjs"), input.tsconfig, (build, ts) => build(ts, input, rootPath, references));
 const renderPath = "nova.json.render";
 const settingByName = new Map(settings.map(row => [row.name, row]));
@@ -82,6 +82,24 @@ function group(row) {
     const source = row.source.endsWith(".d.ts") ? byName.get(row.name.split(".")[0]).source : row.source;
     const relative = source.replace(/^engine\//, "").replace(/\.ts$/, "");
     return relative.split("/")[0];
+}
+// A type or one of its fields can lead back to a consumer. An operation can
+// lead to other stages sharing its declared types. Prefer specific, low-degree edges.
+function connections(row) {
+    const links = [];
+    for (const [type,{inputs,outputs}] of Object.entries(typeEdges)) {
+        const owner = row.name.split('.')[0] === type;
+        const to = owner || outputs.includes(row.name), from = owner || inputs.includes(row.name);
+        if (!to && !from) continue;
+        const add = (names,role) => {
+            if (!names.length || (!owner && names.length > 12)) return;
+            const others = names.filter(name=>name!==row.name && byName.has(name));
+            if (others.length) links.push({type,role,entries:others.slice(0,4),total:others.length});
+        };
+        if (to) add(inputs,'parameter');
+        if (from) add(outputs,'return');
+    }
+    return links.sort((a,b)=>a.total-b.total).slice(0,4);
 }
 function catalog() {
     const modules = {};
@@ -111,6 +129,11 @@ function detail(row) {
     const next = {module:["api", "--module", group(row)], source:["api", "search", row.name, "--source"]};
     if (row.name === "InputEvent" || group(row) === "input") next.replay = ["run", "input", "-h", "--json"];
     const result = {...row, related, next};
+    const ports = connections(row);
+    if (ports.length) {
+        result.signature_links = ports;
+        next.connected = ["api", "batch", ...new Set(ports.flatMap(p=>p.entries))];
+    }
     if (row.type_users?.length) next.type_users = ["api", "batch", ...row.type_users.slice(0, input.batchLimit)];
     if (row.settings) next.config = ["api", row.settings[0]];
     if (row.kind === "InterfaceDeclaration" && fields.length <= 12) {
@@ -355,7 +378,7 @@ function rankOperations(ranked, matches, evidence, text, similarity) {
 }
 // Keep vector suggestions separate from literal evidence. A similarity score
 // cannot establish that an API exists, satisfies a constraint or was executed.
-let vectors;
+let vectors, matchEffects;
 function semantic(text, scored, base, limit, covered, evidence) {
     try {
         if (!vectors) vectors = require('./api_vectors.cjs').create(rootPath,
@@ -837,6 +860,39 @@ function query(text, index=0) {
     matches = scored.slice(offset, offset + limit).map(({row,matched,similarity,via_types,matched_forms,via}) => ({
         ...card(row, !!input.targets || !!via), matched, matched_forms, similarity, via_types, via
     }));
+    if (joint && (input.outcomes || input.targets) && !offset && !direct.length && !base.unresolved &&
+        !base.clarify && !scored[0]?.exact && (phrase.length >= 8 || /[，,、]/.test(phrase) || (!scored.length && phrase.length >= 5))) {
+        matchEffects ??= require('./api_effects.cjs').create(publicRows.values(),text=>wordsOf(text).filter(w=>!contextWords.has(w)),locationOf);
+        const used = new Set(matches.filter(m => m.via || m === matches[0]).map(m=>m.name));
+        // Preserve a class named as separate words, even if a field has more
+        // literal hits, and surface alternative owners with equally strong support.
+        const alternate = [];
+        if (!base.insufficient_evidence && !base.intents && !matches.some(m=>m.via==='identifier')) {
+            const words = ' ' + phrase.toLowerCase().replace(/[^a-z0-9]+/g,' ').trim() + ' ';
+            for (const row of publicRows.values()) {
+                if (row.kind !== 'ClassDeclaration' || used.has(row.name)) continue;
+                const name = nameWords(row);
+                if (name.includes(' ') && words.includes(' '+name+' ')) {
+                    alternate.push({...card(row),via:'symbol phrase',matched:[name]});
+                    used.add(row.name);
+                }
+            }
+            const minimum = Math.max(3, (matches[0]?.matched?.length || 0)-1);
+            for (const row of matches.slice(1)) if (!used.has(row.name) && row.matched?.length >= minimum) {
+                alternate.push({...row,via:'corroborated'});
+                used.add(row.name);
+            }
+            if (alternate.length) base.alternatives = alternate.slice(0,2);
+        }
+        const effects = matchEffects(phrase, vectors?.similarity, used, matches.flatMap(m=>m.matched || []))
+            .filter(e=>!base.insufficient_evidence || e.alignment.filter(([x,y])=>x===y).length>=3);
+        if (base.alternatives && base.match_type === 'no-match') base.match_type = 'approximate';
+        if (effects.length) {
+            base.effects = effects.map(({row,...support}) => ({...card(row),...support}));
+            if (base.match_type === 'no-match') base.match_type = 'approximate';
+        }
+        if (phrase.length > 512 || phrase.split(/[，、,。;；!?！？\n]+/).length > 16) base.effect_window_limited = true;
+    }
     const next_offset = offset + limit < scored.length ? offset + limit : null;
     const next = {catalog:["api"]};
     if (phrase && !input.module && !input.members) next.source = ["api", "search", phrase, "--source"];

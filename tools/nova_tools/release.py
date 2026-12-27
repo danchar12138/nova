@@ -13,7 +13,7 @@ from .project_inputs import file_digest
 from .provenance import ORIGIN, _digest, _git, _read, inspect_build, runtime_dir
 from .version import source_version
 
-OMIT = {'AGENTS.md', 'DEVELOPMENT-ROADMAP.md', '.gitattributes', '.githooks/pre-commit'}
+OMIT = {'README.md', 'AGENTS.md', 'DEVELOPMENT-ROADMAP.md', '.gitattributes', '.githooks/pre-commit'}
 PAYLOAD = ('runtime/', 'third_party/vendor/')
 
 
@@ -53,17 +53,21 @@ def clean_commit(root):
     return state['git_head']
 
 
-def snapshot(root):
+def snapshot(root, *, missing_build=None):
     from .cmd_workspace import check_runtime, git
     head = clean_commit(root)
     version = source_version(root)
     builds, files, shared = {}, {}, {}
     for config in WORKSPACE_CONFIGS:
-        result = inspect_build(root, config)
-        if not result['complete'] or any(not tag['git_head'] or tag['git_dirty'] is not False for tag in result['links'].values()):
-            raise ValueError(f'{config}: need clean, verified links: {result["errors"]}')
-        builds[config] = {k: result[k] for k in ('origin_sha256', 'links', 'input_sha256', 'exe_sha256', 'version')}
         directory = runtime_dir(root, config)
+        result = inspect_build(root, config)
+        if not result['complete'] and missing_build and not (directory / ORIGIN).is_file():
+            missing_build(config)
+            result = inspect_build(root, config)
+        if not result['complete'] or any(not tag['git_head'] or tag['git_dirty'] is not False for tag in result['links'].values()):
+            reason = ', '.join(result['errors'] + result['rebuild_blockers']) or 'unverified link origin'
+            raise ValueError(f'{config}: need clean, verified links ({reason}). Run nova build --config {config}')
+        builds[config] = {k: result[k] for k in ('origin_sha256', 'links', 'input_sha256', 'exe_sha256', 'version')}
         files[f'runtime/{config}/{ORIGIN}'] = directory / ORIGIN
         # Store identical runtime DLLs once. Compiler archives, import libraries and headers stay in Git.
         for name, digest in result['artifacts'].items():
@@ -151,12 +155,12 @@ def check_local(path, trusted):
         trusted.add(path)
 
 
-def copy_snapshot(root, output, repair=False):
+def copy_snapshot(root, output, repair=False, *, missing_build=None):
     if (root / 'SDK.json').is_file():
         manifest = read_sdk(root)
         files = {name:checked(root, name) for name in manifest['files']}
     else:
-        manifest, files = snapshot(root)
+        manifest, files = snapshot(root, missing_build=missing_build)
     trusted = {root, output}
     for name, path in files.items():
         if repair and not name.startswith(PAYLOAD):

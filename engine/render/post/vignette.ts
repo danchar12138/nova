@@ -7,6 +7,7 @@ import { PostEffect, type PostContext } from "../post";
  * of the angle to the optical axis, so wide lenses vignette more); `smooth` is an artistic smoothstep falloff. Natural vignetting needs
  * a perspective camera and falls back to smooth for orthographic ones.
  *
+ * @effect 让画面从中心向边缘逐渐变暗。Darken the edges of the screen while retaining brightness near the center.
  * @example
  * ```ts
  * const renderer = new Renderer();

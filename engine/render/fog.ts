@@ -10,6 +10,13 @@ import {
 import { NovaError } from "../errors";
 import { PostEffect, type PostContext } from "./post";
 import { FOG_VOLUME_FLOATS as VOLUME_FLOATS, FogStorage, type FogDensityGrid, packFogVolume } from "./fogpack";
+import { checkFogRange, FogPasses, type FogGrid } from "./fog-passes";
+import { FRAME_DATA_FLOATS, LIGHT_FLOATS, INSTANCE_FLOATS, MATERIAL_FLOATS } from "./gpuscene";
+import { ENV_DATA_BYTES } from "./environment";
+import { SHADOW_DATA_FLOATS } from "./shadows";
+
+/** Minimum view data for grid injection. No post stack or depth target required. */
+export type FogView = Pick<PostContext, "frame" | "frameBuffer" | "perspective" | "focal">;
 
 const PARAM_FLOATS = 32;
 
@@ -52,6 +59,7 @@ export interface FogVolumeOptions {
  * A local region of fog: a box or an ellipsoid that adds density and color to the volumetric fog. Add it with `renderer.fog.add(volume)`;
  * every field can be changed afterwards (fog banks that drift or pulse).
  *
+ * @effect 将雾限制在局部区域，调整浓度和边界过渡。Add a patch of dense fog inside a box or ellipsoid with a soft boundary.
  * @example
  * const smoke = new FogVolume({ shape: "ellipsoid", position: [0, 1.5, -4], size: [6, 3, 6], density: 0.3, color: [0.8, 0.85, 1] });
  * renderer.fog.add(smoke);
@@ -105,9 +113,9 @@ export interface FogInputs {
     /** Environment description (EnvData): the sky ambient light and the clustered light lists. */
     env: GpuBuffer;
     /** Scene instances and materials (the ray queries evaluate alpha tested casters). */
-    instances: GpuBuffer;
-    materials: GpuBuffer;
-    linearClamp: GpuSampler;
+    instances?: GpuBuffer;
+    materials?: GpuBuffer;
+    linearClamp?: GpuSampler;
     /** The ray tracing structure of this frame, required for all ray-query modes, including an empty scene. */
     tlas: GpuAccelStruct | null;
     /** Whether the sun's shadows are ray traced this frame (the sun casts shadows and `renderer.rayTracedShadows` is on). */
@@ -128,6 +136,7 @@ export interface FogInputs {
  * Isotropic scattering without incident extinction or shadows uses the exact solid angle in the grid.
  * Disabled until `enabled = true`. Densities are extinction per meter, distances are meters, light is in scene units before exposure.
  *
+ * @effect 空气中的微粒散射光线，让穿过空间的光束在遮挡处中断。Scattering reveals shafts of light through haze and shadow.
  * @example
  * const fog = renderer.fog;
  * fog.enabled = true;
@@ -208,9 +217,9 @@ export class VolumetricFog extends PostEffect {
     private readonly volumeStore = new Float32Array(VOLUME_FLOATS * MAX_FOG_VOLUMES);
     private readonly sampler: GpuSampler;
     private readonly pipelines = new Map<string, ComputePipeline>();
-    private applyPipeline: ComputePipeline | null = null;
+    private readonly passes = new FogPasses();
     private volumes: GpuTexture[] = [];
-    private integrated: GpuTexture | null = null;
+    private integrated: FogGrid | null = null;
     private current = 0;
     private sizeKey = "";
     private lastFrame = -10;
@@ -284,12 +293,13 @@ export class VolumetricFog extends PostEffect {
      */
     hazeSource(): { volume: GpuTexture; near: number; far: number; slices: number } | null {
         if (!this.enabled || this.reference || !this.integrated || this.lastFrame < 0) return null;
-        return { volume: this.integrated, near: this.paramStore[8]!, far: this.paramStore[9]!, slices: this.paramStore[22]! };
+        return { ...this.integrated, slices: this.integrated.volume.depth };
     }
 
     /** Drops the temporal history (the next frame starts from the new sample alone) and restarts the per-pixel average. */
     reset(): void {
         this.lastFrame = -10;
+        this.integrated = null;
         this.referenceCount = 0;
     }
 
@@ -310,18 +320,17 @@ export class VolumetricFog extends PostEffect {
         const key = `${x}x${y}x${z}`;
         if (key === this.sizeKey) return false;
         this.freeTextures();
+        this.reset();
         const usage = TextureUsage.Storage | TextureUsage.Sampled;
         for (let i = 0; i < 2; i++) {
             this.volumes.push(createTexture({ width: x, height: y, depth: z, format: "rgba16float", usage, name: `nova fog volume ${i}` }));
         }
-        this.integrated = createTexture({ width: x, height: y, depth: z, format: "rgba16float", usage, name: "nova fog integrated" });
         this.sizeKey = key;
         return true;
     }
 
     private freeTextures(): void {
         for (const t of this.volumes) t.dispose();
-        this.integrated?.dispose();
         this.volumes = [];
         this.integrated = null;
         this.sizeKey = "";
@@ -334,7 +343,7 @@ export class VolumetricFog extends PostEffect {
         return { ...this.storage.upload(this.volumeStore, active, 0), count: active.length, local };
     }
 
-    private pipeline(name: "fog_reference" | "fog_inject" | "fog_integrate", perspective: boolean, rt = false, gridded = false, local = false): ComputePipeline {
+    private pipeline(name: "fog_reference" | "fog_inject", perspective: boolean, rt = false, gridded = false, local = false): ComputePipeline {
         const defines = [...(rt ? ["NOVA_RT"] : []), ...(gridded ? ["NOVA_FOG_GRID"] : [])];
         if (!perspective) defines.push("NOVA_FOG_ORTHOGRAPHIC");
         if (local) defines.push("NOVA_FOG_LOCAL_EXTINCTION");
@@ -347,22 +356,26 @@ export class VolumetricFog extends PostEffect {
         return pipeline;
     }
 
-    private historyKey(ctx: PostContext, near: number, far: number, volumes: string): string {
+    private historyKey(ctx: FogView, near: number, far: number, volumes: string): string {
         return [near, far, ctx.focal, ctx.perspective, this.inputs!.projection, this.inputs!.rtSun,
             this.density, this.heightFalloff, this.baseHeight, this.anisotropy, this.sunScale, this.ambientScale, this.albedo,
             volumes, this.lightExtinction, this.lightSteps].join(",");
     }
 
-    private checkInputs(ctx: PostContext): void {
+    private checkInputs(ctx: FogView): void {
         if (!this.inputs || (!ctx.perspective && !this.inputs.projection)) {
             throw new NovaError("NV-RENDER-0001", "fog requires bound scene inputs and orthographic projection data for a parallel view");
         }
-        const n = Math.fround(this.near), f = Math.fround(this.far);
-        if (!(n > 0 && f > n && Number.isFinite(Math.fround(f / n)))) {
-            throw new NovaError("NV-RENDER-0001", "fog requires 0 < near < far and finite float32 depth range");
-        }
-        if (this.wantsRays && !this.inputs.tlas) {
-            throw new NovaError("NV-RENDER-0001", "requested fog ray queries require a TLAS, even for an empty scene");
+        const { projection, lights, env, shadow, tlas, instances, materials, linearClamp } = this.inputs;
+        checkFogRange(this.near, this.far, { focal: ctx.focal, perspective: ctx.perspective, projection });
+        const invalid = (b: GpuBuffer | undefined, bytes: number) => !b || b.disposed || b.stride !== bytes || !(b.usage & BufferUsage.Storage);
+        if (!Number.isSafeInteger(ctx.frame) || ctx.frame < 0 || invalid(ctx.frameBuffer, FRAME_DATA_FLOATS * 4) ||
+            invalid(lights, LIGHT_FLOATS * 4) || invalid(env, ENV_DATA_BYTES) || invalid(shadow, SHADOW_DATA_FLOATS * 4))
+            throw new NovaError("NV-RENDER-0001", "fog requires a nonnegative frame and live FrameData, LightData, EnvData and ShadowData tables");
+        if (this.reference || this.rayTracedSun || this.localShadows) {
+            if (!rayTracingSupported()) throw new NovaError("NV-RENDER-0006", "requested fog ray queries are unsupported");
+            if (!tlas || tlas.disposed || invalid(instances, INSTANCE_FLOATS * 4) || invalid(materials, MATERIAL_FLOATS * 4) || !linearClamp || linearClamp.disposed)
+                throw new NovaError("NV-RENDER-0001", "requested fog ray queries require a TLAS, instances, materials and linearClamp even for an empty scene");
         }
     }
 
@@ -377,14 +390,30 @@ export class VolumetricFog extends PostEffect {
     }
 
     /** Inject lighting and integrate once for the current view, without a full-screen composite.
-     * Call {@link VolumetricFog.bind} first. Read {@link VolumetricFog.hazeSource} in custom shading
+     * Pass a RenderFrame result directly, supply scene tables separately, or call {@link VolumetricFog.bind} first. Read {@link VolumetricFog.hazeSource} in custom shading
      * or reuse through {@link VolumetricFog.applyAdditionalSample}. Reference mode has no grid. */
-    buildVolume(ctx: PostContext): void {
+    buildVolume(ctx: FogView | (FogView & FogInputs), scene?: FogInputs): FogGrid {
+        const medium = this.inject(ctx, scene);
+        this.integrated = this.passes.integrate(medium, { focal: ctx.focal, perspective: ctx.perspective, projection: this.inputs!.projection });
+        return this.integrated;
+    }
+
+    /** Inject and reproject only. Direct calls run even outside an enabled stack. Advances history once.
+     * Returns a borrowed grid until the next injection, resize or dispose. Do not write into history.
+     * Disable both shadow ray switches explicitly for map-only input. Use FogPasses for independent integration.
+     * @example
+     * const medium = fog.inject(view);
+     * const grid = passes.integrate(medium, view, projectGrid);
+     */
+    inject(ctx: FogView | (FogView & FogInputs), scene?: FogInputs): FogGrid {
+        if (scene) this.bind(scene);
+        else if ("lights" in ctx) this.bind(ctx);
         if (this.reference) throw new NovaError("NV-RENDER-0001", "reference fog has no integrated volume");
         this.checkInputs(ctx);
         this.referenceCount = 0;
         const grid = this.resolution;
         const recreated = this.ensure();
+        this.integrated = null;
         const volumes = this.packVolumes();
         const { near, far } = this;
         const range = `${this.historyKey(ctx, near, far, volumes.key)},${this.localShadowRays},${this.localShadows},${this.rayTracedSun}`;
@@ -393,19 +422,18 @@ export class VolumetricFog extends PostEffect {
         const inputs = this.inputs!;
         this.packParams(ctx, volumes.count, grid, near, far, useHistory ? Math.min(1, Math.max(0.02, this.temporalWeight)) : 1, 0, 0);
 
-        const integrate = this.pipeline("fog_integrate", ctx.perspective);
         const cur = this.volumes[this.current]!, history = this.volumes[1 - this.current]!;
-        const rt = inputs.tlas !== null;
+        const rt = this.rayTracedSun || this.localShadows;
         const inject = this.pipeline("fog_inject", ctx.perspective, rt, volumes.gridded, volumes.local);
         inject.dispatchThreads({
             frame: ctx.frameBuffer, fog: this.params, volumes: volumes.data, lights: inputs.lights, shadow: inputs.shadow, env: inputs.env,
-            instances: inputs.instances, materials: inputs.materials, linearClamp: inputs.linearClamp, ...(rt && inputs.tlas ? { tlas: inputs.tlas } : {}),
+            ...(rt ? { instances: inputs.instances!, materials: inputs.materials!, linearClamp: inputs.linearClamp!, tlas: inputs.tlas! } : {}),
             output: cur.uav, history, samp: this.sampler,
         }, grid);
-        integrate.dispatchThreads({ fog: this.params, volume: cur, output: this.integrated!.uav }, [grid[0], grid[1]]);
         this.current = 1 - this.current;
         this.lastRange = range;
         this.lastFrame = ctx.frame;
+        return { volume: cur, near, far };
     }
 
     /** Composite another projection of this frame using its own depth and the already integrated volume.
@@ -418,15 +446,10 @@ export class VolumetricFog extends PostEffect {
         if (this.lastFrame !== ctx.frame || !this.integrated || this.reference)
             throw new NovaError("NV-RENDER-0001", "fog requires an integrated volume from this frame before additional samples");
         const output = ctx.acquire(input.width, input.height);
-        this.applyPipeline ??= createComputePipeline({ file: "nova/fog_apply.slang", entry: "main", name: "nova fog apply" });
-        this.applyPipeline.dispatchThreads({
-            frame: ctx.frameBuffer, fog: this.params, linearDepth: ctx.linearDepth(), input, output: output.uav, integrated: this.integrated,
-            exposureState: ctx.exposure, samp: this.sampler, size: [input.width, input.height],
-        }, [input.width, input.height]);
-        return output;
+        return this.passes.composite(this.integrated, ctx.linearDepth(), input, output, ctx, this.paramStore[18]! > 0);
     }
 
-    private packParams(ctx: PostContext, volumeCount: number, grid: readonly [number, number, number], near: number, far: number, weight: number, steps: number, count: number): void {
+    private packParams(ctx: FogView, volumeCount: number, grid: readonly [number, number, number], near: number, far: number, weight: number, steps: number, count: number): void {
         const p = this.paramStore;
         const phase = ctx.frame % 16 + 1;
         const tracing = !!this.inputs?.tlas;
@@ -461,8 +484,8 @@ export class VolumetricFog extends PostEffect {
         const pipeline = this.pipeline("fog_reference", ctx.perspective, false, volumes.gridded, volumes.local);
         const output = ctx.acquire(input.width, input.height);
         pipeline.dispatchThreads({
-            frame: ctx.frameBuffer, fog: this.params, volumes: volumes.data, lights: inputs.lights, env: inputs.env, instances: inputs.instances,
-            materials: inputs.materials, linearClamp: inputs.linearClamp, tlas: inputs.tlas!, linearDepth: ctx.linearDepth(), input, output: output.uav,
+            frame: ctx.frameBuffer, fog: this.params, volumes: volumes.data, lights: inputs.lights, env: inputs.env, instances: inputs.instances!,
+            materials: inputs.materials!, linearClamp: inputs.linearClamp!, tlas: inputs.tlas!, linearDepth: ctx.linearDepth(), input, output: output.uav,
             accum: this.accum.uav, exposureState: ctx.exposure, size: [input.width, input.height],
         }, [input.width, input.height]);
         this.referenceFrame = ctx.frame;
@@ -474,7 +497,8 @@ export class VolumetricFog extends PostEffect {
         this.freeTextures();
         for (const pipeline of this.pipelines.values()) pipeline.dispose();
         this.pipelines.clear();
-        this.applyPipeline?.dispose();
+        this.passes.dispose();
+        this.reset();
         this.accum?.dispose();
         this.params.dispose();
         this.storage.dispose();

@@ -1,4 +1,5 @@
-import { Color, DirectionalLight, FogVolume, Mesh, MeshBasicMaterial, OrthographicCamera, PerspectiveCamera,
+import { AmbientLight, FogPasses, PointLight, RenderFrame, TextureUsage, VolumetricFog, createTexture,
+    Color, DirectionalLight, FogVolume, Mesh, MeshBasicMaterial, OrthographicCamera, PerspectiveCamera,
     PlaneGeometry, PostEffect, Renderer, Scene, type PostContext, type GpuTexture } from "nova";
 import { writeFile } from "nova/fs";
 import { expect, it } from "nova/test";
@@ -115,4 +116,51 @@ it("fog camera > shifted, parallel and empty views retain the selected integrato
         writeFile(".nova/camera138.json", JSON.stringify({ rows, failures }));
         expect(failures).toEqual([]);
     } finally { renderer.dispose(); }
+});
+
+it("standalone stages > match every default fog pixel with shifted projection, point light, local medium and exposure", async () => {
+    const width = 16, height = 16, renderer = new Renderer({ width, height, present: false, upscaler: "off" });
+    const scene = new Scene(), camera = new PerspectiveCamera(49, 1, 0.15, 30);
+    camera.projectionMatrix.elements[8] = 0.22;
+    camera.position.set(0.3, 0, 1);
+    const point = new PointLight(0xff9090, 9, 10), ambient = new AmbientLight(0x60b0ff, 0.25);
+    point.position.set(-0.8, 0.2, -1);
+    scene.background = new Color(0);
+    scene.add(point, ambient);
+    const frames = new RenderFrame(), fog = new VolumetricFog(), passes = new FogPasses();
+    const usage = TextureUsage.Sampled | TextureUsage.CopyDst;
+    const black = createTexture({ width, height, format: "rgba32float", usage });
+    const sky = createTexture({ width, height, format: "r32float", usage });
+    const output = createTexture({ width, height, format: "rgba16float", usage: TextureUsage.Storage | TextureUsage.CopySrc });
+    try {
+        renderer.mode = "raster"; renderer.antialiasing = "none"; renderer.autoExposure = renderer.physicalExposure = false;
+        renderer.toneMappingExposure = 1.75;
+        renderer.gi.enabled = renderer.ao.enabled = renderer.caustics.enabled = false;
+        renderer.fog.enabled = true;
+        for (const f of [fog, renderer.fog]) {
+            f.localShadows = f.rayTracedSun = false;
+            f.near = 0.2; f.far = 7; f.density = 0.12; f.resolution = [12, 11, 30];
+            f.add(new FogVolume({ shape: "ellipsoid", position: [0, 0, -2], size: [1, 2, 1], density: 1 }));
+        }
+        black.write(new Float32Array(width * height * 4)); sky.write(new Float32Array(width * height));
+        const errors = [];
+        for (let frame = 0; frame < 2; frame++) {
+            camera.position.x += 0.1;
+            renderer.render(scene, camera);
+            const reference = await linearSceneRgb(renderer);
+            const view = frames.update(camera, { width, height, frame, lights: [point, ambient], exposureScale: renderer.exposureScale });
+            const grid = fog.buildVolume(view);
+            passes.composite(grid, sky, black, output, view.exposureScale);
+            const actual = (await output.readFloats("rgb")).pixels;
+            const error = Math.max(...reference.map((v, i) => Math.abs(v - actual[i]!)));
+            errors.push({ frame, error, peak: Math.max(...actual), minimum: Math.min(...actual) });
+        }
+        writeFile(".nova/standalone-match.json", JSON.stringify(errors));
+        for (const row of errors) {
+            expect(row.peak - row.minimum).toBeGreaterThan(0.02);
+            expect(row.error).toBeLessThan(0.0001);
+        }
+    } finally {
+        for (const resource of [renderer, frames, fog, passes, black, sky, output]) resource.dispose();
+    }
 });

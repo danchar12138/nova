@@ -3,6 +3,7 @@
 #include <nlohmann/json.hpp>
 
 #include "nova/app/frame_renderer.h"
+#include "nova/gpu/gpu.h"
 #include "nova/gpu/shader_compiler.h"
 #include "nova/platform/system.h"
 
@@ -14,6 +15,31 @@ fs::path dataDir() {
     return fs::path(NOVA_TEST_DATA_DIR);
 }
 }  // namespace
+
+TEST_CASE("GPU contracts reject unknown spellings and parameter overflow without a device") {
+    CHECK(gpu::parseFormat("d32float") == nvrhi::Format::UNKNOWN);
+    CHECK(gpu::parseFormat("depth32float") == nvrhi::Format::D32);
+    CHECK(gpu::parseFormat("bc7srgb") == nvrhi::Format::BC7_UNORM_SRGB);
+    CHECK(gpu::validateParamBytes(0, "draw").ok());
+    CHECK(gpu::validateParamBytes(gpu::kMaxParamBytes, "draw").ok());
+    for (const auto* operation : {"draw", "dispatch", "dispatchIndirect"}) {
+        const auto result = gpu::validateParamBytes(gpu::kMaxParamBytes + 1, operation);
+        REQUIRE_FALSE(result.ok());
+        CHECK(result.error().code == &err::GPU_7);
+        const auto& message = result.error().message;
+        CHECK(message.find(operation) != std::string::npos);
+        CHECK(message.find("129 bytes") != std::string::npos);
+        CHECK(message.find("128 bytes") != std::string::npos);
+        CHECK(message.find("DescriptorHandle<StructuredBuffer<T>>") != std::string::npos);
+    }
+    gpu::CompiledProgram program;
+    program.layoutJson = R"({"size":128})";
+    CHECK(gpu::validateParamLayout(program, "cached.slang").ok());
+    for (const auto* bad : {"", "{}", R"({"size":-1})", R"({"size":"128"})"}) {
+        program.layoutJson = bad;
+        CHECK_FALSE(gpu::validateParamLayout(program, "cached.slang").ok());
+    }
+}
 
 TEST_CASE("Slang compiles a compute shader to DXIL and reflects its parameter block") {
     auto compiler = gpu::ShaderCompiler::create({});
@@ -45,6 +71,14 @@ TEST_CASE("Slang compiles a compute shader to DXIL and reflects its parameter bl
     CHECK(fields[5]["kind"] == "matrix");
     CHECK(fields[6]["kind"] == "array");
     CHECK(fields[6]["count"] == 3);
+
+    // This reflection fixture deliberately exceeds b0. Compilation remains available for inspection.
+    const auto checked = gpu::validateParamLayout(program, "params.slang");
+    REQUIRE_FALSE(checked.ok());
+    CHECK(checked.error().code == &err::GPU_7);
+    CHECK(checked.error().message.find("params.slang main b0 p") != std::string::npos);
+    CHECK(checked.error().message.find("weights") != std::string::npos);
+    CHECK(checked.error().message.find("BufferUsage.Storage") != std::string::npos);
 }
 
 TEST_CASE("Slang reports file, line and message for compile errors") {

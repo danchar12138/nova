@@ -5,13 +5,17 @@ import nova.haze;
 
 struct Params
 {
+    float4 grid; // near, far, slice count, cover sky
+#ifdef NOVA_FOG_FIXED_EXPOSURE
+    float exposure;
+#else
     DescriptorHandle<StructuredBuffer<FrameData>> frame;
-    DescriptorHandle<StructuredBuffer<FogParams>> fog;
+    DescriptorHandle<StructuredBuffer<float4>> exposureState;
+#endif
     DescriptorHandle<Texture2D<float>> linearDepth;   // distance along the view axis, meters; 0 = sky
     DescriptorHandle<Texture2D<float4>> input;
     DescriptorHandle<RWTexture2D<float4>> output;
     DescriptorHandle<Texture3D<float4>> integrated;
-    DescriptorHandle<StructuredBuffer<float4>> exposureState;
     DescriptorHandle<SamplerState> samp;
     uint2 size;
 };
@@ -25,17 +29,21 @@ void main(uint3 id : SV_DispatchThreadID)
         return;
     Texture2D<float4> inputTex = p.input;
     float4 color = inputTex.Load(int3(id.xy, 0));
-    FogParams fp = p.fog[0];
+    FogParams fp = (FogParams)0;
+    fp.range.xy = p.grid.xy;
     Texture2D<float> depthTex = p.linearDepth;
     float d = depthTex.Load(int3(id.xy, 0));
     bool sky = d <= 0.0;
-    if (!sky || fp.view.z > 0.5)
+    if (!sky || p.grid.w > 0.5)
     {
-        FrameData f = p.frame[0];
-        float exposure = sceneExposure(f, p.exposureState);
+#ifdef NOVA_FOG_FIXED_EXPOSURE
+        float exposure = p.exposure;
+#else
+        float exposure = sceneExposure(p.frame[0], p.exposureState);
+#endif
         float2 uv = (float2(id.xy) + 0.5) / float2(p.size);
         float w = sky ? 1.0 : saturate(fogDepthToSlice(fp, d));
-        color.rgb = fogRadiance(p.integrated, p.samp, color.rgb, uv, exposure, w, fp.size.z);
+        color.rgb = fogRadiance(p.integrated, p.samp, color.rgb, uv, exposure, w, p.grid.z);
     }
     p.output[id.xy] = color;
 }

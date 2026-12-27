@@ -12,8 +12,8 @@ from .project_inputs import file_digest
 
 
 IDLE_SECONDS = 300
-# Below these bounds the extra AAC mux and competition with the renderer erased the measured savings.
-MIN_FRAME_PIXELS = 2560 * 1440
+# At 1080p this total admits 480+ frames. Short clips still avoid encoder startup and a second mux.
+MIN_FRAME_PIXELS = 1920 * 1080
 MIN_TOTAL_PIXELS = 3840 * 2160 * 120
 
 

@@ -1,3 +1,4 @@
+import { type DepthDraws, INSTANCE_FLOATS, MATERIAL_FLOATS } from "./gpuscene";
 import { BUILTIN_MATERIAL_DEFINES } from "./material-defines";
 // Cascaded shadow maps for the sun (a DirectionalLight with castShadow = true). The cascades split the camera frustum, each is
 // fitted with a stable bounding sphere and snapped to whole shadow texels so edges do not shimmer when the camera moves.
@@ -134,7 +135,8 @@ export function fitShadowCascades(camera: { matrixWorld: { elements: ArrayLike<n
  */
 export const CASCADES = 4;
 // One structured record per cascade, shared with nova.shadowdata. A disabled table has one zero record.
-const SHADOW_DATA_FLOATS = 29;
+/** @internal */
+export const SHADOW_DATA_FLOATS = 29;
 
 /** Per-map draw inputs. Pass clipFromWorld as a float4x4 to the project's depth shader. */
 export interface ShadowPass extends ShadowCascade {
@@ -171,6 +173,7 @@ export interface ShadowMapOptions {
  * Dispose releases the table, sampler and owned maps. Reacquire passes and dataBuffer after update. NV-RENDER-0001
  * reports invalid maps or splits. A project can replace the depth shader, sampling, or both.
  *
+ * @effect 从平行光方向绘制遮挡深度，供项目判断表面是否落入阴影。Render light-space depths for testing which surfaces are in shadow.
  * @example
  * const shadows = new DirectionalShadowMaps();
  * const passes = shadows.update(fitShadowCascades(camera, direction, [20, 180], 1024, bounds, 0.1));
@@ -289,6 +292,58 @@ export class DirectionalShadowMaps {
     }
 }
 
+/** Two-sided depth with the built-in material alpha test, UV selection and vertex alpha. No color attachment.
+ * Standard shadow projection clears to 1, reverse camera projection to 0. Set clear=false to append draws.
+ * Borrowed inputs. One indirect draw per record. The caller chooses the caster set, projection and target.
+ * @example
+ * const raster = new DepthRaster();
+ * raster.draw(pass, resources.uploadMeshes(casters));
+ * raster.draw({ depth, clipFromWorld: view.clipFromWorld }, cameraBatch, "reverse");
+ * raster.dispose();
+ */
+export class DepthRaster {
+    private readonly pipelines = new Map<boolean, GraphicsPipeline>();
+
+    /** @internal */
+    prepare(reverse: boolean): GraphicsPipeline {
+        let pipeline = this.pipelines.get(reverse);
+        if (!pipeline) {
+            pipeline = createGraphicsPipeline({
+                file: "nova/shadow.slang", defines: [...BUILTIN_MATERIAL_DEFINES], vertexEntry: "vsMain", pixelEntry: "psMain", colorFormats: [], depthFormat: "depth32float",
+                cull: "none", depthTest: true, depthWrite: true, depthCompare: reverse ? "greater" : "less", instanceInput: true, name: reverse ? "nova reverse depth" : "nova shadow",
+            });
+            this.pipelines.set(reverse, pipeline);
+        }
+        return pipeline;
+    }
+
+    draw(target: Pick<ShadowPass, "depth" | "clipFromWorld">, batch: DepthDraws, mode: "shadow" | "reverse" = "shadow", clear = true): void {
+        const { depth, clipFromWorld } = target, { instances, materials, args, visible, count, first = 0, visibleFirst = 0 } = batch;
+        if (typeof clear !== "boolean" || depth.disposed || depth.depth !== 1 || depth.arrayLayers !== 1 || depth.format !== "depth32float" || !(depth.usage & TextureUsage.DepthStencil) ||
+            clipFromWorld.length !== 16 || !clipFromWorld.every(Number.isFinite) || (mode !== "shadow" && mode !== "reverse") ||
+            [instances, materials, args, visible].some(b => b.disposed) || instances.stride !== INSTANCE_FLOATS * 4 || materials.stride !== MATERIAL_FLOATS * 4 ||
+            !(instances.usage & BufferUsage.Storage) || !(materials.usage & BufferUsage.Storage) ||
+            !(args.usage & BufferUsage.Indirect) || !(visible.usage & BufferUsage.Vertex) ||
+            ![first, visibleFirst, count].every(n => Number.isSafeInteger(n) && n >= 0) || (first + count) * 16 > args.size || (visibleFirst + count) * 4 > visible.size)
+            throw new NovaError("NV-RENDER-0001", "DepthRaster needs a depth32float target, finite clip matrix, live instance/material tables and an in-bounds indirect range");
+        const reverse = mode === "reverse";
+        if (!count) {
+            if (clear) depth.clear(undefined, reverse ? 0 : 1);
+            return;
+        }
+        this.prepare(reverse).draw({ clipFromWorld, instances, materials }, {
+            targets: [], depth, clearDepth: clear ? (reverse ? 0 : 1) : undefined,
+            instanceBuffer: visible, instanceBufferOffset: visibleFirst * 4,
+            indirect: { buffer: args, count, offset: first * 16 },
+        });
+    }
+
+    dispose(): void {
+        for (const p of this.pipelines.values()) p.dispose();
+        this.pipelines.clear();
+    }
+}
+
 /** Renderer adapter using the same independent map and sampler implementation as project draws.
  * @example
  * const maps = new CascadedShadows();
@@ -297,7 +352,7 @@ export class DirectionalShadowMaps {
  */
 export class CascadedShadows {
     private readonly table = new DirectionalShadowMaps();
-    private readonly pipeline: GraphicsPipeline;
+    private readonly pipeline = new DepthRaster();
     private fitted: readonly ShadowPass[] = [];
     private recorded = 0;
     private rotation = 0;
@@ -312,10 +367,7 @@ export class CascadedShadows {
 
     constructor() {
         this.table.update([]);
-        this.pipeline = createGraphicsPipeline({
-            file: "nova/shadow.slang", defines: [...BUILTIN_MATERIAL_DEFINES], vertexEntry: "vsMain", pixelEntry: "psMain", colorFormats: [], depthFormat: "depth32float",
-            cull: "none", depthTest: true, depthWrite: true, depthCompare: "less", instanceInput: true, name: "nova shadow",
-        });
+        this.pipeline.prepare(false);
     }
 
     get dataBuffer(): GpuBuffer { return this.table.dataBuffer; }
@@ -359,11 +411,7 @@ export class CascadedShadows {
     /** Draws the casters of cascade `c` into its map from the GPU-culled list: `args`/`visible` are the indirect records and instance indices. */
     render(c: number, instanceBuffer: GpuBuffer, materialBuffer: GpuBuffer, args: GpuBuffer, visible: GpuBuffer, capacity: number, count: number): void {
         if (!this.active) return;
-        this.pipeline.draw({ clipFromWorld: this.fitted[c].clipFromWorld, instances: instanceBuffer, materials: materialBuffer }, {
-            targets: [], depth: this.fitted[c].depth, clearDepth: 1,
-            instanceBuffer: visible, instanceBufferOffset: (1 + c) * capacity * 4,
-            indirect: { buffer: args, count, offset: (1 + c) * capacity * 16 },
-        });
+        this.pipeline.draw(this.fitted[c]!, { instances: instanceBuffer, materials: materialBuffer, args, visible, count, first: (1 + c) * capacity, visibleFirst: (1 + c) * capacity });
         this.recorded |= 1 << c;
     }
 

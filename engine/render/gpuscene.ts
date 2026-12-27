@@ -13,10 +13,19 @@ import { packedChannels, packedWidths, attributeValue, collectEdits, geometryLay
 import {
     Material, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, LeafMaterial, OpenPBRMaterial, SlangMaterial, DoubleSide, BackSide,
 } from "../scene/material";
-import type { Mesh } from "../scene/mesh";
+import { Mesh, InstancedMesh } from "../scene/mesh";
 import type { Texture } from "../scene/texture";
 import { isVirtualTexture, type VirtualTexture } from "../scene/virtualtexture";
+import { rayPrograms } from "./material-defines";
 import { VirtualTextureSystem } from "./vtex";
+
+/** @internal A structured buffer of `stride`-byte elements that grows (with headroom) to hold `bytes`. */
+export function growBuffer(current: GpuBuffer | null, bytes: number, name: string, stride: number): GpuBuffer {
+    if (current && !current.disposed && current.size >= bytes) return current;
+    current?.dispose();
+    const elements = Math.max(4, Math.ceil((bytes * 1.5) / stride));
+    return createBuffer({ size: elements * stride, stride, usage: BufferUsage.Storage | BufferUsage.CopyDst, name });
+}
 
 /**
  * Size in floats of the per-frame constants (FrameData in nova/common.slang).
@@ -692,6 +701,30 @@ export class GpuGeometryCache {
     }
 }
 
+/** @internal */
+export function worldSphere(world: Matrix4, bc: { x: number; y: number; z: number }, radius: number, sphereOut: { x: number; y: number; z: number; r: number }): void {
+    // The sphere in world space: its centre through the (affine) matrix, its radius times the largest axis scale.
+    const e = world.elements;
+    sphereOut.x = e[0]! * bc.x + e[4]! * bc.y + e[8]! * bc.z + e[12]!;
+    sphereOut.y = e[1]! * bc.x + e[5]! * bc.y + e[9]! * bc.z + e[13]!;
+    sphereOut.z = e[2]! * bc.x + e[6]! * bc.y + e[10]! * bc.z + e[14]!;
+    sphereOut.r = radius * Math.sqrt(Math.max(e[0]! * e[0]! + e[1]! * e[1]! + e[2]! * e[2]!, e[4]! * e[4]! + e[5]! * e[5]! + e[6]! * e[6]!, e[8]! * e[8]! + e[9]! * e[9]! + e[10]! * e[10]!));
+}
+
+/** Borrowed indexed geometry for the built-in depth shader or a project draw.
+ * Each 16-byte indirect record selects a uint instance index from visible via startInstance.
+ * first selects the first argument record. visibleFirst offsets the base of the vertex stream independently.
+ * Keep startInstance relative to that base. GPU-generated indices must stay within the supplied tables. */
+export interface DepthDraws {
+    instances: GpuBuffer;
+    materials: GpuBuffer;
+    args: GpuBuffer;
+    visible: GpuBuffer;
+    count: number;
+    first?: number;
+    visibleFirst?: number;
+}
+
 /**
  * Per-frame cache of GPU geometry, textures, samplers and materials.
  *
@@ -709,6 +742,78 @@ export class GpuSceneResources extends GpuGeometryCache {
     private readonly samplers = new Map<string, GpuSampler>();
     private readonly materialIndex = new Map<number, number>();
     private readonly textureViews = new Map<number, { gpu: GpuBuffer; words: Uint32Array }>();
+
+    private table: GpuBuffer | null = null;
+    private records: GpuBuffer | null = null;
+    private args?: GpuBuffer;
+    private visible?: GpuBuffer;
+
+    /** Replace the MaterialData table in input order, including texture dependencies and matching ray variant.
+     * The returned buffer is borrowed until the next upload or dispose. Optional flags transform runs once per slot.
+     * @example
+     * const { materials, rayDefines } = resources.uploadMaterials([surface]);
+     * const defines = [...BUILTIN_MATERIAL_DEFINES, ...rayDefines];
+     */
+    uploadMaterials(list: readonly Material[], flags?: (material: Material, bits: number) => number) {
+        const programs = rayPrograms(list);
+        const data = new Float32Array(Math.max(1, list.length) * MATERIAL_FLOATS);
+        const words = new Uint32Array(data.buffer), packedFlags = new Uint32Array(list.length);
+        this.materialImages.clear();
+        this.hasVirtualSlots = this.hasAntiTile = false;
+        list.forEach((m, i) => {
+            this.packMaterial(m, data, words, i, m instanceof SlangMaterial && m.raySurface ? programs.tags.get(m.raySurface.entry) : 0);
+            const word = i * MATERIAL_FLOATS + MATERIAL_FLAGS;
+            packedFlags[i] = words[word] = flags ? flags(m, words[word]!) : words[word]!;
+        });
+        this.table = growBuffer(this.table, data.byteLength, "nova materials", MATERIAL_FLOATS * 4);
+        this.table.sampledTextures = [...this.materialImages];
+        this.table.write(data);
+        this.materialIndex.clear();
+        list.forEach((m, i) => this.materialIndex.set(m.id, i));
+        return { materials: this.table, count: list.length, flags: packedFlags, rayDefines: programs.defines };
+    }
+
+    /** Upload an explicit list of casters or depth surfaces. Includes every submitted instance regardless of
+     * visibility and castShadow. Uses current packed geometry, no culling, deformation update or motion history.
+     * Replaces the material table. Bounds are world x,y,z,r meters for fitShadowCascades. One record per instance.
+     * All GPU buffers are borrowed until the next upload, geometry release or disposal.
+     * @example
+     * const batch = resources.uploadMeshes(casters);
+     * for (const pass of passes) depth.draw(pass, batch);
+     */
+    uploadMeshes(meshes: readonly Mesh[]) {
+        const list = [...new Set(meshes.map(m => m.material))];
+        const table = this.uploadMaterials(list);
+        const count = meshes.reduce((n, m) => n + (m instanceof InstancedMesh ? m.count : 1), 0);
+        const capacity = Math.max(1, count), bounds = new Float32Array(count * 4);
+        const data = new Float32Array(capacity * INSTANCE_FLOATS), words = new Uint32Array(data.buffer);
+        const args = new Uint32Array(capacity * 4), visible = new Uint32Array(capacity);
+        const local = new Matrix4(), combined = new Matrix4(), sphere = { x: 0, y: 0, z: 0, r: 0 };
+        let index = 0;
+        for (const mesh of meshes) {
+            mesh.updateWorldMatrix(true, false);
+            const geo = this.getGeometry(mesh.geometry), slot = this.materialSlot(mesh.material)!;
+            const base = geo.poseBounds ?? mesh.geometry.boundingSphere ?? mesh.geometry.computeBoundingSphere();
+            const instanced = mesh instanceof InstancedMesh ? mesh : null;
+            for (let i = 0; i < (instanced ? instanced.count : 1); i++, index++) {
+                const world = instanced ? combined.multiplyMatrices(mesh.matrixWorld, instanced.getMatrixAt(i, local)) : mesh.matrixWorld;
+                worldSphere(world, base.center, base.radius, sphere);
+                bounds.set([sphere.x, sphere.y, sphere.z, sphere.r], index * 4);
+                packInstance(mesh, world, world.elements, sphere, geo, slot, 32 | (mesh.castShadow ? 16 : 0), data, words, index, false, instanced?.instanceKeyAt(i) ?? i);
+                args.set([geo.indexCount, 1, 0, index], index * 4);
+                visible[index] = index;
+            }
+        }
+        this.records = growBuffer(this.records, data.byteLength, "nova depth instances", INSTANCE_FLOATS * 4);
+        this.records.write(data);
+        if (!this.args || this.args.size < args.byteLength) {
+            this.args?.dispose(); this.visible?.dispose();
+            this.args = createBuffer({ size: args.byteLength, stride: 16, usage: BufferUsage.Indirect | BufferUsage.CopyDst, name: "nova depth draws" });
+            this.visible = createBuffer({ size: visible.byteLength, stride: 4, usage: BufferUsage.Vertex | BufferUsage.CopyDst, name: "nova depth indices" });
+        }
+        this.args.write(args); this.visible!.write(visible);
+        return { instances: this.records, materials: table.materials, args: this.args, visible: this.visible!, count, bounds, rayDefines: table.rayDefines };
+    }
 
     getSampler(t: Texture): GpuSampler {
         const key = `${t.wrapS}/${t.wrapT}/${t.minFilter}/${t.magFilter}/${t.mipFilter}/${t.anisotropy}`;
@@ -1006,6 +1111,9 @@ export class GpuSceneResources extends GpuGeometryCache {
 
     override dispose(): void {
         super.dispose();
+        this.table?.dispose(); this.records?.dispose(); this.args?.dispose(); this.visible?.dispose();
+        this.table = this.records = null;
+        this.args = this.visible = undefined;
         for (const t of this.textures.values()) t.gpu.dispose();
         for (const s of this.samplers.values()) s.dispose();
         for (const entry of this.textureViews.values()) entry.gpu.dispose();

@@ -185,7 +185,11 @@ describe("editable attributes",()=>{
         a.setAttribute("mark",new BufferAttribute(mark,1));
         const tool = editable(b), solid = editable(a);
         expect(()=>solid.boolean(tool,"subtract")).toThrow("interpolate.color");
-        const result = solid.boolean(tool,"subtract",{interpolate:{
+        const pair = solid.prepareBoolean(tool), raw = pair.solve("subtract");
+        expect(raw.volume).toBeCloseTo(6);
+        expect(pair.first.parents.length).toBe(12);
+        expect(()=>pair.assemble(raw)).toThrow("interpolate.color");
+        const result = pair.assemble(raw,{interpolate:{
             color:({position:p,values})=>values.length ? null : [(1-p.x)/2,(1+p.x)/2,0],
             uv1:({position:p,values})=>values.length ? null : [p.x+2*p.y,2*p.x-p.y],
             pair:({position:p,values})=>values.length ? null : [Math.round(100+80*p.x),Math.round(110+100*p.y)],

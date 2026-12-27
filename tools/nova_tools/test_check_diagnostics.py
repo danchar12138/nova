@@ -11,6 +11,56 @@ from . import cmd_check
 
 class CheckDiagnostics(unittest.TestCase):
     @unittest.skipUnless(cmd_check.node_exe() and cmd_check.tsc_js(), 'fetch portable TypeScript first')
+    def test_gpu_depth_hint_requires_the_generated_type_and_a_matching_literal(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            config = root / 'tsconfig.json'
+            config.write_text(json.dumps({'extends': (REPO / 'engine/tsconfig.base.json').as_posix(),
+                                          'files': ['main.ts']}), encoding='utf-8')
+            (root / 'main.ts').write_text(
+                'import { type TextureDesc as Desc, type GpuTextureFormat as Format, createTexture as make } from "nova";\n'
+                'import { native } from "nova-native";\n'
+                'const bad: Desc = { width: 1, height: 1, format: "d32float" };\n'
+                'make({ width: 1, height: 1, format: "d32float" });\n'
+                'native.gpuCreateTexture({ format: "d32float" });\n'
+                'const value: Format = "d32float";\n'
+                'bad.format = "d32float";\n'
+                'const other: Format = "d16";\n'
+                'const valid: Format = "depth32float";\n'
+                'type GpuTextureFormat = "r32float" | "depth32float";\n'
+                'const local: {format: GpuTextureFormat} = {format: "d32float"};\n'
+                'const typo: Format = "rgba8unor";\n'
+                'const unknown: Format = "d99float";\n'
+                'declare function createTexture(x: {format: GpuTextureFormat}): void;\n'
+                'declare function createTexture(x: number): void;\n'
+                'createTexture({format: "d32float"});\n'
+                'const wrong: number = "d32float";\n'
+                'const depth: import("nova").GpuDepthFormat = "d32float";\n'
+                'const color: import("nova").GpuColorFormat = "d32float";\n', encoding='utf-8')
+            raw = {d['line']: d for d in cmd_check.run_tsc(config, root)}
+            found = {d['line']: d for d in cmd_check.run_tsc(config, root, inspect=True)}
+            self.assertEqual(raw.keys(), found.keys())
+            self.assertNotIn(9, found)
+            self.assertEqual(found[3]['code'], 'TS2820')
+            self.assertEqual(found[4]['code'], 'TS2769')
+            self.assertIn('Overload 1 of 2', found[4]['message'])
+            for line in range(3, 9):
+                with self.subTest(line=line):
+                    row = found[line]
+                    self.assertEqual((row['code'], row['column']), (raw[line]['code'], raw[line]['column']))
+                    self.assertIn('depth16' if line == 8 else 'depth32float', row['message'])
+                    self.assertNotIn('r32float', row['message'])
+                    self.assertEqual(row['api']['lookup_args'], ['api', 'GpuTextureFormat'])
+                    self.assertEqual(row['api']['file'], 'engine/bindings/generated/gpu-contract.ts')
+            self.assertEqual(found[18]['api']['lookup_args'], ['api', 'GpuDepthFormat'])
+            self.assertIn('depth32float', found[18]['message'])
+            hint = found[3]['api']
+            text = (REPO / hint['file']).read_text(encoding='utf-8').splitlines()[hint['line'] - 1]
+            self.assertTrue(text[hint['column'] - 1:].startswith('"depth32float"'))
+            for line in (11, 12, 13, 16, 17, 19):
+                self.assertEqual(found[line], raw[line])
+
+    @unittest.skipUnless(cmd_check.node_exe() and cmd_check.tsc_js(), 'fetch portable TypeScript first')
     def test_compiler_reports_global_and_located_errors_even_when_config_disables_checking(self):
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()

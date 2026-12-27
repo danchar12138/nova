@@ -65,7 +65,10 @@ export class UIElement {
     /** The RML content (set it to replace the content; plain text works, `<`, `&` need escaping). */
     get html(): string { return native.uiGetInnerRml(this.document.ui.surface, this.document.id, this.id); }
     set html(rml: string) { native.uiSetInnerRml(this.document.ui.surface, this.document.id, this.id, rml); }
-    /** Plain text content (escaped for you). */
+    /** Plain text content (escaped for you).
+     *
+     * @effect 新文字替换原有内容，尖括号和与号也按原样显示。New text replaces the contents, with angle brackets and ampersands shown literally.
+     */
     set text(value: string | number) {
         native.uiSetInnerRml(this.document.ui.surface, this.document.id, this.id, String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"));
     }
@@ -73,7 +76,10 @@ export class UIElement {
     /** Value of an input, select or textarea. */
     get value(): string { return native.uiGetValue(this.document.ui.surface, this.document.id, this.id); }
     set value(v: string) { native.uiSetValue(this.document.ui.surface, this.document.id, this.id, v); }
-    /** Sets an inline style (`el.style("width", "300dp")`); an empty value removes it. */
+    /** Sets an inline style (`el.style("width", "300dp")`); an empty value removes it.
+     *
+     * @effect 缩小进度条填充部分的宽度时，彩色条带会随之缩短。Reducing the width of the fill in a progress bar shortens the colored strip.
+     */
     style(name: string, value: string): this { native.uiSetProperty(this.document.ui.surface, this.document.id, this.id, name, value); return this; }
     attr(name: string, value: string): this { native.uiSetAttribute(this.document.ui.surface, this.document.id, this.id, name, value); return this; }
     class(name: string, on = true): this { native.uiSetClass(this.document.ui.surface, this.document.id, this.id, name, on); return this; }
@@ -110,6 +116,7 @@ const textSurfaces = new Set<number>();
 
 /** Independent UI surface. RML text layout (字体排版) uses {@link UI.loadFont}. Document ids, layout, input, time and GPU storage belong to the surface.
  * Font registrations are shared until the last surface closes. Dispose each surface when done.
+ * @effect 在窗口或独立纹理上排版界面、显示文字和控件。Lay out text and controls in a window or on an independent texture.
  * @example
  * ```ts
  * const screen = new UI(renderer); // one automatic layer per renderer
@@ -222,7 +229,10 @@ export class UI {
         return n;
     }
 
-    /** Loads a font for UI text (中文文字、字体回退). See {@link FontOptions.fallback}. `path` is a project file, or `system:<file>` for a file of the Windows font folder. */
+    /** Loads a font for UI text (中文文字、字体回退). See {@link FontOptions.fallback}. `path` is a project file, or `system:<file>` for a file of the Windows font folder.
+     *
+     * @effect 主字体缺少某个汉字时，含有该字的备用字体能让它正常显示。If the main font lacks a Chinese character, a fallback font containing it can display it instead.
+     */
     loadFont(path: string, options: FontOptions): void {
         native.uiLoadFont(this.surface, path, options.family, options.fallback ?? false, options.bold ?? false, options.italic ?? false);
     }
@@ -294,7 +304,10 @@ export class UI {
         Object.assign(this, { width, height, scale });
     }
 
-    /** Scale the interface (界面缩放、放大文字) in pixels per dp. Recompute layout and rasterize glyphs at the new scale. */
+    /** Scale the interface (界面缩放、放大文字) in pixels per dp. Recompute layout and rasterize glyphs at the new scale.
+     *
+     * @effect 调高比例后，以 dp 设定的文字和控件变大，界面按新尺寸重新排版。Increasing the scale enlarges text and controls sized in dp and reflows the interface.
+     */
     setScale(scale: number): void {
         this.resize(this.width, this.height, scale);
     }
@@ -310,6 +323,8 @@ export class UI {
 
     /** Send one event to this UI only. Use texture pixels from the top left (not dp), or include clientWidth/clientHeight
      * to map the full source client to this texture. To keep the cursor, omit both coordinates and client dimensions.
+     *
+     * @effect 转发点击并附上窗口尺寸时，即使界面分辨率不同，点击也会落在对应位置。A forwarded click with window dimensions lands at the matching spot even when the interface uses a different resolution.
      * @example ui.forwardEvent({type:"mouse_move", x:u * ui.width, y:v * ui.height});
      */
     forwardEvent(e: InputEvent): void {

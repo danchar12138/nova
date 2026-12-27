@@ -252,11 +252,11 @@ def encode_mp4(out, fps, audio_path=None, *, live=None, mux_only=False):
             media.pop('pcm_windows', None)
             media.pop('pcm_shape', None)
             return str(target), '', media
-        if not media.get("has_audio") or (media.get('audio_rate'), media.get('audio_channels')) != (48000, 2):
+        if media.get('has_audio') is not True or (media.get('audio_rate'), media.get('audio_channels')) != (48000, 2):
             return "", "expected decodable stereo 48 kHz MP4 audio", media
         for key in ('av_delta_s', 'av_start_delta_s'):
             value = media.get(key)
-            if not isinstance(value, (float, int)) or not math.isfinite(value) or abs(value) > 0.05:
+            if type(value) not in (float, int) or not math.isfinite(value) or abs(value) > 0.05:
                 return "", f"audio/video mismatch: {key}={value} (limit 0.05s)", media
         # Preserve the stronger whole-track test in encode_capture, including tiny PCM signals.
         if media.get('audio_peak'):
@@ -481,6 +481,7 @@ def encode_capture(folder, fps, frames, audio, *, live=None, mux_only=False):
     if media is not None:
         stamps = media.pop('video_pts_100ns', None)
         media.pop('pcm_windows', None)
+        media.pop('pcm_shape', None)
     if video and media is not None:
         if type(media.get('frames')) is not int or media['frames'] != frames:
             return '', f"decoded MP4 frame count {media.get('frames')} differs from recording ({frames})", media
@@ -499,7 +500,12 @@ def encode_capture(folder, fps, frames, audio, *, live=None, mux_only=False):
         if (type(peak) not in (int, float) or not math.isfinite(peak) or peak < 0
                 or type(samples) is not int or samples <= 0):
             return '', 'cannot verify decoded MP4 audio peak or PCM frame count', None
-        media = dict(media, pcm_signal=source_signal, decoded_signal='nonzero' if peak else 'silent')
+        # A plausible PTS span alone does not prove continuous PCM, especially for silent mixes.
+        delta = samples - frames * record_audio.STEP
+        media = dict(media, pcm_signal=source_signal, decoded_signal='nonzero' if peak else 'silent',
+                     audio_pcm_delta_frames=delta)
+        if abs(delta) > record_audio.RATE // 20:
+            return '', f'decoded PCM differs from mix.wav by {delta} sample frames (limit 50 ms)', media
         if source_signal == 'silent' and peak:
             return '', 'decoded MP4 has a nonzero signal despite digital silence in mix.wav', media
         if source_signal == 'nonzero' and not peak:
@@ -510,9 +516,15 @@ def encode_capture(folder, fps, frames, audio, *, live=None, mux_only=False):
 def encoding_evidence(media):
     # Never echo untrusted decoder values (for example NaN) into JSON on failure.
     fields = ('pcm_signal', 'decoded_signal', 'audio_windows', 'encoder', 'encode_progress', 'decode_progress',
-              'encode_s', 'decode_s', 'pipeline', 'capture_overlap_s', 'video_encode_s', 'mux_s', 'temporary_video_bytes')
+              'encode_s', 'decode_s', 'pipeline', 'capture_overlap_s', 'video_encode_s', 'mux_s', 'temporary_video_bytes',
+              'audio_pcm_delta_frames')
     evidence = {key: media[key] for key in fields if media and key in media}
     if media:
+        if media.get('has_audio') is True:
+            for key in ('audio_pcm_frames', 'audio_rate', 'audio_channels', 'av_delta_s', 'av_start_delta_s'):
+                value = media.get(key)
+                if type(value) in (float, int) and math.isfinite(value):
+                    evidence[key] = value
         for key in ('width', 'height'):
             if type(media.get(key)) is int and media[key] > 0:
                 evidence[key] = media[key]
@@ -571,11 +583,15 @@ def encoding_settings(config, pending):
 
 
 def save_plan(plan, data):
-    update = plan.with_suffix('.tmp')
-    if update.is_symlink():
-        raise ValueError(f'linked recording metadata: {update}')
-    update.write_text(json.dumps(data, ensure_ascii=False, allow_nan=False) + '\n', encoding='utf-8', newline='\n')
-    update.replace(plan)
+    # A retry directory can contain unrelated files, including a pre-existing capture.tmp.
+    stream = tempfile.NamedTemporaryFile(dir=plan.parent, delete=False)
+    update = Path(stream.name)
+    try:
+        with stream:
+            stream.write((json.dumps(data, ensure_ascii=False, allow_nan=False) + '\n').encode('utf-8'))
+        update.replace(plan)
+    finally:
+        update.unlink(missing_ok=True)
 
 
 def capture_intent(project, args):
@@ -670,6 +686,8 @@ def check_saved_mix(folder, data, frames):
     if (data.get('audio') is not True or raw.resolve() != raw or not raw.is_file()
             or raw.stat().st_size != frames * record_audio.BLOCK.size or content_stamp(raw) != data.get('mix_stamp')):
         raise ValueError('missing, linked or changed raw mix')
+    if 'audio_usage' in data:
+        record_audio.mixer_active(data['audio_usage'], folder, frames, required=True)
     if not isinstance(data.get('timings'), dict):
         raise ValueError('invalid saved mix timings')
     checks = data.get('checks')
@@ -681,21 +699,34 @@ def check_saved_mix(folder, data, frames):
         raise ValueError('invalid saved replay results')
 
 
+def audio_context(saved):
+    # Older interrupted plans may lack native counters. Never infer them from a silent WAV.
+    return {k: saved[k] for k in ('audio_mode', 'audio_required', 'audio_usage') if k in saved}
+
+
 def prepare_saved_mix(folder, plan, data):
     # Restart conversion from the closed float stream, never append to a partially written WAV.
     inputs = folder / 'media'
     check_saved_mix(folder, data, data['frames'])
     started = time.monotonic()
     with tempfile.TemporaryDirectory(dir=folder, prefix='mix-') as work:
-        mix = record_audio.measure(folder, Path(work), data['frames'], data['checks'], data['replay'].get('results', []))
+        mix = record_audio.measure(folder, Path(work), data['frames'], data['checks'], data['replay'].get('results', []),
+                                   capture=audio_context(data))
+        check_saved_mix(folder, data, data['frames'])
+        # A prior conversion may have stopped between renames. Reuse identical outputs only.
+        pending = []
         for key in ('wav', 'timeline', 'review'):
             src = Path(mix[key])
             target = inputs / src.name
-            if target.resolve() != target:
-                raise ValueError(f'linked mix output: {target}')
-            src.replace(target)
+            if target.resolve() != target or (target.exists() and
+                    (not target.is_file() or file_digest(target) != file_digest(src))):
+                raise ValueError(f'refusing to replace linked or changed mix output: {target}')
+            if not target.exists():
+                pending.append((src, target))
             mix[key] = str(target)
-    data.update(scope='encode-only', mix=mix)
+        for src, target in pending:
+            src.rename(target)
+    data.update(scope='encode-only', mix=mix, mix_signal=mix['mix_signal'])
     data['timings']['mix_review_s'] = round(time.monotonic() - started, 3)
     del data['checks'], data['mix_stamp']
     save_plan(plan, data)
@@ -802,6 +833,9 @@ def encode_saved(project, folder):
         raise ValueError('invalid recording evidence')
     replay = saved.get('replay') or {}
     mix = saved.get('mix' if inputs != folder else 'audio')
+    context = audio_context(saved)
+    if 'mix_signal' in saved:
+        context['mix_signal'] = saved['mix_signal']
     status, code = recording_status(replay, mix, saved.get('engine_status'))
     wav = checked_wav(inputs, mix) if audio else None
     with tempfile.TemporaryDirectory(dir=folder, prefix='encode-') as work:
@@ -839,7 +873,7 @@ def encode_saved(project, folder):
                 config['mux_input']['failed'] = True
                 save_plan(manifest, config)
             return summary('record', 'encode-error', EXIT_ERROR, scope=scope, message=why, resume_from='encode',
-                           dir=str(folder), retry_args=retry_args, encoding_evidence=encoding_evidence(media))
+                           dir=str(folder), retry_args=retry_args, encoding_evidence=encoding_evidence(media), **context)
         # Publish only the finished file, never a partial stream. Windows rename refuses an existing target.
         video_file = stage / 'video.mp4'
         config['retry_pending'] = dict(stamp=content_stamp(video_file), decoded=media, scope=scope, result=status)
@@ -851,7 +885,7 @@ def encode_saved(project, folder):
             return summary('record', 'unconfirmed', EXIT_ERROR, manifest=str(manifest), message=str(exc),
                            next={'recover': ['record', str(project), 'recover']})
     return summary('record', status, code, scope=scope, dir=str(folder), video=str(target), audio=mix, replay=replay,
-                   frames=frames, fps=fps, audio_requested=audio, decoded=media, manifest=str(manifest))
+                   frames=frames, fps=fps, audio_requested=audio, decoded=media, manifest=str(manifest), **context)
 
 
 def capture(rest, destination):
@@ -951,8 +985,9 @@ def capture(rest, destination):
         for arg in rest[1:]:
             key = arg.partition('=')[0]
             rerun_args.append(key + '=' + frozen[key].relative_to(project).as_posix() if key in frozen else arg)
+        context = dict(audio_mode=mode, audio_required=required, audio_usage=None)
         attempt = dict(scope='rerun-from-start', result='unconfirmed', rerun_args=rerun_args,
-                       images=dict(first=start, step=step, expected=len(selected)))
+                       images=dict(first=start, step=step, expected=len(selected)), **context)
 
         save_plan(plan, attempt)
         started = time.monotonic()
@@ -965,6 +1000,7 @@ def capture(rest, destination):
                     f'{size / 1048576:.1f} MiB')
 
         def failed(status, code=EXIT_ERROR, **details):
+            details.update(context)
             evidence = dict(attempt, result=status, elapsed_s=round(time.monotonic() - started, 3),
                             image_files=len(images(stage)[0]), **details)
             save_plan(plan, evidence)
@@ -972,8 +1008,7 @@ def capture(rest, destination):
             return summary('record', status, code, manifest=str(plan), rerun_args=rerun_args, next=links,
                            image_files=evidence['image_files'], elapsed_s=evidence['elapsed_s'], **details)
 
-        log(f'capturing {len(selected)} images over {frames} frames' + (' with offline mix' if audio else '')
-            + f'; pending: {plan.relative_to(project).as_posix()}')
+        log(f'capturing {len(selected)} images over {frames} frames, audio={mode}, pending {plan.relative_to(project).as_posix()}')
         try:
             live = None
             if overlap:
@@ -993,6 +1028,7 @@ def capture(rest, destination):
             return failed('error', message=str(exc))
         # Failed assertions still produce useful, complete frames and mix data.
         replay = (result or {}).get('replay') or {}
+        context['audio_usage'] = (result or {}).get('audio_usage')
         if not result or (rc and not (rc == 2 and result.get('result') in ('replay-failed', 'replay-incomplete'))):
             if err:
                 (temp / 'engine.stderr.log').write_text(err, encoding='utf-8', newline='')
@@ -1005,7 +1041,6 @@ def capture(rest, destination):
                            error=(result or {}).get('error'), display=(result or {}).get('display'),
                            input_source=opts.get('input'), input=(result or {}).get('input'),
                            gpu_command_errors=(result or {}).get('gpu_command_errors'),
-                           audio_mode=mode, audio_required=required, audio_usage=(result or {}).get('audio_usage'),
                            message=(result or {}).get('message') or reason)
         # The native capture writes simulation frame numbers directly, including sparse probe selections.
         frames_written, sidecars = images(stage)
@@ -1023,13 +1058,13 @@ def capture(rest, destination):
             return failed('incomplete', expected=frames, frames=result.get('sim_frames'),
                            expected_images=len(selected), captured_frames=len(frames_written))
         png_bytes = sum(frames_written.values())
-        usage = result.get('audio_usage') or {}
         if audio:
             try:
-                audio = record_audio.mixer_active(usage, stage, frames, required)
+                audio = record_audio.mixer_active(context['audio_usage'], stage, frames, required)
             except ValueError as exc:
-                return failed('mix-error', audio_mode=mode, audio_required=required, audio_usage=usage,
-                              script=result.get('script'), message=str(exc))
+                return failed('mix-error', script=result.get('script'), message=str(exc))
+        if not audio:
+            context['mix_signal'] = 'no-mixer' if optional else 'not-requested'
         hdr = {}
         for name in sidecars:
             # Keep HDR sidecars out of the native encoder's frame-*.png sequence.
@@ -1050,7 +1085,7 @@ def capture(rest, destination):
             retry_args = ['record', str(project), 'retry=' + temp.name]
             checkpoint = dict(attempt, scope='encode-only', retry_args=retry_args, frames=frames, fps=fps,
                               audio=audio, timings=timings, replay=replay, engine_status=engine_status,
-                              assessment=technical_assessment())
+                              assessment=technical_assessment(), **context)
         mix = None
         closed = False
         try:
@@ -1065,7 +1100,7 @@ def capture(rest, destination):
                 if audio:
                     mix = prepare_saved_mix(temp, plan, checkpoint)
             elif audio:
-                mix = record_audio.measure(temp, stage, frames, checks, replay.get('results', []), selected)
+                mix = record_audio.measure(temp, stage, frames, checks, replay.get('results', []), selected, capture=context)
         except KeyboardInterrupt:
             if not closed:
                 return failed('interrupted', 130, message='capture interrupted; rerun starts at frame 1')
@@ -1075,8 +1110,9 @@ def capture(rest, destination):
             if closed and exc.errno is not None:
                 return summary('record', 'mix-error', EXIT_ERROR, message=str(exc), scope='mix-and-encode',
                                manifest=str(plan), retry_args=retry_args)
-            return failed('mix-error', audio_mode=mode, audio_required=required,
-                          audio_usage=usage, message=str(exc))
+            return failed('mix-error', message=str(exc))
+        if mix:
+            context['mix_signal'] = mix['mix_signal']
         if mix and mix['quantized_to_silence']:
             log('float mix is nonzero but PCM16 mix.wav is silent after quantization. Check project gain.')
         timings.setdefault('mix_review_s', round(time.monotonic() - prepared, 3))
@@ -1130,8 +1166,7 @@ def capture(rest, destination):
                         video=video, audio=mix, coverage=run_coverage(result), replay=replay, captured_frames=len(selected),
                         state_hash=result.get('state_hash'), gpu_command_errors=result.get('gpu_command_errors'),
                         display=result.get('display'), graphics=result.get('graphics'), script=result.get('script'),
-                        audio_usage=result.get('audio_usage'), audio_mode=mode, audio_required=required,
-                        mix_signal=('nonzero' if mix['peak'] > 0 else 'silent') if mix else ('no-mixer' if optional else 'not-requested'))
+                        **context)
         if 'set_at' in result:
             evidence['set_at'] = result['set_at']
         # Suggested reruns consume the frozen plan, not an input file that may have changed since the probe.

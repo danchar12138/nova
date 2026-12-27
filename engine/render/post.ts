@@ -1,7 +1,8 @@
+import { LinearDepth } from "./depth";
 // Ordered PostEffect stacks run per projection (sampleEffects), on the resolved scene (effects),
 // and at output resolution (post). See Renderer for scheduling and per-projection cost.
 import {
-    GpuBuffer, GpuTexture, TextureUsage, copyTexture, createComputePipeline, createTexture, type ComputePipeline, type GpuAccelStruct, type GpuSampler,
+    GpuBuffer, GpuTexture, TextureUsage, copyTexture, createTexture, type GpuAccelStruct, type GpuSampler,
 } from "../gpu";
 import type { TemporalInputs } from "./temporal";
 
@@ -179,7 +180,7 @@ export class PostStack {
 export class PostResources {
     private readonly free: GpuTexture[] = [];
     private readonly all: GpuTexture[] = [];
-    private depthPipeline: ComputePipeline | null = null;
+    private readonly depthPass = new LinearDepth();
     private linear: GpuTexture | null = null;
     private linearFrame = -1;
 
@@ -197,18 +198,12 @@ export class PostResources {
 
     /** @internal Record this fixed pipeline for runtime toggles without allocating frame images. */
     prepareLinearDepth(): void {
-        this.depthPipeline ??= createComputePipeline({ file: "nova/gtao_depth.slang", entry: "main", name: "nova linear depth" });
+        this.depthPass.prepare();
     }
 
-    linearDepth(frame: number, depth: GpuTexture, frameBuffer: GpuBuffer, width: number, height: number): GpuTexture {
-        if (!this.linear || this.linear.width !== width || this.linear.height !== height) {
-            this.linear?.dispose();
-            this.linear = createTexture({ width, height, format: "r32float", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova linear depth" });
-            this.linearFrame = -1;
-        }
-        if (this.linearFrame !== frame) {
-            this.prepareLinearDepth();
-            this.depthPipeline!.dispatchThreads({ frame: frameBuffer, depth, output: this.linear.uav, size: [width, height] }, [width, height]);
+    linearDepth(frame: number, depth: GpuTexture, frameBuffer: GpuBuffer): GpuTexture {
+        if (!this.linear || this.linearFrame !== frame) {
+            this.linear = this.depthPass.run(depth, frameBuffer);
             this.linearFrame = frame;
         }
         return this.linear;
@@ -221,10 +216,9 @@ export class PostResources {
 
     dispose(): void {
         for (const t of this.all) t.dispose();
-        this.depthPipeline?.dispose(); this.depthPipeline = null;
+        this.depthPass.dispose();
         this.all.length = 0;
         this.free.length = 0;
-        this.linear?.dispose();
         this.linear = null;
     }
 }

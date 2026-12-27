@@ -4,8 +4,8 @@
 // stream. The game thread (scripts) creates resources and records commands; the render thread executes them.
 //
 // Bindless model: every buffer and texture gets descriptor slots in one shader-visible table, every sampler one in the
-// sampler table. Shaders reach them through `DescriptorHandle<T>` fields of a parameter block of at most 128 bytes,
-// which is passed as root constants. Anything larger lives in buffers addressed by handle.
+// sampler table. Shaders reach them through `DescriptorHandle<T>` fields of a parameter block of at most kMaxParamBytes
+// bytes, which is passed as root constants. Anything larger lives in buffers addressed by handle.
 
 #include <nvrhi/nvrhi.h>
 
@@ -21,6 +21,7 @@
 #include <mutex>
 #include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <variant>
 #include <vector>
@@ -37,12 +38,35 @@ using Id = uint64_t;
 
 constexpr uint32_t kInvalidIndex = 0xffffffffu;
 constexpr uint32_t kMaxParamBytes = 128;
+static_assert(kMaxParamBytes % sizeof(uint32_t) == 0);
+constexpr std::string_view kParamAdvice =
+    "Move arrays or matrices to a GpuBuffer (BufferUsage.Storage | BufferUsage.CopyDst, stride in bytes). "
+    "Upload with write() and pass the buffer to a DescriptorHandle<StructuredBuffer<T>> field in b0.";
+Result<void> validateParamBytes(size_t bytes, std::string_view operation);
+Result<void> validateParamLayout(const CompiledProgram& program, const std::filesystem::path& file);
 
 namespace BufferUsage {
-enum : uint32_t { Storage = 1, Vertex = 2, Index = 4, Indirect = 8, CopySrc = 16, CopyDst = 32, AccelInput = 64, Streaming = 128 };  // AccelInput: vertex/index data of a ray tracing BLAS
+enum : uint32_t {
+    Storage = 1,  // Read and written by shaders through a bindless handle.
+    Vertex = 2,
+    Index = 4,
+    Indirect = 8,
+    CopySrc = 16,     // Can be the source of a copy or readback.
+    CopyDst = 32,     // Can be the destination of a copy or upload.
+    AccelInput = 64,  // Vertex or index data of a ray tracing BLAS.
+    Streaming = 128,  // DirectStorage destination for the virtualized geometry page pool.
+};
 }
 namespace TextureUsage {
-enum : uint32_t { Sampled = 1, Storage = 2, RenderTarget = 4, DepthStencil = 8, CopySrc = 16, CopyDst = 32, Streaming = 64 };  // Streaming: DirectStorage writes into it, so it rests in the COMMON state between command lists
+enum : uint32_t {
+    Sampled = 1,  // Sampled by shaders (SRV).
+    Storage = 2,  // Written by compute shaders (UAV).
+    RenderTarget = 4,
+    DepthStencil = 8,
+    CopySrc = 16,
+    CopyDst = 32,
+    Streaming = 64,  // DirectStorage destination. Rests in COMMON between command lists.
+};
 }
 
 // @struct
@@ -58,18 +82,18 @@ struct TextureDesc {
     uint32_t width = 1;       // texels
     uint32_t height = 1;      // texels
     uint32_t depth = 1;       // texels, > 1 makes a 3D texture
-    uint32_t arrayLayers = 1;
-    uint32_t mipLevels = 1;
+    uint32_t arrayLayers = 1;  // number of 2D array layers, must be 1 for a 3D texture
+    uint32_t mipLevels = 1;    // mip count including the full resolution level
     std::string format = "rgba8unorm";
-    uint32_t usage = TextureUsage::Sampled;  // TextureUsage bits
+    uint32_t usage = TextureUsage::Sampled;  // TextureUsage bits, defaults to Sampled
     std::string name;
     bool srgbView = false;  // additional hardware sRGB-decoding SRV on sampled rgba8unorm, including UAV sources
 };
 
 // @struct
 struct SamplerDesc {
-    std::string filter = "linear";    // "nearest" | "linear"
-    std::string address = "clamp";    // "clamp" | "repeat" | "mirror" | "border"
+    std::string filter = "linear";
+    std::string address = "clamp";
     std::string minFilter;  // empty inherits filter
     std::string magFilter;
     std::string mipFilter;
@@ -97,8 +121,8 @@ struct GraphicsPipelineDesc {
     std::string pixelEntry;
     std::vector<std::string> colorFormats = {"rgba8unorm"};
     std::string depthFormat;        // empty = no depth target
-    std::string cull = "back";      // "none" | "back" | "front"
-    std::string blend = "none";     // "none" | "alpha" | "additive"
+    std::string cull = "back";
+    std::string blend = "none";
     bool depthTest = false;
     bool depthWrite = false;
     std::string depthCompare = "less";

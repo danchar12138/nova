@@ -34,7 +34,7 @@ class Parser(argparse.ArgumentParser):
         raise UsageError(message)
 
 
-BACKGROUND = ('check', 'test', 'record', 'review', 'trial', 'package', 'shots', 'bench')
+BACKGROUND = ('check', 'run', 'test', 'record', 'review', 'trial', 'package', 'shots', 'bench')
 
 
 def help_args(*path):

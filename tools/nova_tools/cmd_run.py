@@ -4,6 +4,7 @@ Forward progress as it happens. Add evidence to the native JSON without replayin
 """
 import json
 import subprocess
+import sys
 
 from .common import ALL_CONFIGS as CONFIGS, EXIT_ENV, EXIT_USAGE, REPO, log, summary
 
@@ -64,7 +65,14 @@ def main(args):
             from .contracts import replay_help
             return summary('run', 'usage-error', EXIT_USAGE, message=replay_help()['note'],
                            replace={'input=' + str(options['input']): 'input=' + src.resolve().relative_to(project).as_posix()})
-    with subprocess.Popen([str(exe), 'run', *rest], stdout=subprocess.PIPE) as proc:
+    started = getattr(args, 'run_started', None)
+    with subprocess.Popen([str(exe), 'run', *rest], stdout=subprocess.PIPE, stderr=sys.stderr if started else None) as proc:
+        if started:
+            try:
+                started(proc.pid, config, options)
+            except BaseException:
+                proc.terminate()
+                raise
         last = None
         for line in proc.stdout:
             try:

@@ -50,6 +50,9 @@ export class Box3 {
     containsPoint(p: Vector3): boolean {
         return p.x >= this.min.x && p.x <= this.max.x && p.y >= this.min.y && p.y <= this.max.y && p.z >= this.min.z && p.z <= this.max.z;
     }
+    /** Inclusive on all three axes.
+     * @effect 判断两个与坐标轴对齐的长方体是否重叠，刚好碰到边界也算。Check whether two axis-aligned boxes touch or overlap.
+     */
     intersectsBox(b: Box3): boolean {
         return !(b.max.x < this.min.x || b.min.x > this.max.x || b.max.y < this.min.y || b.min.y > this.max.y || b.max.z < this.min.z || b.min.z > this.max.z);
     }

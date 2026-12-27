@@ -10,9 +10,9 @@ import zipfile
 
 from .contracts import CONTROL, PROJECT_FIELDS, REPLAY, native_fields, native_options
 from .cmd_new import instantiate
-from .common import EXIT_ERROR, REPO, WORKSPACE_CONFIGS, log, summary
+from .common import EXIT_CHECK_FAILED, EXIT_ERROR, REPO, WORKSPACE_CONFIGS, log, summary
 from .version import source_version
-from .cmd_fetch import publish, restore
+from .cmd_fetch import publish, restore, staging
 from .provenance import inspect_build, runtime_dir
 
 
@@ -74,17 +74,7 @@ def publish_into(stage, target):
         return
     # Existing requirements and unrelated files never move, even during rollback.
     destination(target)
-    done = []
-    try:
-        for name in OWNED:
-            if os.path.lexists(target / name):
-                raise ValueError('workspace conflict: ' + name)
-            publish(stage / name, target / name)
-            done.append(name)
-    except BaseException:
-        for name in reversed(done):
-            (target / name).rename(stage / name)
-        raise
+    publish(stage, target, entries=OWNED)
 
 
 def baseline(stage):
@@ -184,19 +174,43 @@ def port(source, base, stage):
                 scope='project, runtime source and workspace entry files. Untracked ignored files and external paths stay in the original.')
 
 
-def prepare(target, name, *, previous=None, preview=False):
+class MissingBuild(ValueError):
+    def __init__(self, config, message, code=EXIT_ERROR, **details):
+        self.code = code
+        self.details = dict(build_args=['build', '--config', config], **details)
+        super().__init__(f'{config}: {message}. Run nova build --config {config}')
+
+
+def prepare(target, name, *, previous=None, preview=False, auto_build=True):
     from .onboarding import introduction, native_summary, guide_entry
     started = time.monotonic()
     target = destination(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     from .release import copy_snapshot
     previous = migration(previous, target) if previous else None
-    with tempfile.TemporaryDirectory(dir=target.parent, prefix='.nova-work-') as tmp:
-        stage = Path(tmp) / 'workspace'
+    built = []
+
+    def missing_build(config):
+        # Source snapshots check the clean commit and Dev links before Shipping.
+        if config != 'shipping':
+            raise MissingBuild(config, 'a verified Dev build is required before creating a workspace')
+        if not auto_build or preview:
+            flag = '--preview' if preview else '--no-build'
+            raise MissingBuild(config, f'missing build, automatic compilation disabled by {flag}')
+        from .cmd_build import build
+        log('Missing Shipping runtime. Running nova build --config shipping (use --no-build to skip).')
+        code, details = build(config, root=REPO)
+        if code or details.get('warnings'):
+            reason = 'automatic build failed' if code else 'automatic build produced warnings'
+            raise MissingBuild(config, reason, code or EXIT_CHECK_FAILED, build=details)
+        built.append(details)
+
+    with staging(target.parent, prefix='.nova-work-') as tmp:
+        stage = tmp / 'workspace'
         stage.mkdir()
         tools = stage / 'nova'
         log('Copy verified SDK files and prepare offline runtime.')
-        manifest = copy_snapshot(REPO, tools)
+        manifest = copy_snapshot(REPO, tools, missing_build=missing_build)
         restore(tools)
         exported = time.monotonic()
         version = source_version(tools)
@@ -226,6 +240,7 @@ def prepare(target, name, *, previous=None, preview=False):
             info['migration'] = port(*previous, stage)
         if previous and info['migration']['conflicts'] and not preview:
             raise ValueError('conflicts, no files published: ' + ', '.join(info['migration']['conflicts']))
+        info['auto_builds'] = built
         if preview:
             return {**info, 'preview':True, 'destination':str(target)}
         publish_into(stage, target)
@@ -241,6 +256,10 @@ def main(args):
         options = {}
         if args.from_workspace or args.preview:
             options = dict(previous=args.from_workspace, preview=args.preview)
+        if getattr(args, 'no_build', False):
+            options['auto_build'] = False
         return summary("workspace", "ok", 0, **prepare(args.directory, args.name, **options))
+    except MissingBuild as exc:
+        return summary('workspace', 'error', exc.code, message=str(exc), **exc.details)
     except (ValueError, OSError, KeyError, zipfile.BadZipFile, subprocess.SubprocessError) as exc:
         return summary("workspace", "error", EXIT_ERROR, message=str(exc))

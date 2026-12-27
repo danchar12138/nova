@@ -38,7 +38,10 @@ export interface ParticleOptions {
     size?: Vec3;
     /** Emission axis (need not be unit). Default (0, 1, 0). */
     direction?: Vec3;
-    /** Half angle of the cone the velocities spread in, degrees (180 = every direction). Default 15. */
+    /** Half angle of the cone the velocities spread in, degrees (180 = every direction). Default 15.
+     *
+     * @effect 增大散射角会让粒子从一束向外散开，达到 180 度时可朝四面八方飞出。Widening the angle fans out the particle stream until it can spray in all directions at 180 degrees.
+     */
     spread?: number;
     /** Initial speed range, m/s. Default [1, 2]. */
     speed?: readonly [number, number];
@@ -63,7 +66,10 @@ export interface ParticleOptions {
     buoyancy?: number;
     /** Wind: particles are dragged toward this velocity with the given weight (1/s). */
     wind?: { velocity: Vec3; weight?: number };
-    /** Collisions. `ground`: height of a plane; `spheres`: up to 4 (x, y, z, radius); `depth`: bounce off the visible scene surfaces (thickness in meters, default 0.5). */
+    /** Collisions. `ground`: height of a plane; `spheres`: up to 4 (x, y, z, radius); `depth`: bounce off the visible scene surfaces (thickness in meters, default 0.5).
+     *
+     * @effect 粒子撞上指定的地面时可以弹起，也可以在碰撞瞬间消失。Particles can bounce off the specified ground plane or vanish on impact.
+     */
     collision?: {
         ground?: number;
         spheres?: readonly Vec4[];
@@ -73,7 +79,10 @@ export interface ParticleOptions {
         /** Particles die when they hit something (rain). */
         kill?: boolean;
     };
-    /** Draw each particle as a streak along its velocity: seconds of travel drawn (rain, sparks). 0 = round sprites. Default 0. */
+    /** Draw each particle as a streak along its velocity: seconds of travel drawn (rain, sparks). 0 = round sprites. Default 0.
+     *
+     * @effect 开启拖线后，圆点沿运动方向拉成长条，飞得越快拖线越长。With streaks enabled, round particles stretch along their path, with faster particles leaving longer streaks.
+     */
     streak?: number;
     /** The particle color is an albedo lit by the sun and the sky (smoke, dust) instead of a radiance (fire, sparks). Default false. */
     lit?: boolean;
@@ -196,7 +205,10 @@ let systemCounter = 0;
  */
 export class ParticleSystem extends PostEffect {
     readonly name: string;
-    /** Particles emitted per second (0 stops the emission; live particles finish their life). */
+    /** Particles emitted per second (0 stops the emission; live particles finish their life).
+     *
+     * @effect 把发射速率降到零后，新粒子停止自动出现，已有粒子继续运动直到寿命结束。Setting the rate to zero stops automatic emission while existing particles keep moving until they expire.
+     */
     rate: number;
     shape: "point" | "sphere" | "box" | "disc";
     position: [number, number, number];
@@ -225,7 +237,10 @@ export class ParticleSystem extends PostEffect {
     maxRadius: number;
     fadeIn: number;
     user: [number, number, number, number][];
-    /** Simulation speed multiplier (0 pauses the simulation, particles keep drawing). */
+    /** Simulation speed multiplier (0 pauses the simulation, particles keep drawing).
+     *
+     * @effect 时间倍率调到零时，已有粒子停在原处，仍然可见。At zero time scale, existing particles freeze in place and remain visible.
+     */
     timeScale = 1;
     /** Upper bound of the simulation step, seconds (long frames are not integrated in one jump). */
     maxStep = 0.05;
@@ -307,7 +322,10 @@ export class ParticleSystem extends PostEffect {
         });
     }
 
-    /** Emits `count` particles at once (an explosion, a hit spark) at the next frame. */
+    /** Emits `count` particles at once (an explosion, a hit spark) at the next frame.
+     *
+     * @effect 即使没有持续发射，下一帧也能从发射处一次涌出一批粒子。Even with continuous emission off, a cluster of particles can erupt from the emitter on the next frame.
+     */
     burst(count: number): void {
         this.pendingBurst += Math.max(0, Math.floor(count));
     }

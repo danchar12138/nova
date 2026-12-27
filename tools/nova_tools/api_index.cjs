@@ -131,6 +131,12 @@ module.exports = function compile(ts, input, rootPath, references) {
             doc: declarationDocs(symbol, declaration, role !== "constructor"),
             import: importFor(name, parent, declaration, symbol)
         };
+        // Keep observable outcomes distinct from signature and literal documentation matches.
+        const effects = [...record.doc.matchAll(/^@effect[ \t]+(.+)$/gm)];
+        if (effects.length) {
+            record.effect = effects.map(m => m[1].trim()).join(" ");
+            record.doc = record.doc.replace(/^@effect[ \t]+.+\n?/gm, "").trim();
+        }
         if (source.isDeclarationFile && record.source === "engine/bindings/generated/nova-native.d.ts" && !roots.has(qualified.split(".")[0])) {
             record.module = "nova-native";
             record.import = `import type { ${qualified.split(".")[0]} } from "nova-native"`;
@@ -167,6 +173,7 @@ module.exports = function compile(ts, input, rootPath, references) {
     function resolveExport(symbol) {
         return (symbol.flags & ts.SymbolFlags.Alias) !== 0 ? checker.getAliasedSymbol(symbol) : symbol;
     }
+    const publicTypes = new Map();
     const typeRoots = new Set();
     for (const exported of checker.getExportsOfModule(rootSymbol)) {
         const symbol = resolveExport(exported);
@@ -174,6 +181,7 @@ module.exports = function compile(ts, input, rootPath, references) {
         if (!declaration || declaration.getSourceFile().isDeclarationFile || isHidden(declaration)) continue;
         const name = exported.getName();
         roots.add(name);
+        if (symbol.flags & ts.SymbolFlags.Type) publicTypes.set(symbol, name);
         if (!(symbol.flags & ts.SymbolFlags.Value)) typeRoots.add(name);
         addRecord(name, symbol, declaration);
         const isClass = (symbol.flags & ts.SymbolFlags.Class) !== 0 || ts.isClassDeclaration(declaration);
@@ -216,6 +224,31 @@ module.exports = function compile(ts, input, rootPath, references) {
             if (ts.isInterfaceDeclaration(decl)) addMembers(name, checker.getDeclaredTypeOfSymbol(symbol), "member");
         }
     }
+    // Edges describe declared type references only. They never imply a call,
+    // runtime compatibility, or interchangeability of resources with different units.
+    const ports = new Map();
+    for (const row of rows) {
+        if (inherited.has(row) || row.module !== "nova") continue;
+        for (const decl of signatures.get(row) || []) {
+            if (!ts.isFunctionLike(decl) || isHidden(decl) || checker.isImplementationOfOverload(decl)) continue;
+            function collect(node, role) {
+                if (!node) return;
+                if (ts.isTypeReferenceNode(node)) {
+                    const symbol = checker.getSymbolAtLocation(node.typeName);
+                    const type = symbol && publicTypes.get(resolveExport(symbol));
+                    if (type) {
+                        if (!ports.has(type)) ports.set(type, {inputs:new Set(), outputs:new Set()});
+                        ports.get(type)[role].add(row.name);
+                    }
+                }
+                ts.forEachChild(node, child => collect(child,role));
+            }
+            for (const param of decl.parameters) collect(param.type,'inputs');
+            collect(decl.type,'outputs');
+        }
+    }
+    const typeEdges = Object.fromEntries([...ports].map(([name, {inputs,outputs}]) =>
+        [name, {inputs:[...inputs], outputs:[...outputs]}]));
     const typeUsers = new Map();
     // Explain local aliases in the selected signature only. Follow actual type symbols across imports,
     // never index function bodies or suggest that a non-exported alias can be imported from nova.
@@ -354,5 +387,5 @@ module.exports = function compile(ts, input, rootPath, references) {
     // Deduplication by source location should prefer the public declaring type over
     // whichever subclass happened to be exported first. Keep all qualified lookups.
     rows.sort((a,b) => Number(inherited.has(a)) - Number(inherited.has(b)));
-    return {rows, settings, version:ts.version, nativeNames:[...seen]};
+    return {rows, settings, typeEdges, version:ts.version, nativeNames:[...seen]};
 };

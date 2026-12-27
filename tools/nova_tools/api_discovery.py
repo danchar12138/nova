@@ -1,4 +1,4 @@
-"""Local intent vocabulary. Resolve every proposed name through the live public index."""
+"""Connect requirements to current declarations and verifiable effects."""
 import re
 import subprocess
 
@@ -183,7 +183,9 @@ def observer(row):
 
 
 def candidate(row):
-    result = {k: row[k] for k in ('name', 'source', 'line', 'lookup_args', 'signature', 'summary', 'example', 'hint') if row.get(k)}
+    result = {k: row[k] for k in ('name', 'source', 'line', 'lookup_args', 'signature', 'summary', 'example', 'hint', 'via', 'terms', 'similarity') if row.get(k)}
+    if row.get('via') and row.get('alignment'):
+        result['alignment'] = row['alignment']
     result['availability'] = availability(row)
     if row['name'] == 'shots':
         from .cmd_shots import validate_plan
@@ -232,25 +234,36 @@ def discover_content(data, origin, lookup, *, preview=False):
     if not pieces:
         return dict(result, status='no-match')
     merged = {}
-    for start in range(0, len(pieces), 64):
-        chunk = pieces[start:start + 64]
-        batch = lookup(['search ' + text for _, text in chunk], limit=5,
-                       targets=sorted(set(OBSERVERS.values()) | {'ctl.log.tail', 'check', 'test'}))
-        append_items(result, merged, chunk, batch)
+    resolve_tasks([(pieces, result, merged)], lookup)
+    # This is a lexical coverage check, not an assertion that a goal was fulfilled.
     states = {item['status'] for item in result['items']}
-    result['status'] = 'no-match' if states == {'no-match'} else 'partial' if states & {'no-match', 'ambiguous'} else 'ok'
+    gaps = result.get('unresolved_clauses') or result.get('effect_window_limited') or states & {'no-match', 'ambiguous'}
+    result['status'] = 'no-match' if states == {'no-match'} else 'partial' if gaps else 'ok'
     return result
 
 
 def append_items(result, merged, pieces, batch):
     targets = batch['targets']
     for (line, text), row in zip(pieces, batch['results']):
+        if row.get('effect_window_limited'):
+            result['effect_window_limited'] = True
         if 'semantic' in row:
             result.setdefault('semantic', {key: row['semantic'][key] for key in ('status', 'reason') if key in row['semantic']})
         routes = row.get('intents', [])
         status = row['match_type']
         matches = row['matches']
         explicit = [hit for hit in matches if hit.get('via') == 'identifier']
+        inferred = row.get('effects', [])
+        clauses = [s.strip() for s in re.split('[，、,]', text) if s.strip()]
+        if len(clauses) > 1 and (routes or inferred or matches):
+            visible = explicit or ([] if routes else matches[:1])
+            fragments = [word for hit in visible for word in hit.get('matched', [])]
+            fragments += [word for route in routes for word in route['matched']]
+            fragments += [word for hit in inferred for word, _ in hit['alignment']]
+            fragments += [word for hit in row.get('semantic', {}).get('suggestions', []) for word in hit.get('terms', [])]
+            for clause in clauses:
+                if not any(w.lower() in clause.lower() for w in fragments):
+                    result.setdefault('unresolved_clauses', []).append(dict(line=line, text=clause))
         if routes:
             for route in routes:
                 key = route['goal']
@@ -264,8 +277,20 @@ def append_items(result, merged, pieces, batch):
                             verification=[candidate(targets[n]) for n in route['verification']])
                 merged[key] = item
                 result['items'].append(item)
-            if not explicit:
-                continue
+        if inferred:
+            for hit in inferred:
+                key = ('effect', hit['name'])
+                if key in merged:
+                    merged[key].setdefault('also', []).append(dict(line=line, text=hit['span']))
+                    continue
+                check = targets.get(observer(hit))
+                item = dict(text=hit['span'], line=line, status='approximate', via='effect',
+                            effect=hit['effect'], alignment=hit['alignment'], implementation=[candidate(hit)],
+                            verification=[candidate(check)] if check else [], constraints=['推测的局部用途，需核对声明和实际结果。'])
+                merged[key] = item
+                result['items'].append(item)
+        if (routes and not explicit) or (inferred and not matches and not row.get('alternatives') and not row.get('semantic', {}).get('suggestions')):
+            continue
         item = dict(text=text, line=line, status=status, implementation=[], verification=[], constraints=[])
         if row.get('clarify'):
             item['clarify'] = row['clarify']
@@ -281,9 +306,82 @@ def append_items(result, merged, pieces, batch):
             if check:
                 item['verification'] = [candidate(check)]
             item['constraints'] = [hit.get('hint') or hit.get('summary') or hit.get('signature') or '按声明检查前置条件。']
-        elif suggestions := row.get('semantic', {}).get('suggestions'):
+        suggestions = row.get('semantic', {}).get('suggestions', [])
+        alternatives = row.get('alternatives', [])
+        if matches and not explicit:
+            # An unrelated clause may have a lexical hit while another only has
+            # alignment evidence. Keep at most one such alternative per operation.
+            covered = {word for hit in inferred for word, _ in hit['alignment']} | set(item.get('matched', []))
+            for option in suggestions:
+                terms = set(option.get('terms', [])) - covered
+                if (terms or option.get('terms') and not inferred) and option.get('via') == 'operation':
+                    item.setdefault('suggestions', []).append(candidate(option))
+                    covered.update(terms)
+                    if len(item['suggestions']) == 2:
+                        break
+        elif suggestions and not matches and not row.get('clarify'):
             item['suggestions'] = [candidate(s) for s in suggestions[:2]]
             item['constraints'] = ['仅语义相似，无直接声明证据。']
             if check := targets.get(observer(suggestions[0])):
                 item['verification'] = [candidate(check)]
+        if alternatives:
+            item['constraints'] = item['constraints'] if matches else ['候选来自名称或声明的部分匹配，需核对适用条件。']
+            item['suggestions'] = ([candidate(o) for o in alternatives] + item.get('suggestions', []))[:3]
         result['items'].append(item)
+
+
+def resolve_tasks(tasks, lookup):
+    # Only the original text crosses the lookup boundary. Task-local merge state
+    # survives batch boundaries but never leaks into another evaluation case.
+    requests = [(piece, result, merged) for pieces, result, merged in tasks for piece in pieces]
+    targets = sorted(set(OBSERVERS.values()) | {'ctl.log.tail', 'check', 'test'})
+    for start in range(0, len(requests), 64):
+        chunk = requests[start:start + 64]
+        batch = lookup(['search ' + piece[1] for piece, _, _ in chunk], limit=5, targets=targets)
+        for (piece, result, merged), row in zip(chunk, batch['results'], strict=True):
+            append_items(result, merged, [piece], dict(targets=batch['targets'], results=[row]))
+
+
+def evaluate(path, lookup):
+    """External, independent questions. Count named entry points, never creative quality."""
+    import json
+    import time
+    with path.open('rb') as stream:
+        data = stream.read(1024*1024+1)
+    if len(data) > 1024*1024:
+        raise ValueError('evaluation file exceeds 1 MiB')
+    cases = json.loads(data.decode('utf-8-sig'))
+    if not isinstance(cases, list) or not cases:
+        raise ValueError('expected a nonempty array of cases')
+    tasks = []
+    for index, case in enumerate(cases, 1):
+        if not isinstance(case, dict) or not isinstance(case.get('text'), str):
+            raise ValueError(f'case {index}: missing text')
+        pieces = list(segments(case['text']))
+        groups = case.get('expected')
+        if not pieces or not isinstance(groups, list) or any(
+                not isinstance(g, list) or not g or any(not isinstance(n, str) or not n.strip() for n in g) for g in groups):
+            raise ValueError(f'case {index}: expected searchable text and an array of nonempty name groups')
+        tasks.append((pieces, dict(items=[]), {}))
+    started = time.monotonic()
+    resolve_tasks(tasks, lookup)
+    elapsed = round(time.monotonic()-started, 3)
+    hits = total = complete = negatives = false_positives = 0
+    results = []
+    for index, (case, (_, result, _)) in enumerate(zip(cases, tasks), 1):
+        groups = case['expected']
+        names = list(dict.fromkeys(card['name'] for item in result['items']
+                                   for key in ('implementation', 'suggestions') for card in item.get(key, [])))[:5]
+        missing = [g for g in groups if not set(g).intersection(names)]
+        if groups:
+            total += len(groups)
+            hits += len(groups) - len(missing)
+            complete += not missing
+        else:
+            negatives += 1
+            false_positives += bool(names)
+        results.append(dict(case=index, candidates=names, missing=missing, negative=not groups))
+    return dict(mode='evaluate', scope='retrieval only: first 5 unique implementation and suggestion names',
+                semantic=tasks[0][1].get('semantic', {'status':'unused'}), batch_seconds=elapsed,
+                goals=total, hits=hits, positive_cases=len(cases)-negatives, complete=complete,
+                negatives=negatives, false_positives=false_positives, cases=results)

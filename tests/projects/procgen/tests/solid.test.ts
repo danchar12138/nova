@@ -1,4 +1,4 @@
-import { EditableMesh, Mesh, Physics, Raycaster, smoothNormals, Vector3 } from "nova";
+import { bevelProfile, EditableMesh, Mesh, Physics, Raycaster, smoothNormals, Vector3 } from "nova";
 import { describe, expect, it } from "nova/test";
 
 function box(x: number, y: number, w: number, h = w): [number, number][] {
@@ -37,6 +37,66 @@ function volume(mesh: EditableMesh, flat = true): number {
 }
 
 describe("editable solids", () => {
+    it("reuses solver domains, accepts a replacement surface and rejects broken provenance or topology", () => {
+        const left = EditableMesh.extrude(box(0,0,2),2).setMaterial([0],17), right = EditableMesh.extrude(box(1,0,2),2);
+        const {first,solve,assemble} = left.prepareBoolean(right);
+        left.setMaterial([0],23).extrudeFace(0,1);
+        const shared = solve("intersect");
+        expect(shared.volume).toBeCloseTo(4);
+        expect(volume(assemble(shared))).toBeCloseTo(4);
+        expect(solve("union").volume).toBeCloseTo(12);
+        // An independent solver returns the first boundary with its original triangle order.
+        const replacement = {positions:Float64Array.from(first.vertices), indices:Uint32Array.from(first.indices),
+            sourceFaces:Uint32Array.from(first.faceIds), sourceMeshes:new Uint32Array(first.faceIds.length)};
+        const restored = assemble(replacement);
+        expect(volume(restored)).toBeCloseTo(8);
+        expect(restored.face(0).materialId).toBe(17);
+        expect(restored.face(1).sourceFaceId).toBe(0);
+        expect(()=>assemble({...shared,sourceMeshes:[]})).toThrow("one source");
+        expect(()=>assemble({...shared,sourceFaces:shared.sourceFaces.map(()=>999)})).toThrow("domain");
+        expect(()=>assemble({...shared,indices:shared.indices.map(()=>-1)})).toThrow("vertex");
+        expect(()=>assemble({...shared,indices:shared.indices.slice(3),sourceMeshes:shared.sourceMeshes.slice(1),
+            sourceFaces:shared.sourceFaces.slice(1)})).toThrow("closed");
+        expect(volume(assemble(shared))).toBeCloseTo(4);
+    });
+
+    it("locates a clipped corner by solver provenance and continues editing the diagonal", () => {
+        const block = EditableMesh.extrude(box(0,0,2),2);
+        const cutter = EditableMesh.extrude([[1,2],[2,1],[3,3]],3).setMaterial([2],7);
+        const pair = block.prepareBoolean(cutter), raw = pair.solve("subtract");
+        expect(raw.volume).toBeCloseTo(7);
+        const diagonal = raw.sourceMeshes.indexOf(1);
+        expect(pair.second.parents[raw.sourceFaces[diagonal]]).toBe(2);
+        const cut = pair.assemble(raw);
+        expect(volume(cut)).toBeCloseTo(7);
+        expect(cut.face(diagonal).materialId).toBe(7);
+        const {mesh,faceId} = cut.dissolveFaces(cut.coplanarFaces(diagonal));
+        const rim = mesh.profileFace(faceId,[{inset:0,height:0},{inset:.1,height:.1},{inset:.2,height:.1}]);
+        expect(rim.length).toBe(8);
+        expect(volume(mesh)).toBeCloseTo(7 + .1*(2*Math.SQRT2 - .1*(2+Math.SQRT2) + .04/3),5);
+        expect(volume(block)).toBeCloseTo(8);
+    });
+
+    it("sweeps editable sections with sharp steps and matches the sampled ellipse on a holed cap", () => {
+        const make = () => EditableMesh.extrude(box(-3,-3,6),2,{holes:[box(-1,-1,2)]});
+        const builtIn = make(), explicit = make(), profile = bevelProfile(.5,1,8);
+        expect(profile.length).toBe(9);
+        expect(profile[4].height).toBeCloseTo(Math.SQRT1_2);
+        expect(explicit.profileFace(0,profile)).toEqual(builtIn.bevelFace(0,.5,1,8));
+        expect(explicit.toStaticMesh()).toEqual(builtIn.toStaticMesh());
+        expect(explicit.toGeometry().attributes.normal.array).toEqual(builtIn.toGeometry().attributes.normal.array);
+        const stepped = make(), before = stepped.toStaticMesh();
+        const start = {inset:0,height:0}, rise = {inset:0,height:.5}, ledge = {inset:.5,height:.5};
+        expect(()=>stepped.profileFace(0,[start,rise,start])).toThrow("sample 2");
+        expect(()=>stepped.profileFace(0,[start,rise,{...ledge,normal:[0,0]}])).toThrow("normal");
+        expect(()=>stepped.profileFace(0,[start,rise,{inset:1.1,height:1}])).toThrow();
+        expect(stepped.toStaticMesh()).toEqual(before);
+        const rim = stepped.profileFace(0,[start,rise,ledge,{inset:.5,height:1}]);
+        expect(rim.length).toBe(24);
+        expect(volume(stepped)).toBeCloseTo(64 + 32*.5 + 16*.5);
+        expect(stepped.toGeometry({requireUvArea:true}).uvPrecision.degenerate).toBe(0);
+    });
+
     it("edits a triangulated annulus without internal walls or losing the selected faces", () => {
         const make = () => EditableMesh.extrude(box(-3,-3,6),2,{holes:[box(-1,-1,2)]});
         const solid = make(), cap = solid.triangulateFaces([0]).reverse();

@@ -39,6 +39,41 @@ export type MeshAttributeRules = Record<string, (sample: {
     sourceFaceId?: number;
 }) => readonly number[] | null>;
 
+/** Solid operation on the first operand relative to the second. */
+export type BooleanOperation = "union" | "subtract" | "intersect";
+
+/** Double-precision solver input. Each triangle has a domain ID in faceIds. A planar polygon may
+ * share one domain across diagonals. Piecewise attributes require a domain per source triangle.
+ * parents[domain] is the public polygon ID, starts[domain] the first corner offset in its triangulation. */
+export interface BooleanOperand {
+    vertices: number[];
+    indices: number[];
+    faceIds: number[];
+    readonly parents: readonly number[];
+    readonly starts: readonly number[];
+}
+
+/** Closed triangle output before attribute transfer. XYZ triples in local metres. sourceMeshes (0 or 1)
+ * and sourceFaces (operand domain IDs) have one entry per triangle, in index order. */
+export interface BooleanSurface {
+    positions: number[] | Float64Array;
+    indices: number[] | Uint32Array;
+    sourceMeshes: number[] | Uint32Array;
+    sourceFaces: number[] | Uint32Array;
+}
+
+/** Reusable operand snapshots. Projects can run another solver or edit a surface before assembly.
+ * Replacement triangles must remain on their recorded source domains. Assembly checks incidence,
+ * indices and domain IDs, but does not test global intersections or prove geometric correspondence. */
+export interface PreparedBoolean {
+    readonly first: BooleanOperand;
+    readonly second: BooleanOperand;
+    /** Native triangle solution with signed volume in cubic metres, before float32 conversion. */
+    solve(operation: BooleanOperation): BooleanSurface & { volume: number };
+    /** Independently transfer materials, corner data and skin. Repeat with new rules after a failure. */
+    assemble(surface: BooleanSurface, options?: {interpolate?: MeshAttributeRules}): EditableMesh;
+}
+
 /** Per-snapshot UV0 control before conversion to float32. Also applies across material groups. */
 export interface MeshSnapshotOptions {
     /** Map double-precision corners before rounding (UV 重映射). Positions are detached local metres.
@@ -133,6 +168,32 @@ function sampleData(output: Layout, input: Layout, rules: MeshAttributeRules | u
 
 function positive(value: number, face: number | null, name: string): void {
     if (!Number.isFinite(value) || value <= 0) invalid(face, `${name} must be positive and finite (metres)`);
+}
+
+/** Absolute rim coordinates in metres. Optional unit direction [outward, up] shares a shading normal
+ * between adjacent strips at this sample. Omit it for a sharp corner with geometric face normals. */
+export interface BevelPoint {
+    inset: number;
+    height: number;
+    normal?: readonly [number,number];
+}
+
+/** Sample the quarter ellipse used by {@link EditableMesh.bevelFace}, including both endpoints.
+ * One segment is a flat chamfer. Modify the samples or supply a different section to {@link EditableMesh.profileFace}. */
+export function bevelProfile(width: number, height: number, segments = 1): BevelPoint[] {
+    positive(width,null,"width");
+    positive(height,null,"height");
+    if (!Number.isSafeInteger(segments) || segments < 1) invalid(null,"segments must be a positive integer");
+    if (segments * 3 > 0xffffffff) invalid(null,"rim exceeds uint32 topology");
+    if (segments === 1) return [{inset:0,height:0},{inset:width,height}];
+    const profile: BevelPoint[] = [{inset:0,height:0,normal:[1,0]}];
+    for (let step = 1; step < segments; step++) {
+        const angle = Math.PI * 0.5 * step / segments, sin = Math.sin(angle), cos = Math.cos(angle);
+        const x = height*cos, y = width*sin, length = Math.hypot(x,y);
+        profile.push({inset:width*(1-cos),height:height*sin,normal:[x/length,y/length]});
+    }
+    profile.push({inset:width,height,normal:[0,1]});
+    return profile;
 }
 
 function rounded(p: Vector3): Vector3 {
@@ -520,34 +581,72 @@ export class EditableMesh {
      * Positions stay double precision during solving. A triangle lost or flipped when converted to
      * float32 for rendering and collision throws NV-GEOMETRY-0001 instead of silently disappearing.
      * For narrow features inspect {@link MeshSnapshot}.uvPrecision and rebase UVs with {@link MeshSnapshotOptions}.
+     * @effect 用一个闭合物体切除另一个的部分体积，可以贯穿开孔或截掉一角。Subtract a closed cutter to make a through hole or trim a corner.
      * @example const cut = solid.boolean(tool, "subtract", {interpolate:{color:({values})=>values.length ? null : [1,1,1]}});
      */
-    boolean(other: EditableMesh, operation: "union" | "subtract" | "intersect", options: {interpolate?: MeshAttributeRules} = {}): EditableMesh {
+    boolean(other: EditableMesh, operation: BooleanOperation, options: {interpolate?: MeshAttributeRules} = {}): EditableMesh {
+        const pair = this.prepareBoolean(other);
+        return pair.assemble(pair.solve(operation), options);
+    }
+
+    /** Separate double-precision solid solving from editable topology and attribute transfer.
+     * Later edits to the source meshes do not change the captured domains or attributes.
+     * @effect 在回填属性前检查或替换实体切割的中间表面和来源信息。Inspect or replace the solved surface before transferring attributes back to the mesh.
+     * @example const pair = a.prepareBoolean(b), surface = pair.solve("subtract"); const cut = pair.assemble(surface);
+     */
+    prepareBoolean(other: EditableMesh): PreparedBoolean {
         if (!this.isClosed || !other.isClosed) invalid(null, "Boolean operands must be closed, inspect boundaryLoops() before cutting");
-        if (this.faceCount && other.faceCount && !!this.skin !== !!other.skin)
-            invalid(null,"Boolean operands need a shared skin palette, use BufferGeometry.setSkin on both or clearSkin before import and bind after cutting");
-        const skin: JointWeights[] | undefined = (this.faceCount ? this.skin : other.skin) && [];
-        const channels = layout([this.channels,other.channels],options.interpolate);
         const first = this.triangleData("solver"), second = other.triangleData("solver");
-        const result = native.geometryBoolean(first.vertices, first.indices, first.faceIds,
-            second.vertices, second.indices, second.faceIds, operation);
-        const vertices: Vector3[] = [];
-        for (let i = 0; i < result.positions!.length; i += 3)
-            vertices.push(new Vector3(result.positions![i], result.positions![i + 1], result.positions![i + 2]));
-        const faces: Face[] = [];
-        for (let i = 0; i < result.indices!.length; i += 3) {
-            const ids = result.indices!.slice(i, i + 3), a = vertices[ids[0]], b = vertices[ids[1]], c = vertices[ids[2]];
-            const normal = b.clone().sub(a).cross(c.clone().sub(a)).normalize();
-            const id = faces.length, face = makeFace(vertices, [ids], normal, id);
-            face.sourceMesh = result.sourceMeshes![id];
-            const input = face.sourceMesh ? second : first, key = result.sourceFaces![id];
-            face.sourceFace = input.parents[key];
-            const operand = face.sourceMesh ? other : this, source = operand.getFace(face.sourceFace);
-            transfer(face,[a,b,c],source,operand.vertices[source.rings[0][0]],input.starts[key],
-                channels,operand.channels,options.interpolate,operand.skin,skin);
-            faces.push(face);
-        }
-        return new EditableMesh(vertices, faces, this.withTangents || other.withTangents,channels,skin);
+        // Face edits replace their corner tables. Only the material slot changes in place.
+        const sources = [this,other].map(mesh => ({
+            vertices: mesh.vertices, faces: mesh.faces.map(f => ({...f})), channels: mesh.channels, skin: mesh.skin,
+        }));
+        const tangents = this.withTangents || other.withTangents;
+        return {
+            first, second,
+            solve(operation) {
+                const result = native.geometryBoolean(first.vertices, first.indices, first.faceIds,
+                    second.vertices, second.indices, second.faceIds, operation);
+                return { positions: result.positions!, indices: result.indices!, sourceMeshes: result.sourceMeshes!,
+                    sourceFaces: result.sourceFaces!, volume: result.volume! };
+            },
+            assemble({positions,indices,sourceMeshes,sourceFaces}, {interpolate} = {}) {
+                if (positions.length % 3 || indices.length % 3 || sourceMeshes.length !== indices.length/3 || sourceFaces.length !== sourceMeshes.length)
+                    invalid(null, "expected Boolean XYZ triples, triangle indices and one source mesh and domain per triangle");
+                const [left,right] = sources;
+                if (left.faces.length && right.faces.length && !!left.skin !== !!right.skin)
+                    invalid(null,"Boolean operands need a shared skin palette, use BufferGeometry.setSkin on both or clearSkin before import and bind after cutting");
+                const skin: JointWeights[] | undefined = (left.faces.length ? left.skin : right.skin) && [];
+                const channels = layout([left.channels,right.channels],interpolate);
+                const vertices: Vector3[] = [], faces: Face[] = [];
+                for (let i = 0; i < positions.length; i += 3) {
+                    const p = new Vector3(positions[i],positions[i+1],positions[i+2]);
+                    if (!Number.isFinite(p.x) || !Number.isFinite(p.y) || !Number.isFinite(p.z))
+                        invalid(null, `non-finite Boolean vertex ${i/3}`);
+                    vertices.push(p);
+                }
+                for (let id = 0; id < sourceMeshes.length; id++) {
+                    const side = sourceMeshes[id], key = sourceFaces[id];
+                    if (side !== 0 && side !== 1) invalid(id, `invalid Boolean source mesh ${side}`);
+                    const input = side ? second : first, operand = sources[side];
+                    if (!Number.isInteger(key) || key < 0 || key >= input.parents.length) invalid(id, `unknown Boolean source domain ${key}`);
+                    const ids = [indices[3*id],indices[3*id+1],indices[3*id+2]];
+                    for (const k of ids) if (!Number.isInteger(k) || !vertices[k]) invalid(id, `unknown Boolean vertex ${k}`);
+                    const a = vertices[ids[0]], b = vertices[ids[1]], c = vertices[ids[2]];
+                    const normal = b.clone().sub(a).cross(c.clone().sub(a)).normalize();
+                    const face = makeFace(vertices, [ids], normal, id);
+                    face.sourceMesh = side;
+                    face.sourceFace = input.parents[key];
+                    const source = operand.faces[face.sourceFace];
+                    transfer(face,[a,b,c],source,operand.vertices[source.rings[0][0]],input.starts[key],
+                        channels,operand.channels,interpolate,operand.skin,skin);
+                    faces.push(face);
+                }
+                const mesh = new EditableMesh(vertices,faces,tangents,channels,skin);
+                if (!mesh.isClosed) invalid(null, "Boolean surface must be closed");
+                return mesh;
+            },
+        };
     }
 
     /** True when all directed edges have reverse partners. Does not test global intersections. */
@@ -737,13 +836,12 @@ export class EditableMesh {
      */
     extrudeRegion(ids: readonly number[], distance: number, tolerance?: number): number[] {
         positive(distance, ids[0] ?? null, "distance");
-        return this.raise(ids, 0, distance, 1, tolerance);
+        return this.profileFace(ids, [{inset:0,height:0},{inset:0,height:distance}], tolerance);
     }
 
     /** Extrude one mesh face (沿法线向外挤出单个面) by positive metres along its outward normal. Returns the new wall IDs. */
     extrudeFace(id: number, distance: number): number[] {
-        positive(distance, id, "distance");
-        return this.raise([id], 0, distance, 1);
+        return this.extrudeRegion([id], distance);
     }
 
     /** Inset a face or coplanar region (区域内缩) in its plane by positive metres, expanding holes.
@@ -751,7 +849,7 @@ export class EditableMesh {
     insetFace(selection: number | readonly number[], width: number): number[] {
         const ids = typeof selection === "number" ? [selection] : selection;
         positive(width, ids[0] ?? null, "width");
-        return this.raise(ids, width, 0, 1);
+        return this.profileFace(ids, [{inset:0,height:0},{inset:width,height:0}]);
     }
 
     /** Raise a chamfer or rounded rim (区域倒角、圆角) on a face or coplanar selection including holes.
@@ -762,14 +860,11 @@ export class EditableMesh {
      * the deformed faces. Interior vertices rise without lateral displacement. An inverted triangle or
      * collapsed boundary fails the edit. Use {@link EditableMesh.dissolveFaces} to replace unsuitable diagonals.
      * Requires clearance for the full sweep. Does not trim adjacent walls.
+     * @effect 沿选面边缘和孔口抬出斜面或圆滑过渡。Raise a flat or rounded rim along the edges of a face and its openings.
      * @example const rim = cut.bevelFace(cut.coplanarFaces(hit.faceId!), 0.01, 0.01, 6);
      */
     bevelFace(selection: number | readonly number[], width: number, height: number, segments = 1): number[] {
-        const ids = typeof selection === "number" ? [selection] : selection, id = ids[0] ?? null;
-        positive(width, id, "width");
-        positive(height, id, "height");
-        if (!Number.isSafeInteger(segments) || segments < 1) invalid(id, "segments must be a positive integer");
-        return this.raise(ids, width, height, segments);
+        return this.profileFace(selection, bevelProfile(width,height,segments));
     }
 
     /** Dissolve internal edges of one coplanar region (溶解边、合并共面、布尔后重建端盖) into a new polygon
@@ -864,8 +959,26 @@ export class EditableMesh {
         return {selected,first,seed,boundary,moves,loops};
     }
 
-    private raise(ids: readonly number[], width: number, height: number, segments: number, tolerance?: number): number[] {
+    /** Sweep a measured cross-section along the exposed boundary of a planar selection, including holes.
+     * Start at (0,0), then increase inset or height or both at each step. Distances are absolute metres.
+     * Returns rim face IDs in strip order. As in {@link EditableMesh.bevelFace}, checks the entire straight
+     * sweep and retains the original cap IDs. The edit commits only after every strip and cap succeeds.
+     * @effect 用自定义截面控制选面边界和孔口轮廓。Shape the rim of a face or hole using an editable cross section.
+     */
+    profileFace(selection: number | readonly number[], profile: readonly BevelPoint[], tolerance?: number): number[] {
+        const ids = typeof selection === "number" ? [selection] : selection;
         const {selected,first,seed,boundary,moves,loops} = this.region(ids,tolerance);
+        const segments = profile.length - 1;
+        if (segments < 1 || profile[0].inset !== 0 || profile[0].height !== 0)
+            invalid(first,"profile needs at least two samples starting at (0,0)");
+        for (const [i,{inset,height,normal}] of profile.entries()) {
+            const prev = profile[i-1];
+            if (!Number.isFinite(inset) || !Number.isFinite(height) || (prev && (inset < prev.inset || height < prev.height ||
+                (inset === prev.inset && height === prev.height)))) invalid(first, `profile sample ${i} must advance without reversing`);
+            if (normal && (normal.length !== 2 || normal[0] < 0 || normal[1] < 0 || !(Math.abs(Math.hypot(...normal)-1) < 1e-6)))
+                invalid(first, `profile sample ${i} needs a nonnegative unit normal`);
+        }
+        const {inset:width,height} = profile[segments];
         const count = boundary.size, start = this.faces.length;
         if (Math.max(start, this.vertices.length) + count * segments > 0xffffffff) invalid(first, "rim exceeds uint32 topology");
         if (height) checkClearance(this.vertices, this.faces, first, height, selected);
@@ -881,34 +994,32 @@ export class EditableMesh {
             if (!boundary.has(k)) vertices[k] = vertices[k].clone().addScaledVector(seed.normal,height);
         }
         for (let step = 1; step <= segments; step++) {
-            const angle = Math.PI * 0.5 * step / segments;
-            const sin = step === segments ? 1 : Math.sin(angle), cos = step === segments ? 0 : Math.cos(angle);
+            const sample = profile[step], previous = profile[step-1];
             const bottom = new Map(moved);
             for (const k of boundary.keys()) {
                 const base = vertices[k].clone();
-                if (width) base.addScaledVector(offsets.get(k)!,1-cos);
-                const p = base.clone().addScaledVector(seed.normal,height*sin);
+                if (width) base.addScaledVector(offsets.get(k)!,sample.inset/width);
+                const p = base.clone().addScaledVector(seed.normal,sample.height);
                 if (width && height && step === segments && !(rounded(p).sub(rounded(base)).dot(seed.normal) > 0))
                     invalid(first, `height collapses at float32 precision at vertex ${k}`);
                 moved.set(k,vertices.push(p)-1);
             }
             for (const [a,{b,parent,i,j}] of boundary) {
                 const side = wall(vertices,bottom.get(a)!,bottom.get(b)!,moved.get(b)!,moved.get(a)!,faces.length,parent,i,j);
-                if (segments > 1) {
-                    const prev = step > 1 ? faces[faces.length-count] : undefined;
+                const prev = step > 1 ? faces[faces.length-count] : undefined;
+                if (sample.normal || previous.normal) {
                     const outward = side.u.clone().cross(seed.normal).normalize();
-                    const lo = prev?.cornerNormals?.[3] ?? outward;
-                    const hi = step === segments ? seed.normal : outward.clone().multiplyScalar(height*cos)
-                        .addScaledVector(seed.normal, width*sin).normalize();
+                    const direction = ([x,y]: XY) => outward.clone().multiplyScalar(x).addScaledVector(seed.normal,y).normalize();
+                    const lo = previous.normal ? prev?.cornerNormals?.[3] ?? direction(previous.normal) : side.normal;
+                    const hi = sample.normal ? direction(sample.normal) : side.normal;
                     side.cornerNormals = [lo,lo,hi,hi];
+                }
+                if (prev) {
                     // Unroll each strip in metres. The two corners shared with the
                     // previous segment reuse its UVs exactly, including at miters.
-                    const base = prev?.texcoords ?? prev?.uv;
-                    if (base) {
-                        const [u,v] = base[3];
-                        side.texcoords = [base[3],base[2],[u+side.uv[2][0],v+side.uv[2][1]],
-                            [u+side.uv[3][0],v+side.uv[3][1]]];
-                    }
+                    const base = prev.texcoords ?? prev.uv, [u,v] = base[3];
+                    side.texcoords = [base[3],base[2],[u+side.uv[2][0],v+side.uv[2][1]],
+                        [u+side.uv[3][0],v+side.uv[3][1]]];
                 }
                 faces.push(side);
             }

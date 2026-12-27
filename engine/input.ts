@@ -149,33 +149,49 @@ export function setUiTextFocus(focused: boolean): void {
 
 /** Current frame input state, including keyboard (键盘), mouse and gamepad. */
 export const input = {
-    /** True while the key is held (按键持续按住). Enter/Esc alias Return/Escape; Shift/Ctrl/Control/Alt match either side. */
+    /** True while the key is held (按键持续按住). Enter/Esc alias Return/Escape; Shift/Ctrl/Control/Alt match either side.
+     * @effect 键盘键按住期间每帧为真，松手后为假。Holding a key down keeps it active until release.
+     */
     isDown(key: string): boolean {
         return keyState(down, key);
     },
-    /** True on the key-down edge (键盘按键刚按下时，持续按住不会再次触发). For Shift/Ctrl/Control/Alt, true only when the group first becomes held. */
+    /** True on the key-down edge (键盘按键刚按下时，持续按住不会再次触发). For Shift/Ctrl/Control/Alt, true only when the group first becomes held.
+     *
+     * @effect 按下按键的那一帧才触发响应，持续按住不会重复触发。A key press registers only on the frame it begins, even if the key stays down.
+     */
     wasPressed(key: string): boolean {
         return keyState(pressed, key);
     },
-    /** True on the key release edge (按键抬起、按键松开). For Shift/Ctrl/Control/Alt, true only when the last held side is released. */
+    /** True on the key release edge (按键抬起、按键松开). For Shift/Ctrl/Control/Alt, true only when the last held side is released.
+     * @effect 只在键盘按键刚松开的一帧响应。Detect the frame a key is released.
+     */
     wasReleased(key: string): boolean {
         return keyState(released, key);
     },
-    /** True while the mouse button (1 left, 2 middle, 3 right) is held. */
+    /** True while the mouse button (1 left, 2 middle, 3 right) is held.
+     * @effect 按住鼠标按钮拖动时，每帧可检查是否仍在按住。Test whether a mouse button is still held during a drag.
+     */
     isMouseDown(button: number): boolean {
         return buttonsDown.has(button);
     },
     /** Last position in source client pixels, source dimensions (zero if unknown), frame movement and scroll.
-     * Buttons with coordinates update position without synthesizing motion. */
+     * Buttons with coordinates update position without synthesizing motion.
+     * @effect 读取鼠标光标在窗口里的横纵坐标、移动量和滚动量。Read the current cursor position in window pixels, movement and wheel delta.
+     */
     mouse: mouseState as Readonly<typeof mouseState>,
     /**
      * Lock the mouse for continuous relative movement (第一人称视角、鼠标锁定). The hidden cursor stays in the window while `input.mouse.dx/dy` keep reporting deltas.
      * `lockMouse(false)` gives the cursor back. Ignored without a window (headless runs).
+     *
+     * @effect 锁定鼠标后光标隐藏，移动鼠标时不会在窗口边缘停住。Locking the mouse hides the cursor and lets movement continue without stopping at the window edge.
      */
     lockMouse(locked: boolean): void {
         native.windowSetMouse(locked, !locked);
     },
-    /** Shows or hides the cursor without capturing it. */
+    /** Shows or hides the cursor without capturing it.
+     *
+     * @effect 隐藏光标后鼠标仍可自由移出窗口。Hiding the cursor still lets the mouse move freely outside the window.
+     */
     showCursor(visible: boolean): void {
         native.windowSetMouse(false, visible);
     },
@@ -200,7 +216,10 @@ export const input = {
     },
     /** Input actions: names bound to keys, mouse buttons and controller buttons, and axes bound to key pairs or controller sticks. */
     actions: {
-        /** Rebind an action to a key, mouse or gamepad button at runtime (修改按键绑定). Replace all sources with key names ("Space"), "mouse:1", "pad:a" (any controller) or "pad0:a". */
+        /** Rebind an action to a key, mouse or gamepad button at runtime (修改按键绑定). Replace all sources with key names ("Space"), "mouse:1", "pad:a" (any controller) or "pad0:a".
+         *
+         * @effect 重新绑定后，按下新指定的键盘键、鼠标键或手柄按钮都能触发同一动作。After rebinding, any of the chosen keys, mouse buttons or gamepad buttons can trigger the same action.
+         */
         bind(action: string, sources: string[]): void {
             actionSources.set(action, sources);
         },
@@ -219,7 +238,9 @@ export const input = {
         down(action: string): boolean {
             return (actionSources.get(action) ?? []).some(isHeld);
         },
-        /** True in the frame in which a source of the action went down. */
+        /** True in the frame in which a source of the action went down.
+         * @effect 绑定鼠标按钮后，只在按下瞬间触发动作，按住不连发。A bound mouse button triggers the action on the down edge only.
+         */
         pressed(action: string): boolean {
             return (actionSources.get(action) ?? []).some(isPressed);
         },

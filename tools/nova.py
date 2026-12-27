@@ -18,6 +18,8 @@ if __name__ == "__main__":
         try:
             if command in ('api', 'docs', 'capabilities', 'check', 'search'):
                 restore(REPO, {'node', 'typescript', 'crt'})
+            elif command == 'build' and '--hooks' in sys.argv[2:]:
+                activate(REPO, command)
             elif command not in ('ctl', 'inspect', 'job'):
                 activate(REPO, command)
                 if command not in ('new', 'fetch', 'workspace') or (command in ('new', 'workspace') and

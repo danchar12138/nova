@@ -2,6 +2,7 @@
 from contextlib import nullcontext
 from pathlib import Path
 import re
+import subprocess
 import time
 
 from .common import ALL_CONFIGS as CONFIGS, EXIT_ENV, EXIT_ERROR, EXIT_OK, REPO, log, msvc_env, progress, run, summary
@@ -59,10 +60,11 @@ def _build(root, config, target, quiet, refresh_stale=False):
             # retry just the unfinished work once, without deleting any outputs.
             if rc and step[1] == '--build' and config == 'dev':
                 errors = re.findall(r'\b(?:fatal )?error ((?:LNK|C|MSB)\d+):', out, re.I)
-                if errors == ['LNK1235']:
+                if errors == ['LNK1235'] and 'LNK1168' not in out.upper():
                     retry['link_retry'] = next(line.strip() for line in out.splitlines() if 'LNK1235:' in line)
-                    log(retry['link_retry'] + ' (retrying unfinished build once)')
-                    rc, again = run(step, cwd=root, env=env)
+                    if not quiet:
+                        log(retry['link_retry'] + ' (retrying unfinished build once)')
+                    rc, again = run([arg for arg in step if arg != '--clean-first'], cwd=root, env=env)
                     out += '\n' + again
         # Only the engine's own warnings count; third-party code is built with its own flags.
         warnings += sum(1 for line in out.splitlines()
@@ -70,6 +72,18 @@ def _build(root, config, target, quiet, refresh_stale=False):
         if rc != 0:
             if not quiet:
                 log(out[-6000:])
+            locked = next((line.strip() for line in out.splitlines() if 'LNK1168' in line.upper()), None)
+            if locked and step[1] == '--build':
+                args = ['build', '--sdk'] if refresh_stale else ['build', '--config', config]
+                if target:
+                    args.extend(['--target', target])
+                hint = (f'{config} link blocked. Close any running tests or processes using the output named below, '
+                        f'then retry nova {" ".join(args)} without cleaning.\n{locked}')
+                retry.update(link_error='LNK1168', message=hint, retry_args=args)
+                if origin and origin.full:
+                    retry['link_retry_saved'] = origin.save_link_retry()
+                if not quiet:
+                    log(hint)
             return EXIT_ERROR, {"config": config, "warnings": warnings, "log_tail": out[-3000:],
                                 "seconds": round(time.time() - started, 1), **retry}
         if origin and step[1] == '--preset':
@@ -79,13 +93,53 @@ def _build(root, config, target, quiet, refresh_stale=False):
                 retry['origin'] = {'status': 'no configure evidence'}
             elif origin.configure(env):
                 steps[1].insert(3, '--clean-first')
+            elif origin.resumed:
+                retry['resumed_link'] = True
+                if not quiet:
+                    log('Resuming unfinished Ninja work after LNK1168.')
     if origin:
         retry['origin'] = origin.finish()
     return EXIT_OK, {"config": config, "targets": targets, "bin": str(build_dir / "bin"), "warnings": warnings,
                      "seconds": round(time.time() - started, 1), **retry}
 
 
+def hook_status(root):
+    from .cmd_workspace import git_env
+    args = ['git', '-C', str(root), 'config', '--local']
+    key = 'core.hooksPath'
+    hook = root / '.githooks/pre-commit'
+    data = dict(scope='local', hook='.githooks/pre-commit', optional=True)
+    try:
+        result = subprocess.run([*args, '--get', key], capture_output=True, env=git_env(), timeout=10)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return dict(data, state='unknown', message=str(exc))
+    if result.returncode not in (0, 1):
+        return dict(data, state='unknown', message=result.stderr.decode('utf8', 'replace').strip())
+    path = result.stdout.decode('utf8', 'replace').rstrip('\r\n') if not result.returncode else None
+    data['core.hooksPath'] = path
+    if not hook.is_file():
+        return dict(data, state='missing-script')
+    try:
+        with hook.open(encoding='utf8', errors='replace') as script:
+            data['pre_commit'] = script.read(512).strip()
+    except OSError as exc:
+        return dict(data, state='unknown', message=str(exc))
+    if path is None:
+        return dict(data, state='unset', enable_git_args=[*args, key, '.githooks'],
+                    note='Cloning does not set local hooks. Check inherited and .git/hooks settings before opting in.')
+    if root / path == hook.parent:
+        return dict(data, state='configured', unset_git_args=[*args, '--fixed-value', '--unset', key, path])
+    return dict(data, state='custom')
+
+
 def main(args):
+    extra = {'hooks': hook_status(REPO)} if hasattr(args, 'hooks') else {}
+    if getattr(args, 'hooks', False):
+        if args.target or args.config != 'dev':
+            raise ValueError('--hooks only inspects Git configuration')
+        if extra['hooks']['state'] in ('unknown', 'missing-script'):
+            return summary('build', 'error', EXIT_ENV, **extra)
+        return summary('build', 'ok', EXIT_OK, **extra)
     if args.config not in CONFIGS:
         log(f"unknown config '{args.config}', expected one of {', '.join(CONFIGS)}")
         return summary("build", "usage-error", 5)
@@ -98,9 +152,10 @@ def main(args):
         for config in WORKSPACE_CONFIGS:
             code, details = build(config, refresh_stale=True)
             if code or details.get('warnings'):
-                return summary('build', 'failed', code or 2, **details)
-        return summary('build', 'ok', EXIT_OK, **package_sdk(REPO))
+                return summary('build', 'failed', code or 2, **extra, **details)
+        return summary('build', 'ok', EXIT_OK, **extra, **package_sdk(REPO))
     code, details = build(args.config, args.target)
+    details.update(extra)
     if code == EXIT_OK and details["warnings"] > 0:
         log(f"build produced {details['warnings']} warnings; engine code must be warning-free")
         return summary("build", "warnings", 2, **details)

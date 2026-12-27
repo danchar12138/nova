@@ -12,6 +12,7 @@ import { PostEffect, type PostContext } from "../post";
  * The sensor width is taken from the camera's field of view by default (`useCameraFov`), so the blur matches what the projection shows;
  * set it to false to use `renderer.physicalCamera.sensorWidth` with the camera's own focal length instead.
  *
+ * @effect 保留焦平面附近的清晰细节，使远处背景和近处前景虚化。Keep the subject in focus while blurring the foreground and background.
  * @example
  * ```ts
  * const renderer = new Renderer();

@@ -13,7 +13,9 @@
 import { native } from "nova-native";
 import type { CrowdAgentDesc, CrowdAgentState, NavBuildDesc, NavBuildResult } from "nova-native";
 import type { Vec3 } from "./physics";
-import { Mesh, Object3D } from "./scene";
+import { InstancedMesh, Mesh, type BufferGeometry, Object3D } from "./scene";
+import type { Matrix4 } from "./math";
+import { NovaError } from "./errors";
 
 /** World-space XYZ in metres and three indices per triangle. Accepts float32 vertex and uint32 index views or number arrays. */
 export interface TriangleSoup {
@@ -24,39 +26,66 @@ export interface TriangleSoup {
 /** Options of `NavMesh.build` (besides the geometry). */
 export type NavOptions = Omit<NavBuildDesc, "vertices" | "indices">;
 
-/**
- * Collects the triangles of every Mesh under `objects` in world space. Objects whose `userData.navigable === false` are skipped.
- *
- * @example
- * const soup = collectTriangles([ground, walls]);   // world space vertices and indices of every mesh below
- * const nav = NavMesh.build(soup);
+/** One contribution to a navigation bake. The world matrix is detached. Geometry is shared until replaced. */
+export interface NavSource {
+    geometry: BufferGeometry;
+    world: Matrix4;
+}
+
+/** Enumerate active mesh instances with current ancestor transforms, skipping non-navigable subtrees.
+ * Edit or filter the results before {@link collectTriangles}. Instance slots refer to this traversal only.
+ * @effect 独立筛选或替换参与寻路计算的实例几何。Filter or replace individual mesh instances before building walkable surfaces.
  */
-export function collectTriangles(objects: Object3D[]): { vertices: number[]; indices: number[] } {
-    const vertices: number[] = [];
-    const indices: number[] = [];
-    const visit = (o: Object3D): void => {
-        if (o.userData["navigable"] === false) return;
-        const mesh = o as Mesh;
-        if (mesh.isMesh) {
-            o.updateMatrixWorld(true);
-            const e = o.matrixWorld.elements;
-            const position = mesh.geometry.attributes.position;
-            if (position) {
-                const base = vertices.length / 3;
-                const a = position.array;
-                const s = position.itemSize;
-                for (let i = 0; i < position.count; i++) {
-                    const x = a[i * s]!, y = a[i * s + 1]!, z = a[i * s + 2]!;
-                    vertices.push(e[0]! * x + e[4]! * y + e[8]! * z + e[12]!, e[1]! * x + e[5]! * y + e[9]! * z + e[13]!, e[2]! * x + e[6]! * y + e[10]! * z + e[14]!);
-                }
-                const index = mesh.geometry.index;
-                const count = mesh.geometry.indexCount;
-                for (let i = 0; i < count; i++) indices.push(base + (index ? index.array[i]! : i));
+export function* navigationSources(objects: Iterable<Object3D>): Generator<NavSource & { mesh: Mesh; instance?: number }> {
+    function* visit(object: Object3D, root: boolean): ReturnType<typeof navigationSources> {
+        if (object.userData["navigable"] === false) return;
+        object.updateWorldMatrix(root, false);
+        if (object instanceof InstancedMesh) {
+            for (let instance = 0; instance < object.count; instance++) {
+                const world = object.getMatrixAt(instance).premultiply(object.matrixWorld);
+                yield { mesh: object, instance, world, geometry: object.geometry };
             }
+        } else if (object instanceof Mesh) {
+            yield { mesh: object, world: object.matrixWorld.clone(), geometry: object.geometry };
         }
-        for (const child of o.children) visit(child);
-    };
-    for (const o of objects) visit(o);
+        for (const child of object.children) yield* visit(child, false);
+    }
+    for (const root of objects) yield* visit(root, true);
+}
+
+/** Collect world-space triangles from scene roots or edited {@link navigationSources}. Reflections preserve
+ * the original front side. Use the same soup for {@link NavMesh.build} or {@link NavMesh.rebuild}.
+ * @example const soup = collectTriangles([...navigationSources(roots)].filter(s => s.mesh !== excluded));
+ */
+export function collectTriangles(objects: Iterable<Object3D | NavSource>): { vertices: number[]; indices: number[] } {
+    const vertices: number[] = [], indices: number[] = [];
+    function append({geometry, world}: NavSource): void {
+        const p = geometry.attributes.position, index = geometry.index;
+        if (!p && !geometry.indexCount) return;
+        if (!p || p.itemSize !== 3 || geometry.indexCount % 3 || (index && index.itemSize !== 1))
+            throw new NovaError("NV-NAV-0001", "expected XYZ positions and triangle triples per navigation source");
+        const base = vertices.length / 3, e = world.elements;
+        for (let i = 0; i < p.count; i++) {
+            const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+            const wx = e[0]*x + e[4]*y + e[8]*z + e[12], wy = e[1]*x + e[5]*y + e[9]*z + e[13], wz = e[2]*x + e[6]*y + e[10]*z + e[14];
+            if (!Number.isFinite(Math.fround(wx)) || !Number.isFinite(Math.fround(wy)) || !Number.isFinite(Math.fround(wz)))
+                throw new NovaError("NV-NAV-0001", `navigation source vertex ${i} exceeds finite float32 world coordinates`);
+            vertices.push(wx,wy,wz);
+        }
+        const mirrored = world.determinant() < 0;
+        function at(i: number): number {
+            const vertex = index ? index.array[i] : i;
+            if (!Number.isInteger(vertex) || vertex < 0 || vertex >= p.count)
+                throw new NovaError("NV-NAV-0001", `navigation source index ${i} refers to missing vertex ${vertex}`);
+            return base + vertex;
+        }
+        for (let i = 0; i < geometry.indexCount; i += 3)
+            indices.push(at(i), at(i + (mirrored ? 2 : 1)), at(i + (mirrored ? 1 : 2)));
+    }
+    for (const item of objects) {
+        if (item instanceof Object3D) for (const source of navigationSources([item])) append(source);
+        else append(item);
+    }
     return { vertices, indices };
 }
 
@@ -73,7 +102,7 @@ export type NavObstacle =
 
 /** Result of `NavMesh.findPath`. */
 export interface Path {
-    /** False when there is no connection or an end is off the mesh. */
+    /** True for both complete and partial routes. False when snapping or routing failed. */
     found: boolean;
     /** True when the path only leads to the closest reachable point to the target. */
     partial: boolean;
@@ -81,6 +110,11 @@ export interface Path {
     points: Vec3[];
     /** Length along the path in metres. */
     length: number;
+}
+
+// Detour filters candidate polygon bounds. The closest point on a diagonal can still be outside the box.
+function within(point: Vec3, snap: Vec3, extents: Vec3): boolean {
+    return snap.every((x,i) => Math.abs(x - Math.fround(point[i])) <= Math.fround(extents[i]));
 }
 
 /** A baked navigation mesh (导航网格) of walkable surfaces. Use {@link NavMesh.findPath} for routes. */
@@ -102,7 +136,7 @@ export class NavMesh {
     }
 
     /** Bakes a mesh from the meshes under `objects` (see `collectTriangles`). */
-    static fromObjects(objects: Object3D[], options: NavOptions = {}): NavMesh {
+    static fromObjects(objects: Iterable<Object3D | NavSource>, options: NavOptions = {}): NavMesh {
         return NavMesh.build(collectTriangles(objects), options);
     }
 
@@ -136,23 +170,31 @@ export class NavMesh {
         native.navRemoveObstacle(this.id, id);
     }
 
-    /** Find a route to walk on the baked mesh (寻路、绕开障碍物), with points, length and partial status. Each end is snapped to the mesh within `extents` (default 2 x 4 x 2 m). */
+    /** Find a route to walk on the baked mesh (寻路、绕开障碍物), with points, length and partial status. Each end is snapped to the mesh within `extents` (default 2 x 4 x 2 m).
+     * @effect 从起点到目的地规划绕开挡路区域的可行路线，不驱动角色移动。Find a walkable detour around obstacles to a destination.
+     */
     findPath(start: Vec3, end: Vec3, extents: Vec3 = [2, 4, 2]): Path {
         const p = native.navFindPath(this.id, start, end, extents);
         const flat = p.points ?? [];
         const points: Vec3[] = [];
         for (let i = 0; i + 2 < flat.length; i += 3) points.push([flat[i]!, flat[i + 1]!, flat[i + 2]!]);
-        return { found: p.found ?? false, partial: p.partial ?? false, points, length: p.length ?? 0 };
+        // A partial route ends at a reachable boundary, so only a separate query can verify the target snap.
+        if (!p.found || !points.length || !within(start,points[0],extents) ||
+            (p.partial ? !this.nearest(end,extents) : !within(end,points[points.length-1],extents)))
+            return { found: false, partial: false, points: [], length: 0 };
+        return { found: true, partial: p.partial ?? false, points, length: p.length ?? 0 };
     }
 
     /** Snap to the nearest walkable point on the navigation mesh (吸附到最近的可行走地面). Return null if nothing lies within `extents` of `point`. */
     nearest(point: Vec3, extents: Vec3 = [2, 4, 2]): Vec3 | null {
         const r = native.navNearestPoint(this.id, point, extents);
-        return r.found ? (r.point as Vec3) : null;
+        return r.found && r.point && within(point,r.point,extents) ? r.point : null;
     }
 
-    /** Walks a straight line on the mesh: `hit` is true when the line leaves the walkable area, `point` is where it stops. */
+    /** Walks a straight line on the mesh. `hit` is true when the line leaves the walkable area, `point` is where it stops.
+     * Uses one nearest-point query to reject an off-mesh start with NV-NAV-0001 before testing the line. */
     raycast(start: Vec3, end: Vec3, extents: Vec3 = [2, 4, 2]): { hit: boolean; point: Vec3 } {
+        if (!this.nearest(start,extents)) throw new NovaError("NV-NAV-0001", "no walkable ray start within extents");
         const r = native.navRaycast(this.id, start, end, extents);
         return { hit: r.hit ?? false, point: (r.point ?? end) as Vec3 };
     }

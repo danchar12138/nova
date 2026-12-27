@@ -5,7 +5,10 @@ import { Spherical, Vector3 } from "./math";
 import type { Camera } from "./scene/camera";
 import { input } from "./input";
 
-/** Orbit, pan and dolly a camera around `target` with the mouse (angles in radians, distances in meters). Call `update()` once per frame. */
+/** Orbit, pan and dolly a camera around `target` with the mouse (angles in radians, distances in meters). Call `update()` once per frame.
+ *
+ * @effect 左键拖动可绕目标旋转视角，右键拖动可平移视角，滚轮可拉近或推远镜头。Dragging with the left button orbits the target, dragging with the right pans the view, and scrolling moves the camera closer or farther away.
+ */
 export class OrbitControls {
     enabled = true;
     target = new Vector3();

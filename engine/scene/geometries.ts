@@ -44,7 +44,9 @@ class Builder {
     }
 }
 
-/** An axis-aligned box centered at the origin. */
+/** An axis-aligned box centered at the origin.
+ * @effect 按长宽高生成六面的长方体。Create a rectangular solid with six faces.
+ */
 export class BoxGeometry extends BufferGeometry {
     constructor(public width = 1, public height = 1, public depth = 1, public widthSegments = 1, public heightSegments = 1, public depthSegments = 1) {
         super();
@@ -89,10 +91,13 @@ export class BoxGeometry extends BufferGeometry {
     }
 }
 
-/** An XY rectangle facing +Z, top edge V=1. For top-row-first images use `PlaneGeometry.image`. */
+/** An XY rectangle facing +Z, top edge V=1. For top-row-first images use `PlaneGeometry.image`.
+ * @effect 按宽度和高度生成扁平长方形，用作平面网格。Create a flat rectangle with the specified width and height.
+ */
 export class PlaneGeometry extends BufferGeometry {
     /** A +Z-facing rectangle in metres with (0,0) at the top left as viewed from +Z.
      * Use with an unflipped TextureLoader image or top-row-first DataTexture. The back still reads mirrored.
+     * @effect 将图片贴在矩形正面，左上角为原点，避免上下颠倒。Display an upright image on a rectangle using top-left texture coordinates.
      * @example const panel = new Mesh(PlaneGeometry.image(2, 1), new MeshBasicMaterial({ map }));
      */
     static image(width = 1, height = 1): PlaneGeometry {
@@ -118,7 +123,9 @@ export class PlaneGeometry extends BufferGeometry {
     }
 }
 
-/** A UV sphere (poles on the Y axis). */
+/** A UV sphere (poles on the Y axis).
+ * @effect 按半径与经纬分段生成球面。Build a sphere with adjustable latitude and longitude divisions.
+ */
 export class SphereGeometry extends BufferGeometry {
     constructor(public radius = 1, public widthSegments = 32, public heightSegments = 16, phiStart = 0, phiLength = Math.PI * 2, thetaStart = 0, thetaLength = Math.PI) {
         super();
@@ -150,7 +157,9 @@ export class SphereGeometry extends BufferGeometry {
     }
 }
 
-/** A cylinder along the Y axis (different top and bottom radii give a cone frustum). */
+/** A cylinder along the Y axis (different top and bottom radii give a cone frustum).
+ * @effect 两端半径不同会得到渐缩的圆柱。Unequal radii taper the cylinder along its axis.
+ */
 export class CylinderGeometry extends BufferGeometry {
     constructor(public radiusTop = 1, public radiusBottom = 1, public height = 1, public radialSegments = 32, public heightSegments = 1, public openEnded = false, thetaStart = 0, thetaLength = Math.PI * 2) {
         super();
@@ -265,7 +274,9 @@ export class CapsuleGeometry extends BufferGeometry {
     }
 }
 
-/** A flat disc in the XY plane facing +Z. */
+/** A flat disc in the XY plane facing +Z.
+ * @effect 生成填满内部的圆盘，增加分段让轮廓更平滑。Create a filled disc with a polygonal outline.
+ */
 export class CircleGeometry extends BufferGeometry {
     constructor(public radius = 1, public segments = 32, thetaStart = 0, thetaLength = Math.PI * 2) {
         super();
@@ -283,7 +294,9 @@ export class CircleGeometry extends BufferGeometry {
     }
 }
 
-/** A flat ring (annulus) in the XY plane facing +Z. */
+/** A flat ring (annulus) in the XY plane facing +Z.
+ * @effect 从内半径到外半径生成中间留空的圆环。Form a flat ring with an open center.
+ */
 export class RingGeometry extends BufferGeometry {
     constructor(public innerRadius = 0.5, public outerRadius = 1, public thetaSegments = 32, public phiSegments = 1, thetaStart = 0, thetaLength = Math.PI * 2) {
         super();

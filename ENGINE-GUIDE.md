@@ -6,14 +6,14 @@
 
 ## 工作区入口
 
-在根目录用 `.\nova.cmd`，下文简写为 `nova`。`project/` 是你的项目，`nova/` 是可编辑的引擎。先读 `project/ENGINE-GUIDE.md` 和用户原始需求。`nova api map` 看能力地图，`nova api discover "需求原话"` 关联实现与验证，长任务用 `--task 需求.md`。`nova check` 检查，`nova run` 运行。候选供选择，也可以自己实现。按实际音画与操作自审，标明未验项。
+在根目录用 `.\nova.cmd`，下文简写为 `nova`。`project/` 是你的项目，`nova/` 是可编辑的引擎。先读 `project/ENGINE-GUIDE.md` 和用户原始需求。`nova api map` 看能力地图，`nova api discover "需求原话"` 关联实现与验证，长任务用 `--task 需求.md`。`nova check` 检查，`nova run` 运行。`via=effect` 是按结果推测的候选，`alignment` 对照原话与声明，`unresolved_clauses` 提醒尚无证据的片段。`next.connected` 可追查同一类型的输入和返回值，仍需核对单位与资源生命周期。按实际音画与操作自审，标明未验项。
 
 ## 从空白项目开始
 
 - 开发仓库用 `nova new --workspace 目录` 从干净提交或发行快照创建工作区，或用 `nova new 目录` 只建空项目。项目内也可调用 `..\runtime\nova.cmd`。单项目用对应引擎的启动器。工作区没有权限隔离。
 - `workspace.json` 记录创建来源，`nova doctor --json` 核对当前程序。SDK 提供预编译程序。要改 C++，克隆对应提交的引擎仓库执行 `nova build`，或将其 `third_party/vendor/` 补入 `nova/third_party/vendor/` 后按 `rebuild_args` 重建。游戏 Git 跟踪项目、引擎源码与来源。`nova new --export 目标.zip` 导出整个离线工作区，单独克隆后从匹配 SDK 执行 `nova new --restore 工作区路径`。`engine/prelude.js`、TS 和 Slang 可直接编辑并重新运行。`run` 结果的 `script.loaded` 记录实际执行的启动脚本和应用脚本指纹。`NOVA_HINTS=off` 可静默任务提示，`api discover` 随时可查。
 - 先核对用户原话、`nova.json`、`tsconfig.json` 和实际入口。当前目录有 `nova.json` 时，`check`、`run`、`record` 等可省略项目路径。先实现一个需求可见的结果，检查真实输出，再决定下一步。
-- `nova --help --json` 列出当前环境可用工具。`nova 命令 -h` 查参数，加 `--json` 获取结构化帮助。可将 `help_args`、`next` 中的各项或 `lookup_args` 参数数组直接交给启动器。`nova run input -h` 给出回放结构与可运行输入。支持后台运行的命令可加 `--async`。`nova job list` 找回近期任务，复用 `status_args` 或 `wait_args` 取进度与结果。
+- `nova --help --json` 列出当前环境可用工具。`nova 命令 -h` 查参数，加 `--json` 获取结构化帮助。可将 `help_args`、`next` 中的各项或 `lookup_args` 参数数组直接交给启动器。`nova run input -h` 给出回放结构与可运行输入。`run` 等命令可加 `--async` 在后台执行。`nova job list` 找回近期任务，复用 `status_args` 或 `wait_args` 取进度与结果。
 
 ## 就地发现和接管
 

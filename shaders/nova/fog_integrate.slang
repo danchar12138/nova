@@ -6,7 +6,10 @@ import nova.fogdata;
 
 struct Params
 {
-    DescriptorHandle<StructuredBuffer<FogParams>> fog;
+    float2 interval;
+    float2 focal;
+    float4 projection;
+    uint3 grid;
     DescriptorHandle<Texture3D<float4>> volume;
     DescriptorHandle<RWTexture3D<float4>> output;
 };
@@ -16,8 +19,11 @@ ConstantBuffer<Params> p : register(b0);
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
-    FogParams fp = p.fog[0];
-    uint3 size = uint3(fp.size.xyz);
+    FogParams fp = (FogParams)0;
+    fp.range.xy = p.interval;
+    fp.view.xy = p.focal;
+    fp.projection = p.projection;
+    uint3 size = p.grid;
     if (id.x >= size.x || id.y >= size.y)
         return;
     Texture3D<float4> volume = p.volume;

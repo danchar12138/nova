@@ -11,6 +11,7 @@ import type { Texture } from "./texture";
  *
  * Decals are a raster feature: the reference path tracer (`renderer.mode = "reference"`) does not draw them.
  *
+ * @effect 把图案投射到地面或墙上留下印迹，不修改原物体的网格。Project a mark onto a floor or wall without editing its mesh.
  * @example
  * const hole = new Decal({ map: bulletTexture, normalMap: bulletNormal, width: 0.3, height: 0.3, depth: 0.4 });
  * hole.position.copy(hit.point);

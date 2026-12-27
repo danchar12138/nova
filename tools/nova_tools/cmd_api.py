@@ -196,7 +196,8 @@ def command_parser(mode=''):
         if mode == 'discover':
             p.add_argument('words', nargs='*', metavar='TEXT', help='inline requirements instead of a file')
             p.add_argument('--text', metavar='TEXT', help='inline requirements, e.g. "导入模型，添加体积雾并截图"')
-            p.add_argument('--task', type=Path, metavar='FILE', help='local UTF-8 requirements, one intent per line or sentence')
+            p.add_argument('--task', type=Path, metavar='FILE', help='local UTF-8 requirements. Clauses can describe separate effects')
+            p.add_argument('--evaluate', type=Path, metavar='JSON', help='measure top-5 retrieval on an external array of {text, expected:[[equivalent names], ...]}. Empty expected means no candidates. No game execution or quality score.')
         return p
     p.add_argument('words', nargs='+' if mode else '*', metavar='SYMBOL' if mode != 'search' else 'WORD')
     if mode == 'search':
@@ -233,9 +234,9 @@ def main(args):
         opts.pop('json', None)
         if mode == 'discover':
             words, text, path = opts['words'], opts['text'], opts['task']
-            if sum((bool(words), text is not None, path is not None)) != 1:
-                raise ValueError('provide exactly one of TEXT, --text TEXT or --task FILE')
-            if path is None:
+            if sum((bool(words), text is not None, path is not None, opts['evaluate'] is not None)) != 1:
+                raise ValueError('provide exactly one of TEXT, --text TEXT, --task FILE or --evaluate JSON')
+            if path is None and opts['evaluate'] is None:
                 text = ' '.join(words) if words else text
                 if not text.strip():
                     raise ValueError('expected nonempty task text')
@@ -243,6 +244,9 @@ def main(args):
             try:
                 if mode == 'map':
                     result = capability_map()
+                elif opts['evaluate'] is not None:
+                    from .api_discovery import evaluate
+                    result = evaluate(opts['evaluate'], typescript_lookup)
                 elif path is not None:
                     result = discover_task(path)
                 else:
@@ -281,6 +285,7 @@ def main(args):
     try:
         if source:
             from .api_sources import evidence, source_project
+            options["outcomes"] = True
             directory = source_project(project, live)
             if directory and expand:
                 options['project'] = str(directory)
@@ -302,6 +307,8 @@ def main(args):
             result.update(usage=USAGE, tools='nova --help --json', runtime='nova ctl list',
                           example='nova api --module scene', guide='ENGINE-GUIDE.md',
                           expand='nova api --module NAME | --members SYMBOL | SYMBOL | map | discover TEXT | discover --task FILE | search WORDS [--source|--live] | batch SYMBOL ...')
+        if (result.get('effects') or result.get('alternatives')) and not result['total']:
+            result['status'] = 'suggestions'
         if result.get('match_type') == 'ambiguous':
             result['status'] = 'ambiguous'
         elif result.get('total') == 0 and result.get('semantic', {}).get('suggestions'):
@@ -323,7 +330,7 @@ def main(args):
             if not result['ranked']:
                 result['status'] = 'no-match'
             result['matches'] = result.pop('ranked')
-            for field in ('tokens','typescript_version','modules','semantic'):
+            for field in ('tokens','typescript_version','modules','semantic','effects','alternatives'):
                 result.pop(field, None)
         status = result.pop('status', 'no-match' if result.get('total') == 0 else 'partial' if result.get('partial') else 'ok')
         return summary('api', status, 0, **result)

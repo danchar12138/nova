@@ -1,3 +1,4 @@
+import { LinearDepth } from "./depth";
 // Screen space ambient occlusion with bent normals (GTAO). Runs between the visibility pass and the lighting pass; the
 // lighting multiplies the diffuse and specular ambient terms with it. Shaders: gtao_depth, gtao, gtao_blur.
 import { applyRenderSettings } from "./settings";
@@ -11,6 +12,7 @@ import {
  * Ambient occlusion for {@link Renderer.ao} or a project-owned depth texture via {@link AmbientOcclusion.fromLinearDepth}.
  * The renderer selects screen-space or traced visibility. A custom dispatch is explicit, independent of enabled and intensity.
  *
+ * @effect 附近表面挡住环境光时，凹槽和接触处变暗。Darken creases and contact areas where nearby surfaces block ambient light.
  * @example
  * renderer.ao.radius = 2;       // metres
  * renderer.ao.intensity = 1.2;
@@ -52,7 +54,7 @@ export class AmbientOcclusion {
         this.validateSampling();
     }
 
-    private depthPipeline: ComputePipeline | null = null;
+    private readonly depthPass = new LinearDepth();
     private tracePipeline: ComputePipeline | null = null;
     private blurPipeline: ComputePipeline | null = null;
     private linear: GpuTexture | null = null;
@@ -134,9 +136,7 @@ export class AmbientOcclusion {
         if (size[0] !== depth.width || size[1] !== depth.height)
             throw new NovaError("NV-RENDER-0001", "AO size must match the depth texture");
         this.prepare(size);
-        this.depthPipeline ??= createComputePipeline({ file: "nova/gtao_depth.slang", entry: "main", name: "nova gtao depth" });
-        const dims: [number, number] = [size[0], size[1]];
-        this.depthPipeline.dispatchThreads({ frame, depth, output: this.linear!.uav, size: dims }, dims);
+        this.depthPass.run(depth, frame, this.linear!);
         if (!occlusion) {
             // Only the linear depth is wanted (contact shadows): leave it readable as a shader resource.
             this.touch ??= createComputePipeline({ file: "nova/touch.slang", entry: "main", name: "nova touch" });
@@ -161,8 +161,9 @@ export class AmbientOcclusion {
 
     dispose(): void {
         this.releaseTargets();
-        for (const p of [this.depthPipeline, this.tracePipeline, this.blurPipeline, this.touch]) p?.dispose();
-        this.depthPipeline = this.tracePipeline = this.blurPipeline = this.touch = null;
+        this.depthPass.dispose();
+        for (const p of [this.tracePipeline, this.blurPipeline, this.touch]) p?.dispose();
+        this.tracePipeline = this.blurPipeline = this.touch = null;
     }
 
     private releaseTargets(): void {

@@ -81,11 +81,58 @@ function apiHint(d) {
     }
     return hint;
 }
-const findings = (program ? ts.getPreEmitDiagnostics(program) : errors).map(d => ({
-    ...location(d.file, d.start), severity: ts.DiagnosticCategory[d.category].toLowerCase(),
-    code: `TS${d.code}`, message: ts.flattenDiagnosticMessageText(d.messageText, "\n"),
-    api: inspect ? apiHint(d) : undefined,
-}));
+
+// Spelling distance can turn a depth abbreviation into a color format. Only suggest an
+// exact expansion present in the expected union from the engine's generated contract.
+function gpuFormatHint(d) {
+    if (![2820, 2322, 2769].includes(d.code) || !d.file || d.start === undefined || novaPath(d.file)) return;
+    const site = enclosing(d.file, d.start, n => ts.isPropertyAssignment(n) || ts.isVariableDeclaration(n) ||
+        (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken) ||
+        (ts.isStringLiteralLike(n) && n.parent.name !== n));
+    if (!site) return;
+    const value = ts.isBinaryExpression(site) ? site.right : site.initializer ?? site;
+    if (!ts.isStringLiteralLike(value) || !/^d\d/.test(value.text)) return;
+    let expected = checker.getContextualType(value);
+    if (d.code === 2769) {
+        // The first createTexture overload can contextualize the value as undefined.
+        // Require the engine overload and the compiler's actual expected-property declaration.
+        if (!ts.isPropertyAssignment(site) || site.name.getStart() !== d.start || site.name.text !== "format") return;
+        const call = site.parent.parent;
+        if (!ts.isCallExpression(call) || call.arguments[0] !== site.parent) return;
+        const signatures = checker.getTypeAtLocation(call.expression).getCallSignatures();
+        if (!signatures.length || !signatures.every(sig => {
+            const decl = sig.getDeclaration();
+            return decl?.name?.getText() === "createTexture" && novaPath(decl.getSourceFile()) === "engine/gpu.ts";
+        })) return;
+        const ref = d.relatedInformation?.find(r => r.code === 6500 && r.file &&
+            novaPath(r.file) === "engine/bindings/generated/nova-native.d.ts");
+        const field = ref && enclosing(ref.file, ref.start, ts.isPropertySignature);
+        if (field?.name.getText() !== "format" || field.name.getStart() !== ref.start) return;
+        expected = checker.getTypeAtLocation(field);
+    }
+    const decl = expected && checker.getNonNullableType(expected).aliasSymbol?.declarations?.[0];
+    if (!decl || !ts.isTypeAliasDeclaration(decl) || !ts.isUnionTypeNode(decl.type) ||
+        !["GpuTextureFormat", "GpuDepthFormat"].includes(decl.name.text) ||
+        novaPath(decl.getSourceFile()) !== "engine/bindings/generated/gpu-contract.ts") return;
+    const match = decl.type.types.find(t => ts.isLiteralTypeNode(t) && ts.isStringLiteral(t.literal) &&
+        t.literal.text === "depth" + value.text.slice(1));
+    if (!match) return;
+    const file = decl.getSourceFile();
+    return { ...location(file, match.getStart()), file: novaPath(file), name: decl.name.text,
+        lookup_args: ["api", decl.name.text], candidate: true, value: match.literal.text };
+}
+
+const findings = (program ? ts.getPreEmitDiagnostics(program) : errors).map(d => {
+    let message = ts.flattenDiagnosticMessageText(d.messageText, "\n");
+    const format = inspect && gpuFormatHint(d);
+    if (format) {
+        // Preserve the original type mismatch and every overload in the diagnostic chain.
+        message = message.replace(/ Did you mean '"[^"\n]+"'\?$/, "");
+        message += ` For depth, ${format.name} accepts "${format.value}".`;
+    }
+    return { ...location(d.file, d.start), severity: ts.DiagnosticCategory[d.category].toLowerCase(),
+        code: `TS${d.code}`, message, api: inspect ? format ?? apiHint(d) : undefined };
+});
 
 function inspectText(file) {
     function visit(node) {

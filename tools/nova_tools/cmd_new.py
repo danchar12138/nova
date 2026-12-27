@@ -39,12 +39,13 @@ def command_parser():
     p.add_argument('directory')
     p.add_argument('--name')
     if LOCAL_TOOLS:
-        p.add_argument('--export', action='store_true', help='write a complete portable ZIP including workspace Git, project, runtime and offline inputs')
+        p.add_argument('--export', action='store_true', help='移交整个可编辑工作区。Write a complete portable ZIP including workspace Git, project, runtime and offline inputs')
     else:
-        p.add_argument('--workspace', action='store_true', help='create an independent workspace from this verified SDK or clean source checkout')
+        p.add_argument('--workspace', action='store_true', help='创建可移交给另一台电脑继续编辑和运行的独立工作区。Create from a verified SDK or clean checkout. With verified Dev, build missing Shipping runtime targets automatically')
+        p.add_argument('--no-build', action='store_true', help='require existing verified builds for --workspace')
         p.add_argument('--from-workspace', metavar='OLD', help='copy project and non-overlapping engine source edits, leave OLD untouched')
         p.add_argument('--restore', action='store_true', help='restore missing offline inputs in a matching workspace from this SDK')
-        p.add_argument('--preview', action='store_true', help='check the staged workspace and report edits without publishing')
+        p.add_argument('--preview', action='store_true', help='check and report edits without building or publishing')
     return p
 
 
@@ -61,15 +62,15 @@ def main(args):
         from .release import export_workspace
         return summary('new', 'ok', 0, **export_workspace(REPO.parent, Path(opts.directory).resolve()))
     if getattr(opts, 'restore', False):
-        if opts.workspace or opts.from_workspace or opts.preview or opts.name:
+        if opts.workspace or opts.from_workspace or opts.preview or opts.no_build or opts.name:
             raise ValueError('--restore only takes an existing workspace path')
         from .release import repair
         return summary('new', 'ok', 0, restored=repair(REPO, Path(opts.directory).resolve()))
     if getattr(opts, 'workspace', False):
         from .cmd_workspace import main as workspace
         return workspace(opts)
-    if any(getattr(opts,k,None) for k in ('from_workspace','preview')):
-        return summary('new','usage-error',EXIT_USAGE,message='migration and preview require --workspace')
+    if any(getattr(opts,k,None) for k in ('from_workspace','preview','no_build')):
+        return summary('new','usage-error',EXIT_USAGE,message='--from-workspace, --preview and --no-build require --workspace')
     template, target, name = 'blank', opts.directory, opts.name
     try:
         created = instantiate(template, target, name)

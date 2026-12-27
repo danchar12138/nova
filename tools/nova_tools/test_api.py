@@ -213,6 +213,36 @@ class SourceEvidenceTests(unittest.TestCase):
 
 
 class TaskDiscoveryTests(unittest.TestCase):
+    def test_effect_discovery_preserves_other_goals_and_uncovered_text(self):
+        from .api_discovery import discover_content
+        text = '自动从多个机位截图，空气中的微粒散射光线，QZXQZXQZX'
+        data = discover_content(text.encode(), '<inline>', cmd_api.typescript_lookup)
+        names = {c['name'] for row in data['items'] for c in row['implementation']}
+        self.assertTrue({'shots', 'VolumetricFog'} <= names, names)
+        self.assertIn({'text': 'QZXQZXQZX', 'line': 1}, data['unresolved_clauses'])
+        self.assertEqual(data['status'], 'partial')
+        row = next(i for i in data['items'] if i.get('via') == 'effect')
+        self.assertTrue(all(a in row['text'].lower() and b in row['effect'].lower() for a,b in row['alignment']))
+        self.assertEqual(row['status'], 'approximate')
+
+    def test_external_evaluation_keeps_expected_names_out_of_lookup(self):
+        from .api_discovery import evaluate
+        calls = []
+        def run(queries, **options):
+            calls.extend(queries)
+            return cmd_api.typescript_lookup(queries, **options)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'set.json'
+            path.write_text(json.dumps([{'text':'NavMesh.findPath', 'expected':[['Absent', 'NavMesh.findPath'], ['Wrong']]},
+                                        {'text':'NV-UNKNOWN-9999', 'expected':[]}]), encoding='utf8')
+            stats = evaluate(path, run)
+            self.assertEqual(calls, ['search NavMesh.findPath', 'search NV-UNKNOWN-9999'])
+            self.assertEqual((stats['hits'],stats['goals'],stats['complete'],stats['negatives'],stats['false_positives']), (1,2,0,1,0))
+            for bad in ([], [{}], [{'text':'q','expected':['bad']}], [{'text':'q','expected':[[]]}]):
+                path.write_text(json.dumps(bad), encoding='utf8')
+                with self.assertRaises(ValueError):
+                    evaluate(path, run)
+
     def test_discover_accepts_inline_multicapability_requirements(self):
         request = '\u5bfc\u5165 glTF \u6a21\u578b\uff0c\u8ba9\u89d2\u8272\u81ea\u52a8\u5bfb\u8def\u5e76\u5904\u7406\u7269\u7406\u78b0\u649e\uff0c\u6dfb\u52a0\u4f53\u79ef\u96fe\u3001UI \u548c\u97f3\u9891\uff0c\u8fd0\u884c\u540e\u622a\u56fe\u5e76\u6d4b\u91cf\u6027\u80fd\u3002'
         output = io.StringIO()
@@ -766,6 +796,27 @@ export function size(value: Implementation): Implementation { return value; }
         patcher = patch.object(cmd_api, "REPO", self.root)
         patcher.start()
         self.addCleanup(patcher.stop)
+
+    def test_effects_and_signature_links_follow_live_symbols(self):
+        path = self.root / 'engine/index.ts'
+        path.write_text("""export interface Payload { value:number }
+/** Measure.
+ * @effect 采集独立测量结果。Collect independent measured values.
+ * @example const result = sample();
+ */
+export function sample(): Payload { return {value:1}; }
+export function accept(value: Partial<Payload>): void {}
+/** @internal */ export function hidden(value: Payload): void {}
+""", encoding='utf8')
+        match, = lookup('sample')['matches']
+        self.assertEqual(match['next']['connected'], ['api','batch','accept'])
+        self.assertIn('采集',match['effect'])
+        self.assertIn('@example',match['doc'])
+        with patch.object(cmd_api,'discovery_rows',return_value=[]), patch.dict(os.environ,NOVA_API_MODEL='off'):
+            result = cmd_api.typescript_lookup('search 采集独立测量结果', outcomes=True)
+            self.assertEqual(result['effects'][0]['name'], 'sample')
+            path.write_text('export const replacement = 1;', encoding='utf8')
+            self.assertFalse(cmd_api.typescript_lookup('search 采集独立测量结果', outcomes=True).get('effects'))
 
     def test_method_overloads_exclude_the_implementation_signature(self):
         result = lookup("Sample.use")

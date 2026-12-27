@@ -45,6 +45,7 @@ function reloadTexture(t: Texture, url: string, srgb: boolean, compress: Compres
  * Images of at least 256 x 256 texels whose sides are multiples of 4 are cooked to BC7 (a quarter of the memory, the mips included;
  * cached under `.nova/cache` by content hash); set `compress = false` to keep RGBA8 (for example to pass the result directly to {@link encodePng}).
  *
+ * @effect 把载入的图片用作物体的颜色贴图后，图片上的图案会出现在物体表面。Using the loaded image as a color map puts its pattern on the surface of the object.
  * @example
  * const loader = new TextureLoader();
  * const albedo = loader.load("textures/brick.png");     // BC7 sRGB when the image is large enough
@@ -130,6 +131,7 @@ export function compressTexture(texture: Texture, options: CompressTextureOption
 /**
  * Loads a Radiance `.hdr` image as an equirectangular environment map (RGBA32F, linear).
  *
+ * @effect 把载入的全景图用于环境照明时，图中的亮区会从对应方向照亮物体。When the loaded panorama lights the scene, its bright regions illuminate objects from the corresponding directions.
  * @example
  * scene.environment = new HDRLoader().load("env/studio.hdr");
  */

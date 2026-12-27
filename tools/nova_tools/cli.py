@@ -28,12 +28,12 @@ TOOLS = {
     'test': 'Run TypeScript or golden image tests',
     'review': 'Measure project diagnostics',
     'trial': 'Record and audit project evidence; brief manages optional task input',
-    'package': 'Build, verify, audit or diagnose a Windows distribution (打包、导出、发布)',
+    'package': 'Build, verify, audit or diagnose a Windows distribution (将游戏打包发布给玩家运行)',
     'job': 'Start, list or retrieve background jobs',
 }
 PASSTHROUGH = tuple(TOOLS)
 SUBTOOLS = {('package', 'audit'): 'audit', ('package', 'crash'): 'crash', ('trial', 'brief'): 'brief'}
-PROJECT = set(BACKGROUND) | {'run', 'sim', 'cinema'}
+PROJECT = set(BACKGROUND) | {'sim', 'cinema'}
 RUNTIME = {'run', 'record', 'bench', 'review', 'sim'}
 SCOPE = 'All checks provide technical and engineering diagnostics. The working model judges product quality from the request and actual output.'
 
@@ -81,7 +81,9 @@ def build_parser():
 
     p = register("build", help="build the engine and tools")
     if not LOCAL_TOOLS and not (REPO / "SDK.json").is_file():
-        p.add_argument("--sdk", action="store_true", help="build Dev and Shipping, verify and package the game SDK")
+        mode = p.add_mutually_exclusive_group()
+        mode.add_argument("--sdk", action="store_true", help="build Dev and Shipping, verify and package the game SDK")
+        mode.add_argument('--hooks', action='store_true', help='only inspect checkout-local core.hooksPath and show optional Git commands. No compilation or config changes')
     p.add_argument("--config", default="dev", help="dev | shipping (default dev); checkout also supports debug, profile, asan")
     p.add_argument("--target", help="CMake target (default all; shipping builds runtime and tools, --target all includes native tests)")
 
@@ -186,9 +188,12 @@ def contract(command, rest, parser):
             lines.append('Explicit PROJECT comes first, then cwd with nova.json' + (', then the paired project.' if LOCAL_TOOLS else '.'))
         if 'project' in data['parameters']:
             data['parameters']['project'].update(required=False, default='cwd with nova.json, else paired project' if LOCAL_TOOLS else 'cwd with nova.json')
-    if name in BACKGROUND and not (name == 'record' and 'options' not in data):
+    if name in BACKGROUND and (name not in ('record', 'run') or 'options' in data):
         data['parameters']['--async'] = dict(type='flag', required=False, default=False)
         lines.append('--async returns status_args and wait_args. Recover lost IDs with nova job list.')
+        if name == 'run':
+            lines.append('Poll status_args for ctl_args (time.get) and quit_args once this engine publishes control. '
+                         'Shipping and ctl=0 have no control. Profile is read-only.')
         if name == 'record':
             lines.append('Background recordings stay in the job directory.')
         branches['--async'] = help_args('job', 'wait')
@@ -249,7 +254,11 @@ def normalize(command, rest):
     return config + result
 
 
-def dispatch(command, rest):
+def project_index(command, rest):
+    return 2 if command == 'run' and rest[:1] == ['--config'] else 0
+
+
+def dispatch(command, rest, *, run_started=None):
     sub = SUBTOOLS.get((command, rest[0] if rest else ''))
     if sub:
         command, rest = sub, rest[1:]
@@ -259,7 +268,7 @@ def dispatch(command, rest):
         if '--async' in rest:
             raise ValueError('duplicate --async')
     rest = normalize(command, rest)
-    index = 2 if command == 'run' and rest[:1] == ['--config'] else 0
+    index = project_index(command, rest)
     paired = REPO.parent / 'project' if LOCAL_TOOLS else None
     if paired and command == 'ctl' and not any(key.startswith(('--project','--pipe')) for key in rest):
         rest = ['--project', str(paired), *rest]
@@ -286,12 +295,13 @@ def dispatch(command, rest):
                 from .onboarding import context
                 context.set(status)
     if asynchronous:
-        command, rest = 'job', [rest[0], uuid.uuid4().hex[:12], command, *rest[1:]]
+        project = rest.pop(index)
+        command, rest = 'job', [project, uuid.uuid4().hex[:12], command, *rest]
     module = handler(command)
-    return module.main(argparse.Namespace(command=command, rest=rest))
+    return module.main(argparse.Namespace(command=command, rest=rest, run_started=run_started))
 
 
-def main(argv):
+def main(argv, *, run_started=None):
     if hasattr(sys.stdout, 'reconfigure'):
         sys.stdout.reconfigure(encoding='utf-8')
         sys.stderr.reconfigure(encoding='utf-8')
@@ -334,7 +344,7 @@ def main(argv):
             print(info['text'] if 'text' in info else root.format_help())
             raise SystemExit(0)
         if name in TOOLS:
-            return dispatch(name, argv[1:])
+            return dispatch(name, argv[1:], run_started=run_started)
         args = build_parser().parse_args(argv)
         if args.version:
             if args.command:

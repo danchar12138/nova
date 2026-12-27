@@ -128,7 +128,10 @@ export interface GLTF {
     animations: AnimationClip[];
     /** Drives the skinned and morphed meshes of `scene`. Call `animator.update(dt)` every frame. */
     animator: Animator | null;
-    /** Builds another copy of the scene with its own animator (several characters from one file). */
+    /** Builds another copy of the scene with its own animator (several characters from one file).
+     *
+     * @effect 同一个角色模型的多个副本可以同时做不同的动作。Copies of the same animated character can perform different motions at the same time.
+     */
     instantiate(): { scene: Group; animator: Animator | null };
 }
 

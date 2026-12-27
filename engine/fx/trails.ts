@@ -43,6 +43,7 @@ export interface TrailOptions {
 /**
  * One ribbon of a {@link RibbonTrails}: call `setPosition` every frame (or give it a `target` object to follow) and the ribbon grows behind it.
  *
+ * @effect 默认情况下，物体移动时会在身后留下一条逐渐变细、淡去的光带。By default, a moving target leaves a ribbon of light that tapers and fades along its path.
  * @example
  * const trail = trails.create();
  * trail.target = blade;                       // follows blade.matrixWorld; or: trail.setPosition(x, y, z) every frame
@@ -74,7 +75,10 @@ export class RibbonTrail {
         return this;
     }
 
-    /** Start a new ribbon trail at the next position (瞬移后重置拖尾). Discards the existing strip. */
+    /** Start a new ribbon trail at the next position (瞬移后重置拖尾). Discards the existing strip.
+     *
+     * @effect 重置拖尾后，旧轨迹立即消失，物体瞬移时两地之间不会拉出长线。Resetting clears the old trail immediately so a teleport leaves no long line between the two locations.
+     */
     restart(): void {
         this.points.length = 0;
         this.hasHead = false;

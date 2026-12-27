@@ -20,12 +20,15 @@ export class Light extends Object3D {
     /**
      * Projected texture (cookie, gobo) of a spot light: the red channel multiplies the light inside the cone (clamp to edge, black outside).
      * Animate it with `lightFunction` or by replacing the texture each frame.
+     *
+     * @effect 给聚光灯加上黑白图案后，白色区域透光，黑色区域在光斑中留下暗纹。A black and white pattern on a spotlight lets light through the white areas and leaves dark shapes under the black ones.
      */
     cookie: GpuTexture | null = null;
     /**
      * Light function: called every frame with the time in seconds, returns a multiplier of the light's intensity (flicker, pulse, day
      * cycles). The multiplier is applied on top of `intensity`.
      *
+     * @effect 亮度随时间周期性起伏时，灯光照到的表面会一明一暗。A repeating rise and fall in light intensity makes illuminated surfaces pulse between bright and dim.
      * @example
      * lamp.lightFunction = (t) => 0.8 + 0.2 * Math.sin(t * 20);
      */
@@ -99,7 +102,10 @@ export class DirectionalLight extends Light {
     }
 }
 
-/** A point light (点光源, 照明). `intensity` is in candela; setting `power` converts from lumens (power = 4 pi * intensity, e.g. 800 lm is about 64 cd isotropic). */
+/** A point light (点光源, 照明). `intensity` is in candela; setting `power` converts from lumens (power = 4 pi * intensity, e.g. 800 lm is about 64 cd isotropic).
+ *
+ * @effect 灯从一点向四周照亮物体，离灯越远的表面受到的光照越弱。Light spreads in all directions from one point and falls off on more distant surfaces.
+ */
 export class PointLight extends Light {
     readonly isPointLight = true;
     /** Light is cut off beyond this distance in meters; 0 means no cutoff (physical inverse-square falloff only). */
@@ -119,7 +125,10 @@ export class PointLight extends Light {
     set power(lumens: number) { this.intensity = lumens / (4 * Math.PI); }
 }
 
-/** A spot light (聚光灯, 光锥半角). `intensity` in candela (e.g. 750 cd gives about 21 lx at 6 m on-axis), `angle` is the cone half-angle in radians. */
+/** A spot light (聚光灯, 光锥半角). `intensity` in candela (e.g. 750 cd gives about 21 lx at 6 m on-axis), `angle` is the cone half-angle in radians.
+ *
+ * @effect 聚光灯对准墙面时，缩小光束角度会让墙上的光斑变小。Narrowing a spotlight aimed at a wall shrinks the pool of light on it.
+ */
 export class SpotLight extends Light {
     readonly isSpotLight = true;
     target = new Object3D();

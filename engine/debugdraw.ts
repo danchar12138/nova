@@ -42,7 +42,9 @@ export class DebugDraw {
         return this.count;
     }
 
-    /** Adds a line from `a` to `b`. */
+    /** Adds a line from `a` to `b`.
+     * @effect 渲染时在两点之间画一条直线。Draw a straight line between two points during rendering.
+     */
     line(a: Point, b: Point, color: Rgba = [1, 1, 1, 1]): void {
         if ((this.count + 1) * floatsPerLine > this.data.length) {
             throw new NovaError("NV-GPU-0007", `DebugDraw: more than ${this.data.length / floatsPerLine} lines in one frame; raise options.maxLines`);
@@ -77,7 +79,10 @@ export class DebugDraw {
         }
     }
 
-    /** Draw coordinate axes (三色坐标轴) of length `size` from `origin` along +x (red), +y (green) and +z (blue). */
+    /** Draw coordinate axes (三色坐标轴) of length `size` from `origin` along +x (red), +y (green) and +z (blue).
+     *
+     * @effect 从指定位置伸出的红、绿、蓝三条线分别标出三维场景中 X、Y、Z 轴的正方向。Red, green and blue lines from the chosen point mark the positive X, Y and Z directions in the scene.
+     */
     axes(origin: Point, size = 1): void {
         const [x, y, z] = [origin[0], origin[1], origin[2] ?? 0];
         this.line([x, y, z], [x + size, y, z], [1, 0, 0, 1]);

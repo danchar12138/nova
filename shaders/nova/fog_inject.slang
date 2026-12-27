@@ -19,13 +19,11 @@ struct Params
     DescriptorHandle<StructuredBuffer<LightData>> lights;
     DescriptorHandle<StructuredBuffer<ShadowData>> shadow;
     DescriptorHandle<StructuredBuffer<EnvData>> env;
+#ifdef NOVA_RT
     DescriptorHandle<StructuredBuffer<InstanceData>> instances;
     DescriptorHandle<StructuredBuffer<MaterialData>> materials;
     DescriptorHandle<SamplerState> linearClamp;
-#ifdef NOVA_RT
     DescriptorHandle<RaytracingAccelerationStructure> tlas;
-#else
-    uint2 tlas;
 #endif
     DescriptorHandle<RWTexture3D<float4>> output;
     DescriptorHandle<Texture3D<float4>> history;

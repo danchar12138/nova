@@ -1,45 +1,167 @@
-#include "shader_cache.h"
 #include "nova/gpu/gpu.h"
-#include "nova/core/pak.h"
 
 #include <algorithm>
-#include <condition_variable>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdlib>
 #include <cstring>
 #include <format>
 #include <nlohmann/json.hpp>
 #include <regex>
 #include <set>
+#include <string_view>
 #include <thread>
 
 #include "nova/core/log.h"
+#include "nova/core/pak.h"
+#include "shader_cache.h"
 
 namespace nova::gpu {
 namespace fs = std::filesystem;
 
+Result<void> validateParamBytes(size_t bytes, std::string_view operation) {
+    if (bytes <= kMaxParamBytes)
+        return {};
+    return makeError(err::GPU_7, std::format("{}: parameter block is {} bytes, limit {} bytes ({} bytes over). {}",
+                                             operation, bytes, kMaxParamBytes, bytes - kMaxParamBytes, kParamAdvice));
+}
+
+Result<void> validateParamLayout(const CompiledProgram& program, const fs::path& file) {
+    // Check the final DXIL-adjusted layout on every path, including caches and hot reload, before installing it.
+    const auto layout = nlohmann::json::parse(program.layoutJson, nullptr, false);
+    if (!layout.contains("size") || !layout["size"].is_number_unsigned())
+        return makeError(err::GPU_7, file.generic_string() + ": missing or invalid reflected b0 size");
+    const auto bytes = layout["size"].get<size_t>();
+    if (bytes > kMaxParamBytes) {
+        std::string context = file.generic_string();
+        for (const auto& entry : program.entryPoints) context += " " + entry.name;
+        context += " b0";
+        if (layout.contains("name") && layout["name"].is_string())
+            context += " " + layout["name"].get<std::string>();
+        if (layout.contains("fields") && layout["fields"].is_array()) {
+            for (const auto& field : layout["fields"]) {
+                if (!field.contains("offset") || !field["offset"].is_number_unsigned() || !field.contains("size") ||
+                    !field["size"].is_number_unsigned() || !field.contains("name") || !field["name"].is_string())
+                    continue;
+                const auto offset = field["offset"].get<size_t>();
+                const auto size = field["size"].get<size_t>();
+                if (offset > kMaxParamBytes || size > kMaxParamBytes - offset) {
+                    context += std::format(" (field '{}' at byte {}, {} bytes)", field["name"].get<std::string>(),
+                                           offset, size);
+                    break;
+                }
+            }
+        }
+        return validateParamBytes(bytes, context);
+    }
+    return {};
+}
+
+namespace {
+
+// bindgen reads these same tables for the public and raw script contracts.
+enum class FormatRole { Color, Depth, Compressed };
+struct FormatEntry {
+    std::string_view name;
+    nvrhi::Format value;
+    FormatRole role;
+};
+constexpr FormatEntry kFormats[] = {
+    {"r8unorm", nvrhi::Format::R8_UNORM, FormatRole::Color},
+    {"rg8unorm", nvrhi::Format::RG8_UNORM, FormatRole::Color},
+    {"rgba8unorm", nvrhi::Format::RGBA8_UNORM, FormatRole::Color},
+    {"rgba8srgb", nvrhi::Format::SRGBA8_UNORM, FormatRole::Color},
+    {"bgra8unorm", nvrhi::Format::BGRA8_UNORM, FormatRole::Color},
+    {"r16float", nvrhi::Format::R16_FLOAT, FormatRole::Color},
+    {"rg16float", nvrhi::Format::RG16_FLOAT, FormatRole::Color},
+    {"rgba16float", nvrhi::Format::RGBA16_FLOAT, FormatRole::Color},
+    {"r32float", nvrhi::Format::R32_FLOAT, FormatRole::Color},
+    {"rg32float", nvrhi::Format::RG32_FLOAT, FormatRole::Color},
+    {"rgba32float", nvrhi::Format::RGBA32_FLOAT, FormatRole::Color},
+    {"r32uint", nvrhi::Format::R32_UINT, FormatRole::Color},
+    {"rg32uint", nvrhi::Format::RG32_UINT, FormatRole::Color},
+    {"rgba32uint", nvrhi::Format::RGBA32_UINT, FormatRole::Color},
+    {"r32sint", nvrhi::Format::R32_SINT, FormatRole::Color},
+    {"r16uint", nvrhi::Format::R16_UINT, FormatRole::Color},
+    {"rgb10a2unorm", nvrhi::Format::R10G10B10A2_UNORM, FormatRole::Color},
+    {"rg11b10float", nvrhi::Format::R11G11B10_FLOAT, FormatRole::Color},
+    {"depth32float", nvrhi::Format::D32, FormatRole::Depth},
+    {"depth24stencil8", nvrhi::Format::D24S8, FormatRole::Depth},
+    {"depth16", nvrhi::Format::D16, FormatRole::Depth},
+    {"bc1unorm", nvrhi::Format::BC1_UNORM, FormatRole::Compressed},
+    {"bc1srgb", nvrhi::Format::BC1_UNORM_SRGB, FormatRole::Compressed},
+    {"bc3unorm", nvrhi::Format::BC3_UNORM, FormatRole::Compressed},
+    {"bc3srgb", nvrhi::Format::BC3_UNORM_SRGB, FormatRole::Compressed},
+    {"bc4unorm", nvrhi::Format::BC4_UNORM, FormatRole::Compressed},
+    {"bc5unorm", nvrhi::Format::BC5_UNORM, FormatRole::Compressed},
+    {"bc7unorm", nvrhi::Format::BC7_UNORM, FormatRole::Compressed},
+    {"bc7srgb", nvrhi::Format::BC7_UNORM_SRGB, FormatRole::Compressed},
+};
+
+template <class T>
+struct Option {
+    std::string_view name;
+    T value;
+};
+constexpr Option<nvrhi::ComparisonFunc> kDepthCompare[] = {
+    {"less", nvrhi::ComparisonFunc::Less},       {"lessequal", nvrhi::ComparisonFunc::LessOrEqual},
+    {"greater", nvrhi::ComparisonFunc::Greater}, {"greaterequal", nvrhi::ComparisonFunc::GreaterOrEqual},
+    {"always", nvrhi::ComparisonFunc::Always},
+};
+constexpr Option<nvrhi::RasterCullMode> kCull[] = {
+    {"none", nvrhi::RasterCullMode::None},
+    {"back", nvrhi::RasterCullMode::Back},
+    {"front", nvrhi::RasterCullMode::Front},
+};
+enum class Blend { None, Alpha, Additive };
+constexpr Option<Blend> kBlend[] = {
+    {"none", Blend::None},
+    {"alpha", Blend::Alpha},
+    {"additive", Blend::Additive},
+};
+constexpr Option<bool> kFilter[] = {
+    {"nearest", false},
+    {"linear", true},
+};
+constexpr Option<nvrhi::SamplerAddressMode> kAddress[] = {
+    {"clamp", nvrhi::SamplerAddressMode::Clamp},
+    {"repeat", nvrhi::SamplerAddressMode::Wrap},
+    {"mirror", nvrhi::SamplerAddressMode::Mirror},
+    {"border", nvrhi::SamplerAddressMode::Border},
+};
+
+template <class Entry, size_t N, class Accept>
+auto option(const Entry (&table)[N], std::string_view field, std::string_view name, Accept accept)
+    -> Result<decltype(Entry::value)> {
+    for (const auto& entry : table)
+        if (entry.name == name && accept(entry))
+            return entry.value;
+    std::string choices;
+    for (const auto& entry : table) {
+        if (!accept(entry))
+            continue;
+        if (!choices.empty())
+            choices += ", ";
+        choices += entry.name;
+    }
+    return makeError(err::GPU_7, std::format("{} '{}' is invalid. Choose {}", field, name, choices));
+}
+
+template <class Entry, size_t N>
+auto option(const Entry (&table)[N], std::string_view field, std::string_view name) {
+    return option(table, field, name, [](const auto&) { return true; });
+}
+
+Result<nvrhi::Format> attachmentFormat(std::string_view field, std::string_view name, FormatRole role) {
+    return option(kFormats, field, name, [role](const FormatEntry& entry) { return entry.role == role; });
+}
+
+}  // namespace
+
 nvrhi::Format parseFormat(const std::string& name) {
-    static const std::unordered_map<std::string, nvrhi::Format> table = {
-        {"r8unorm", nvrhi::Format::R8_UNORM},           {"rg8unorm", nvrhi::Format::RG8_UNORM},
-        {"rgba8unorm", nvrhi::Format::RGBA8_UNORM},     {"rgba8srgb", nvrhi::Format::SRGBA8_UNORM},
-        {"bgra8unorm", nvrhi::Format::BGRA8_UNORM},     {"r16float", nvrhi::Format::R16_FLOAT},
-        {"rg16float", nvrhi::Format::RG16_FLOAT},       {"rgba16float", nvrhi::Format::RGBA16_FLOAT},
-        {"r32float", nvrhi::Format::R32_FLOAT},         {"rg32float", nvrhi::Format::RG32_FLOAT},
-        {"rgba32float", nvrhi::Format::RGBA32_FLOAT},   {"r32uint", nvrhi::Format::R32_UINT},
-        {"rg32uint", nvrhi::Format::RG32_UINT},         {"rgba32uint", nvrhi::Format::RGBA32_UINT},
-        {"r32sint", nvrhi::Format::R32_SINT},           {"r16uint", nvrhi::Format::R16_UINT},
-        {"rgb10a2unorm", nvrhi::Format::R10G10B10A2_UNORM}, {"rg11b10float", nvrhi::Format::R11G11B10_FLOAT},
-        {"depth32float", nvrhi::Format::D32},           {"depth24stencil8", nvrhi::Format::D24S8},
-        {"depth16", nvrhi::Format::D16},
-        // Block-compressed (sampled only): 4x4 blocks, 8 bytes (bc1, bc4) or 16 bytes (bc3, bc5, bc7) each.
-        {"bc1unorm", nvrhi::Format::BC1_UNORM},         {"bc1srgb", nvrhi::Format::BC1_UNORM_SRGB},
-        {"bc3unorm", nvrhi::Format::BC3_UNORM},         {"bc3srgb", nvrhi::Format::BC3_UNORM_SRGB},
-        {"bc4unorm", nvrhi::Format::BC4_UNORM},         {"bc5unorm", nvrhi::Format::BC5_UNORM},
-        {"bc7unorm", nvrhi::Format::BC7_UNORM},         {"bc7srgb", nvrhi::Format::BC7_UNORM_SRGB},
-    };
-    auto it = table.find(name);
-    return it == table.end() ? nvrhi::Format::UNKNOWN : it->second;
+    auto parsed = option(kFormats, "TextureDesc.format", name);
+    return parsed ? parsed.value() : nvrhi::Format::UNKNOWN;
 }
 
 namespace {
@@ -368,14 +490,6 @@ int64_t unixMillis() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
-nvrhi::SamplerAddressMode addressMode(const std::string& name) {
-    if (name == "repeat") return nvrhi::SamplerAddressMode::Wrap;
-    if (name == "mirror") return nvrhi::SamplerAddressMode::Mirror;
-    if (name == "border") return nvrhi::SamplerAddressMode::Border;
-    return nvrhi::SamplerAddressMode::Clamp;
-}
-
-
 std::string joinStrings(const std::vector<std::string>& v, char sep) {
     std::string out;
     for (size_t i = 0; i < v.size(); ++i) out += (i ? std::string(1, sep) : std::string()) + v[i];
@@ -669,14 +783,14 @@ struct Gpu::Impl {
         return v;
     }
 
-    nvrhi::BlendState blendState(const std::string& mode, size_t targets) const {
+    nvrhi::BlendState blendState(Blend mode, size_t targets) const {
         nvrhi::BlendState bs;
-        for (size_t i = 0; i < targets && i < 8; ++i) {
+        for (size_t i = 0; i < targets && i < nvrhi::c_MaxRenderTargets; ++i) {
             auto& rt = bs.targets[i];
-            if (mode == "alpha") {
+            if (mode == Blend::Alpha) {
                 rt.enableBlend().setSrcBlend(nvrhi::BlendFactor::SrcAlpha).setDestBlend(nvrhi::BlendFactor::InvSrcAlpha)
                     .setSrcBlendAlpha(nvrhi::BlendFactor::One).setDestBlendAlpha(nvrhi::BlendFactor::InvSrcAlpha);
-            } else if (mode == "additive") {
+            } else if (mode == Blend::Additive) {
                 rt.enableBlend().setSrcBlend(nvrhi::BlendFactor::One).setDestBlend(nvrhi::BlendFactor::One)
                     .setSrcBlendAlpha(nvrhi::BlendFactor::One).setDestBlendAlpha(nvrhi::BlendFactor::One);
             }
@@ -785,6 +899,7 @@ struct Gpu::Impl {
     Result<void> buildPipeline(PipelineRes& out) {
         fs::path file = resolveShader(out.isGraphics ? out.graphics.file : out.compute.file);
         std::vector<EntryPointRequest> requests;
+        nvrhi::RenderState rs;
         if (!out.isGraphics) {
             requests.push_back({out.compute.entry, ShaderStage::Compute});
         } else {
@@ -792,6 +907,40 @@ struct Gpu::Impl {
             if (g.vertexEntry.empty() == g.meshEntry.empty()) {
                 return makeError(err::GPU_7, "graphics pipeline needs exactly one of vertexEntry or meshEntry");
             }
+            if (g.colorFormats.size() > nvrhi::c_MaxRenderTargets)
+                return makeError(err::GPU_7, std::format("GraphicsPipelineDesc.colorFormats has {} targets, limit {}",
+                                                         g.colorFormats.size(), nvrhi::c_MaxRenderTargets));
+            nvrhi::FramebufferInfo fbInfo;
+            for (size_t i = 0; i < g.colorFormats.size(); ++i) {
+                auto fmt = attachmentFormat(std::format("GraphicsPipelineDesc.colorFormats[{}]", i), g.colorFormats[i],
+                                            FormatRole::Color);
+                if (!fmt)
+                    return fmt.error();
+                fbInfo.colorFormats.push_back(fmt.value());
+            }
+            if (!g.depthFormat.empty()) {
+                auto fmt = attachmentFormat("GraphicsPipelineDesc.depthFormat", g.depthFormat, FormatRole::Depth);
+                if (!fmt)
+                    return fmt.error();
+                fbInfo.depthFormat = fmt.value();
+            }
+            fbInfo.sampleCount = 1;
+            out.framebufferInfo = fbInfo;
+            auto cull = option(kCull, "GraphicsPipelineDesc.cull", g.cull);
+            auto blend = option(kBlend, "GraphicsPipelineDesc.blend", g.blend);
+            auto compare = option(kDepthCompare, "GraphicsPipelineDesc.depthCompare", g.depthCompare);
+            if (!cull)
+                return cull.error();
+            if (!blend)
+                return blend.error();
+            if (!compare)
+                return compare.error();
+            rs.rasterState.frontCounterClockwise = true;
+            rs.rasterState.cullMode = cull.value();
+            rs.blendState = blendState(blend.value(), g.colorFormats.size());
+            rs.depthStencilState.depthTestEnable = g.depthTest;
+            rs.depthStencilState.depthWriteEnable = g.depthWrite;
+            rs.depthStencilState.depthFunc = compare.value();
             if (!g.vertexEntry.empty()) requests.push_back({g.vertexEntry, ShaderStage::Vertex});
             if (!g.meshEntry.empty()) requests.push_back({g.meshEntry, ShaderStage::Mesh});
             if (!g.amplificationEntry.empty()) requests.push_back({g.amplificationEntry, ShaderStage::Amplitude});
@@ -853,6 +1002,8 @@ struct Gpu::Impl {
         }
         if (!compiled) return compiled.error();
         CompiledProgram& program = compiled.value();
+        if (auto valid = validateParamLayout(program, file); !valid)
+            return valid;
         if (!program.diagnostics.empty()) {
             log::write(log::Level::Warn, "shader", &err::SHADER_1, "Slang warnings in " + file.generic_string() + ":\n" + program.diagnostics,
                        "Warnings do not stop the shader from working; fix them to keep the log clean.", diagnosticSource(program.diagnostics));
@@ -877,7 +1028,7 @@ struct Gpu::Impl {
         if (out.isGraphics) {
             provenance->depthTest = out.graphics.depthTest;
             provenance->depthWrite = out.graphics.depthTest && out.graphics.depthWrite;
-            provenance->blend = out.graphics.blend == "alpha" || out.graphics.blend == "additive";
+            provenance->blend = rs.blendState.targets[0].blendEnable;
         }
         if (!desc.packagedShaders) {
             for (const auto& dep : out.deps) {
@@ -901,31 +1052,7 @@ struct Gpu::Impl {
         }
 
         const GraphicsPipelineDesc& g = out.graphics;
-        nvrhi::FramebufferInfo fbInfo;
-        for (const std::string& f : g.colorFormats) {
-            nvrhi::Format fmt = parseFormat(f);
-            if (fmt == nvrhi::Format::UNKNOWN) return makeError(err::GPU_7, "unknown color format '" + f + "'");
-            fbInfo.colorFormats.push_back(fmt);
-        }
-        if (!g.depthFormat.empty()) {
-            fbInfo.depthFormat = parseFormat(g.depthFormat);
-            if (fbInfo.depthFormat == nvrhi::Format::UNKNOWN) return makeError(err::GPU_7, "unknown depth format '" + g.depthFormat + "'");
-        }
-        fbInfo.sampleCount = 1;
-        out.framebufferInfo = fbInfo;
-
-        nvrhi::RenderState rs;
-        rs.rasterState.frontCounterClockwise = true;  // front faces are counter-clockwise, like glTF and Three.js
-        rs.rasterState.cullMode = g.cull == "front" ? nvrhi::RasterCullMode::Front : g.cull == "none" ? nvrhi::RasterCullMode::None : nvrhi::RasterCullMode::Back;
-        rs.blendState = blendState(g.blend, fbInfo.colorFormats.size());
-        rs.depthStencilState.depthTestEnable = g.depthTest;
-        rs.depthStencilState.depthWriteEnable = g.depthWrite;
-        rs.depthStencilState.depthFunc = g.depthCompare == "lessequal" ? nvrhi::ComparisonFunc::LessOrEqual
-                                         : g.depthCompare == "greater" ? nvrhi::ComparisonFunc::Greater
-                                         : g.depthCompare == "greaterequal" ? nvrhi::ComparisonFunc::GreaterOrEqual
-                                         : g.depthCompare == "always"  ? nvrhi::ComparisonFunc::Always
-                                                                       : nvrhi::ComparisonFunc::Less;
-
+        auto& fbInfo = out.framebufferInfo;
         nvrhi::ShaderHandle ps;
         for (const CompiledEntryPoint& e : program.entryPoints) {
             if (e.stage == ShaderStage::Pixel) ps = makeShader(e, nvrhi::ShaderType::Pixel);
@@ -1263,8 +1390,10 @@ Result<ResourceInfo> Gpu::createBuffer(const BufferDesc& desc) {
 
 Result<ResourceInfo> Gpu::createTexture(const TextureDesc& desc) {
     Impl& d = *impl_;
-    nvrhi::Format format = parseFormat(desc.format);
-    if (format == nvrhi::Format::UNKNOWN) return makeError(err::GPU_7, "unknown texture format '" + desc.format + "'");
+    auto parsed = option(kFormats, "TextureDesc.format", desc.format);
+    if (!parsed)
+        return parsed.error();
+    const auto format = parsed.value();
     if (desc.width == 0 || desc.height == 0 || desc.depth == 0 || desc.arrayLayers == 0 || desc.mipLevels == 0) {
         return makeError(err::GPU_7, "texture width, height, depth, arrayLayers and mipLevels must all be at least 1");
     }
@@ -1341,25 +1470,42 @@ Result<ResourceInfo> Gpu::createTexture(const TextureDesc& desc) {
 Result<ResourceInfo> Gpu::createSampler(const SamplerDesc& desc) {
     Impl& d = *impl_;
     std::lock_guard lock(d.mutex);
-    const auto min = desc.minFilter.empty() ? desc.filter : desc.minFilter;
-    const auto mag = desc.magFilter.empty() ? desc.filter : desc.magFilter;
-    const auto mip = desc.mipFilter.empty() ? desc.filter : desc.mipFilter;
-    const auto u = desc.addressU.empty() ? desc.address : desc.addressU;
-    const auto v = desc.addressV.empty() ? desc.address : desc.addressV;
-    const auto w = desc.addressW.empty() ? desc.address : desc.addressW;
-    const auto validFilter = [](const std::string& value) { return value == "linear" || value == "nearest"; };
-    const auto validAddress = [](const std::string& value) { return value == "clamp" || value == "repeat" || value == "mirror" || value == "border"; };
-    if (!validFilter(desc.filter) || !validFilter(min) || !validFilter(mag) || !validFilter(mip))
-        return makeError(err::GPU_7, "sampler filters must be nearest or linear");
-    if (!validAddress(desc.address) || !validAddress(u) || !validAddress(v) || !validAddress(w))
-        return makeError(err::GPU_7, "sampler addresses must be clamp, repeat, mirror or border");
+    auto filter = option(kFilter, "SamplerDesc.filter", desc.filter);
+    if (!filter)
+        return filter.error();
+    auto address = option(kAddress, "SamplerDesc.address", desc.address);
+    if (!address)
+        return address.error();
+    auto min = desc.minFilter.empty() ? filter : option(kFilter, "SamplerDesc.minFilter", desc.minFilter);
+    if (!min)
+        return min.error();
+    auto mag = desc.magFilter.empty() ? filter : option(kFilter, "SamplerDesc.magFilter", desc.magFilter);
+    if (!mag)
+        return mag.error();
+    auto mip = desc.mipFilter.empty() ? filter : option(kFilter, "SamplerDesc.mipFilter", desc.mipFilter);
+    if (!mip)
+        return mip.error();
+    auto u = desc.addressU.empty() ? address : option(kAddress, "SamplerDesc.addressU", desc.addressU);
+    if (!u)
+        return u.error();
+    auto v = desc.addressV.empty() ? address : option(kAddress, "SamplerDesc.addressV", desc.addressV);
+    if (!v)
+        return v.error();
+    auto w = desc.addressW.empty() ? address : option(kAddress, "SamplerDesc.addressW", desc.addressW);
+    if (!w)
+        return w.error();
     if (!std::isfinite(desc.maxAnisotropy) || desc.maxAnisotropy < 1.0f || desc.maxAnisotropy > 16.0f)
         return makeError(err::GPU_7, "sampler maxAnisotropy must be finite and within 1..16");
-    auto sd = nvrhi::SamplerDesc().setMinFilter(min == "linear").setMagFilter(mag == "linear").setMipFilter(mip == "linear")
-                  .setAddressU(addressMode(u)).setAddressV(addressMode(v)).setAddressW(addressMode(w));
+    auto sd = nvrhi::SamplerDesc()
+                  .setMinFilter(min.value())
+                  .setMagFilter(mag.value())
+                  .setMipFilter(mip.value())
+                  .setAddressU(u.value())
+                  .setAddressV(v.value())
+                  .setAddressW(w.value());
     // The anisotropy cap applies to all-linear filtering. D3D12 anisotropy would
     // replace explicit point filters, so any point axis uses the basic filter.
-    sd.maxAnisotropy = min == "linear" && mag == "linear" && mip == "linear" ? desc.maxAnisotropy : 1.0f;
+    sd.maxAnisotropy = min.value() && mag.value() && mip.value() ? desc.maxAnisotropy : 1.0f;
     nvrhi::SamplerHandle sampler = d.device->createSampler(sd);
     auto slot = d.allocSamplerSlot();
     if (!sampler || !slot) return makeError(err::GPU_7, "cannot create the sampler");
@@ -1490,7 +1636,8 @@ Result<PipelineInfo> Gpu::createComputePipeline(const ComputePipelineDesc& desc)
         gameBuild.pending = true;
         res.compute = desc;
         if (auto built = d.buildPipeline(res); !built) {
-            log::write(log::Level::Error, "shader", &err::SHADER_1, built.error().message, err::SHADER_1.hint, diagnosticSource(built.error().message));
+            log::write(log::Level::Error, "shader", built.error().code, built.error().message, built.error().code->hint,
+                       diagnosticSource(built.error().message));
             return built.error();
         }
     }
@@ -1518,7 +1665,8 @@ Result<PipelineInfo> Gpu::createGraphicsPipeline(const GraphicsPipelineDesc& des
         res.isGraphics = true;
         res.graphics = desc;
         if (auto built = d.buildPipeline(res); !built) {
-            log::write(log::Level::Error, "shader", &err::SHADER_1, built.error().message, err::SHADER_1.hint, diagnosticSource(built.error().message));
+            log::write(log::Level::Error, "shader", built.error().code, built.error().message, built.error().code->hint,
+                       diagnosticSource(built.error().message));
             return built.error();
         }
     }
@@ -1726,9 +1874,10 @@ Gpu::ReloadStats Gpu::shadersChanged(const std::vector<fs::path>& files) {
         const std::string file = fresh.isGraphics ? fresh.graphics.file : fresh.compute.file;  // copy: fresh is moved below
         if (!built) {
             ++stats.failed;
-            log::write(log::Level::Error, "shader", &err::SHADER_1,
-                       std::format("hot reload of '{}' failed, the previous version keeps running:\n{}", file, built.error().message),
-                       err::SHADER_1.hint, diagnosticSource(built.error().message));
+            log::write(log::Level::Error, "shader", built.error().code,
+                       std::format("hot reload of '{}' failed, the previous version keeps running:\n{}", file,
+                                   built.error().message),
+                       built.error().code->hint, diagnosticSource(built.error().message));
             continue;
         }
         {
@@ -1926,7 +2075,8 @@ void Gpu::frameCompleted(uint64_t completedFrame) {
 // NVRHI requires the push constant size to equal the root signature's; the layouts always declare kMaxParamBytes.
 static void setParams(nvrhi::ICommandList* cmd, const void* data, size_t size) {
     uint32_t words[kMaxParamBytes / 4] = {};
-    std::memcpy(words, data, std::min<size_t>(size, kMaxParamBytes));
+    if (size)
+        std::memcpy(words, data, size);
     cmd->setPushConstants(words, kMaxParamBytes);
 }
 
@@ -2151,6 +2301,15 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
         }
       std::visit([&](const auto& c) {
         using T = std::decay_t<decltype(c)>;
+        if constexpr (std::is_same_v<T, CmdDispatch> || std::is_same_v<T, CmdDraw>) {
+            // Commands recorded directly by native callers bypass the script boundary.
+            constexpr auto operation = std::is_same_v<T, CmdDraw> ? "draw" : "dispatch";
+            if (auto r = validateParamBytes(c.params.size(), operation); !r) {
+                d.commandErrors.fetch_add(1, std::memory_order_relaxed);
+                log::warn(err::GPU_7, "gpu", "frame {}: {} Command skipped", frame.frame, r.error().message);
+                return;
+            }
+        }
         if constexpr (std::is_same_v<T, CmdPassBegin>) {
             passBegin(cmd, c.name, c.timingKey);
         } else if constexpr (std::is_same_v<T, CmdWriteBuffer>) {
@@ -2630,6 +2789,7 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
             state.bindings = {d.pushSet, d.resourceTable, d.samplerTable};
             cmd->setGraphicsState(state);
             uint32_t params[4] = {d.resourceBase + srvIndex, 0, d.samplerBase + d.blitSamplerIndex, 0};
+            static_assert(sizeof(params) <= kMaxParamBytes);
             setParams(cmd, params, sizeof(params));
             nvrhi::DrawArguments args;
             args.vertexCount = 3;

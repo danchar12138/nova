@@ -143,6 +143,8 @@ def main():
         ('cpp', lambda: counted([str(REPO / 'build/native/dev/bin/nova_tests.exe')],
                                 r'\[doctest\] test cases:\s+(\d+)\s+\|\s+\1 passed \| 0 failed \| 0 skipped')),
         ('library', lambda: ts(LIB_TESTS)),
+        ('gpuContracts', lambda: ts('tests/projects/gpu-render', 'gpu-contract >')),
+        ('independentRendering', lambda: ts('tests/projects/render', 'standalone stages >')),
         ('fixedGraphics', lambda: ts('tests/projects/render', 'exact graphics')),
         ('uiOutput', lambda: ts('tests/projects/render', 'UI >')),
         ('materials', lambda: ts('tests/projects/render', 'material support >')),

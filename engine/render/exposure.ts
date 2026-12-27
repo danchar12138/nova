@@ -45,6 +45,7 @@ export interface ExposureUpdate {
  * with a plain average it ignores the darkest 40 percent and the brightest 10 percent (a dark floor or a small sun do not decide the
  * exposure) and does not jump when a few pixels change.
  *
+ * @effect 从亮度分布估计曝光，使镜头进出明暗环境时逐渐适应。Adapt exposure as the view moves between dark and bright surroundings.
  * @example
  * ```ts
  * const exposure = new HistogramExposure();

@@ -95,7 +95,7 @@ Result<void> gpuWriteTexture(uint64_t texture, uint32_t mip, uint32_t layer, uin
 Result<void> gpuClearTexture(uint64_t texture, float r, float g, float b, float a, float depth);
 
 // @fn
-/// Records a compute dispatch. `params` is the packed parameter block (at most 128 bytes). `reads` / `writes` list the
+/// Records a compute dispatch. `params` is the packed parameter block. `reads` / `writes` list the
 /// resources the shader reaches through bindless handles so barriers can be placed.
 Result<void> gpuDispatch(uint64_t pipeline, std::span<const uint8_t> params, uint32_t x, uint32_t y, uint32_t z,
                          const std::vector<uint64_t>& reads, const std::vector<uint64_t>& writes);

@@ -57,7 +57,10 @@ export class DebugView {
         }
     }
 
-    /** Show collision shapes (绘制碰撞范围) within `radius` metres of `center` and all constraints. */
+    /** Show collision shapes (绘制碰撞范围) within `radius` metres of `center` and all constraints.
+     *
+     * @effect 调试画面用线框勾出指定范围内的碰撞形状，便于对照模型轮廓。The debug overlay outlines collision shapes in the chosen area so their edges can be compared with the models.
+     */
     physics(world: Physics, center: Vec3 = [0, 0, 0], radius = 60): void {
         this.lines(world.debugLines(center, radius));
     }
@@ -67,7 +70,10 @@ export class DebugView {
         this.lines(mesh.debugLines());
     }
 
-    /** Adds the bones of an animated character: a line from every node to its parent and a marker at each joint. `root` is the character's world matrix (elements, column-major). */
+    /** Adds the bones of an animated character: a line from every node to its parent and a marker at each joint. `root` is the character's world matrix (elements, column-major).
+     *
+     * @effect 角色播放动作时，调试画面中的黄色关节点和骨骼连线随姿势一起变化。As the character animates, yellow joint markers and connecting lines follow the pose in the debug overlay.
+     */
     skeleton(animator: Animator, root?: ArrayLike<number>, color: Rgba = [0.2, 1, 0.4, 1]): void {
         const names = animator.skeleton.names;
         const parents = animator.skeleton.parents;
@@ -85,7 +91,10 @@ export class DebugView {
         }
     }
 
-    /** Adds a marker at every playing spatial source (green clear, red occluded), a line to the listener and a marker at the listener. */
+    /** Adds a marker at every playing spatial source (green clear, red occluded), a line to the listener and a marker at the listener.
+     *
+     * @effect 声源与听者之间的遮挡越强，调试画面中声源标记和连线的颜色就越接近红色。As more sound is blocked, the source marker and its line to the listener shift from green toward red.
+     */
     audio(system: AudioSystem): void {
         const l = system.listenerPosition;
         this.marker(l, 0.25, [0.4, 0.7, 1, 1]);

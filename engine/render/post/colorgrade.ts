@@ -20,6 +20,7 @@ import { bakeColorChain, parseCube, parseOcio, type ColorOp } from "./grading";
  * and ExposureContrastTransform (linear style), read from a minimal config; no color space graph, looks, displays, log transforms or
  * inverse directions. Unsupported entries are skipped and listed in {@link warnings}.
  *
+ * @effect 调整整幅画面的明暗和色彩强度，降低饱和度会使画面接近灰色。Reduce saturation to drain color from the whole picture, or adjust exposure and contrast.
  * @example
  * ```ts
  * const renderer = new Renderer();

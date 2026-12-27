@@ -133,7 +133,9 @@ export class Skin {
 
 /** Options of `Animator.play`: looping, speed, crossfade time and start time. */
 export interface PlayOptions {
-    /** Loop the clip (default true). With false, forward playback holds the final pose (非循环动画，保留最后一帧) until replaced or faded out. */
+    /** Loop the clip (default true). With false, forward playback holds the final pose (非循环动画，保留最后一帧) until replaced or faded out.
+     * @effect 循环时反复播放动画，关闭后正向播放结束停留在最后的姿势。Repeat the motion or hold the last pose when playback ends.
+     */
     loop?: boolean;
     /** Playback speed multiplier for one animation clip (动画播放速度). 0.5 plays at half speed, default 1. */
     speed?: number;
@@ -167,6 +169,15 @@ export interface IkOptions {
     weight?: number;
 }
 
+/** A single pose sample. Layers are evaluated in array order, then IK in array order. Times are
+ * seconds, weights are in [0,1], and maskRoot = -1 covers the whole rig. Names identify scheduled
+ * entries for project edits and do not affect evaluation. Clip resources stay on their original rig. */
+export interface PoseInputs {
+    layers: { name?: string; clip: AnimationClip; time: number; weight?: number;
+        mode?: LayerOptions["mode"]; maskRoot?: string | number }[];
+    ik: (IkOptions & { name?: string })[];
+}
+
 interface LayerState {
     name: string;
     clip: AnimationClip;
@@ -183,7 +194,9 @@ interface LayerState {
     finished: boolean;
 }
 
-/** Plays and blends clips of one skeleton and exposes the resulting pose. Call `update(dt)` once per frame or fixed step. */
+/** Plays and blends clips of one skeleton and exposes the resulting pose. Call `update(dt)` once per frame or fixed step.
+ * @effect 随时间采样骨骼动作，得到各个关节的姿态。Sample motion over time to get a pose for every joint.
+ */
 export class Animator {
     readonly instance: number;
     private readonly layers: LayerState[] = [];
@@ -196,6 +209,12 @@ export class Animator {
     private disposed = false;
     /** Called after evaluating the terminal pose of a non-looping clip, including reverse arrival at zero. */
     onFinished: ((clip: string) => void) | null = null;
+    /** Take over posing after the clock advances and before marker and finish callbacks, including graph updates.
+     * Receives editable {@link poseInputs}. Publish the desired pose with {@link evaluatePose} or {@link writeLocal}.
+     * Leaving both out holds the last pose. Set null to restore the single native evaluation.
+     * @effect 在动画推进后接管姿态计算，可以修改或跳过关节约束。Take over pose evaluation after playback advances and replace or skip constraints.
+     */
+    poseEvaluator: ((inputs: PoseInputs) => void) | null = null;
     /** Playback speed of the whole animator (default 1). */
     speed = 1;
 
@@ -228,7 +247,10 @@ export class Animator {
         return c;
     }
 
-    /** Plays a clip on the base layer, crossfading from whatever played before. Playing the same clip again does nothing. */
+    /** Plays a clip on the base layer, crossfading from whatever played before. Playing the same clip again does nothing.
+     *
+     * @effect 切换动作时，角色默认从正在做的动作平滑过渡到新动作。When switching clips, the character blends smoothly from the current motion into the next by default.
+     */
     play(clip: string | AnimationClip, options: PlayOptions = {}): this {
         const c = this.clipOf(clip);
         const active = this.layers.find((l) => l.base && l.targetWeight > 0);
@@ -251,7 +273,10 @@ export class Animator {
         return this;
     }
 
-    /** Sets (or replaces) a named extra layer: an additive or masked override animation on top of the base layer. */
+    /** Sets (or replaces) a named extra layer: an additive or masked override animation on top of the base layer.
+     *
+     * @effect 把挥手动作限制在手臂上时，角色可以一边走路一边挥手。Restricting a wave to the arm lets the character wave while continuing to walk.
+     */
     setLayer(name: string, clip: string | AnimationClip, options: LayerOptions = {}): this {
         const c = this.clipOf(clip);
         const mode = options.mode ?? "override";
@@ -275,7 +300,10 @@ export class Animator {
         return this;
     }
 
-    /** Fades a named layer out and removes it. */
+    /** Fades a named layer out and removes it.
+     *
+     * @effect 额外动作淡出时，受影响的部位逐渐回到其余动作决定的姿势。As the extra motion fades out, the affected body parts ease back into the pose set by the remaining motions.
+     */
     clearLayer(name: string, fade = 0.15): this {
         const l = this.layers.find((x) => !x.base && x.name === name);
         if (!l) return this;
@@ -286,7 +314,10 @@ export class Animator {
     }
 
     /** Adds, updates or (with null) removes a two-bone IK constraint (双骨骼逆向运动学、手脚贴地) applied after the clips.
-     * Solve a shoulder and elbow chain for a wrist target in model space, or a hip and knee for the ankle. */
+     * Solve a shoulder and elbow chain for a wrist target in model space, or a hip and knee for the ankle.
+     *
+     * @effect 指定手腕或脚踝目标，弯曲两段关节让手触及目标或脚底贴合地面。Bend a two-bone chain to reach a hand target or plant a foot on a surface.
+     */
     setIk(name: string, ik: IkOptions | null): this {
         if (ik) this.ik.set(name, ik); else this.ik.delete(name);
         return this;
@@ -316,6 +347,7 @@ export class Animator {
     }
 
     /** World position of a bone-local offset in metres, after the last pose evaluation. Supply the rig's world transform.
+     * @effect 让指定位置跟随骨骼移动和转动，返回世界坐标。Track a point attached to a moving bone in world space.
      * @example const tip = animator.socketPosition("hand", root.matrixWorld, new Vector3(0, 0, 1));
      */
     socketPosition(node: string | number, world: Matrix4, offset = new Vector3()): [number, number, number] {
@@ -366,18 +398,50 @@ export class Animator {
             }
         }
         this.prune();
-        const layers: AnimLayer[] = this.layers.filter((l) => l.weight > 0).map((l) => ({ clip: l.clip.handle, time: l.time, weight: l.weight, mode: l.mode, maskRoot: l.maskRoot }));
-        const ik: TwoBoneIk[] = [];
-        for (const k of this.ik.values()) {
-            ik.push({
-                root: this.skeleton.nodeIndex(k.root), mid: this.skeleton.nodeIndex(k.mid), end: this.skeleton.nodeIndex(k.end),
-                target: k.target, pole: k.pole ?? [0, 0, 1], weight: k.weight ?? 1,
-            });
+        if (this.poseEvaluator) this.poseEvaluator(this.poseInputs());
+        else this.evaluatePose({layers:this.layers, ik:[...this.ik.values()]});
+        for (const notify of events) notify();
+    }
+
+    /** Snapshot active layer samples and named IK targets without advancing playback. Editing the arrays,
+     * sample times, pole or target vectors does not change the scheduled animation. */
+    poseInputs(): PoseInputs {
+        const layers = this.layers.filter(l => l.weight > 0).map(({name,clip,time,weight,mode,maskRoot}) =>
+            ({name,clip,time,weight,mode,maskRoot}));
+        const ik: PoseInputs["ik"] = [];
+        for (const [name,k] of this.ik) ik.push({...k,name,target:[...k.target],pole:k.pole && [...k.pole]});
+        return {layers,ik};
+    }
+
+    /** Evaluate clips and two-bone IK from rest, replacing the current pose without advancing clocks or events.
+     * Omit ik to inspect the pre-constraint pose, omit layers to solve from rest. Each call resamples layers.
+     * To modify local transforms directly, use {@link readLocal} and {@link writeLocal} after evaluation.
+     * @example const pose = animator.poseInputs(); animator.evaluatePose({layers:pose.layers});
+     * const before = animator.readLocal(); animator.evaluatePose(pose);
+     */
+    evaluatePose(inputs: Partial<PoseInputs>): void {
+        const layers: AnimLayer[] = [], ik: TwoBoneIk[] = [];
+        for (const l of inputs.layers ?? []) {
+            const weight = l.weight ?? 1, mode = l.mode ?? "blend";
+            if (l.clip.skeleton !== this.skeleton) throw new Error(`clip '${l.clip.name}' belongs to a different skeleton`);
+            if (!Number.isFinite(l.time) || !(weight >= 0 && weight <= 1) || !["blend","override","additive"].includes(mode))
+                throw new RangeError(`invalid sample time, weight or mode for clip '${l.clip.name}'`);
+            if (!weight) continue;
+            const maskRoot = l.maskRoot === undefined || l.maskRoot === -1 ? -1 : this.skeleton.nodeIndex(l.maskRoot);
+            layers.push({clip:l.clip.handle,time:l.time,weight,mode,maskRoot});
+        }
+        for (const k of inputs.ik ?? []) {
+            const root = this.skeleton.nodeIndex(k.root), mid = this.skeleton.nodeIndex(k.mid), end = this.skeleton.nodeIndex(k.end);
+            const pole = k.pole ?? [0,0,1], weight = k.weight ?? 1;
+            if (this.skeleton.parents[mid] !== root || this.skeleton.parents[end] !== mid)
+                throw new RangeError(`IK '${k.name ?? end}' requires a parent-child chain of three joints`);
+            if (k.target.length !== 3 || !k.target.every(Number.isFinite) || pole.length !== 3 || !pole.every(Number.isFinite) ||
+                !(weight >= 0 && weight <= 1)) throw new RangeError(`IK '${k.name ?? end}' needs finite target and pole triples and weight in [0,1]`);
+            ik.push({root,mid,end,target:k.target,pole,weight});
         }
         native.animEvaluate(this.instance, layers, ik);
         this.frame++;
         this.modelDirty = true;
-        for (const notify of events) notify();
     }
 
     /** Skin matrices (joint model matrix x inverse bind, 16 floats per joint, column-major) of the last `update`. */
@@ -838,6 +902,8 @@ export class SkinnedMesh<T extends BufferGeometry = BufferGeometry> extends Mesh
     }
 
     /** Configures authored morph targets activated by local joint poses after animation and IK.
+     *
+     * @effect 关节越接近指定角度，模型就越明显地呈现为该姿势制作的修正形状。As the joint nears the chosen angle, the mesh takes on more of the corrective shape made for that pose.
      * @example
      * mesh.setPoseCorrectives([{ joint: "elbow", target: 0, rotation: new Quaternion(0, 0, 0.7071, 0.7071), radius: 0.5 }]);
      */

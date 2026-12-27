@@ -197,6 +197,8 @@ export function windowState(): WindowState | null {
 /**
  * Requests desktop fullscreen (切换全屏) or restores the previous window. False when headless or already switching.
  * Confirm the result with `windowState()` on subsequent frames before saving it.
+ *
+ * @effect 切换成功后，窗口铺满桌面，退出全屏时恢复原来的窗口。A successful switch fills the desktop, and leaving fullscreen restores the previous window.
  * @example
  * if (input.wasPressed("F11")) requestFullscreen(!windowState()?.fullscreen);
  */

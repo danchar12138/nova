@@ -1,5 +1,6 @@
 """One-shot project jobs. The worker owns both the command and its OS file locks."""
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from functools import partial
 import argparse
 import json
 import math
@@ -11,14 +12,16 @@ import sys
 import time
 import traceback
 
-from .common import EXIT_ERROR, EXIT_USAGE, REPO, summary
+from .common import EXIT_ERROR, EXIT_USAGE, LOCAL_TOOLS, REPO, summary
 from .engine_run import last_json
 from .contracts import BACKGROUND as COMMANDS, Parser, children, help_args
 
 
 RESULT_FIELDS = dict(result=['running', 'finished', 'interrupted'], terminal='no further polling required',
                      outcome='command result on completion', exit='command exit on completion', report='full command result JSON',
-                     wait_args='repeat to wait again', status_args='poll without waiting')
+                     wait_args='repeat to wait again', status_args='poll without waiting',
+                     control='running run only: pending, published, disabled or unavailable',
+                     ctl_args='query time on the matching engine pipe', quit_args='request a normal exit when writable')
 WAIT_DEFAULT, WAIT_MAX = 30, 3600
 USAGE = 'nova job PROJECT ID <' + '|'.join(COMMANDS) + '> [ARGS...] | status | wait [SECONDS]'
 
@@ -26,7 +29,8 @@ USAGE = 'nova job PROJECT ID <' + '|'.join(COMMANDS) + '> [ARGS...] | status | w
 def list_parser():
     p = Parser(prog='nova job list', description='Find recent local background jobs and identifiers without polling or marking them observed. '
                'Use status_args to confirm an unfinished job.')
-    p.add_argument('project', nargs='?', default='.')
+    paired = LOCAL_TOOLS and not (Path.cwd() / 'nova.json').is_file()
+    p.add_argument('project', nargs='?', default=str(REPO.parent / 'project') if paired else '.')
     p.add_argument('--limit', type=int, default=10, help='number of recent jobs, 1..100')
     return p
 
@@ -99,6 +103,43 @@ def publish(path, data):
     tmp.replace(path)
 
 
+def run_started(root, project, pid, config, options):
+    folder = Path(options['run-dir']).resolve() if 'run-dir' in options else project / '.nova'
+    enabled = config != 'shipping' and options.get('ctl') not in ('0', 'false', 'off')
+    publish(root / 'engine.json', dict(pid=pid, config=config, ctl_file=str(folder / 'ctl.json') if enabled else None))
+
+
+def run_control(root):
+    # ctl.json can belong to an earlier or concurrent foreground run. Never route
+    # commands via a mutable project pointer after identifying this child.
+    info = root / 'engine.json'
+    try:
+        engine = read(info)
+        pid = engine['pid']
+        if type(pid) is not int or pid <= 0 or not isinstance(engine['config'], str) or 'ctl_file' not in engine:
+            return dict(control='unavailable')
+    except FileNotFoundError:
+        return dict(control='pending')
+    except (OSError, ValueError, KeyError, TypeError):
+        return dict(control='unavailable')
+    data = dict(engine_pid=pid, config=engine['config'])
+    if not engine['ctl_file']:
+        return dict(control='disabled', **data)
+    pipe = rf'\\.\pipe\nova-{pid}'
+    try:
+        published = read(Path(engine['ctl_file']))
+    except FileNotFoundError:
+        return dict(control='pending', **data)
+    except (OSError, ValueError, TypeError):
+        return dict(control='unavailable', **data)
+    if not isinstance(published, dict) or published.get('pid') != pid or published.get('pipe') != pipe:
+        return dict(control='pending', **data)
+    args = ['ctl', '--pipe', pipe]
+    if engine['config'] != 'profile':
+        data['quit_args'] = [*args, 'quit']
+    return dict(control='published', ctl_args=[*args, 'time.get'], **data)
+
+
 def worker(project, key, command):
     from . import cli
     root = directory(project, key)
@@ -124,6 +165,8 @@ def worker(project, key, command):
                     if command[0] == 'record':
                         from .cmd_record import record
                         code = record([str(project), *command[1:]], root / 'record')
+                    elif command[0] == 'run':
+                        code = cli.main(['run', str(project), *command[1:]], run_started=partial(run_started, root, project))
                     else:
                         code = cli.main([command[0], str(project), *command[1:]])
                 except (Exception, SystemExit):
@@ -189,6 +232,8 @@ def inspect(root, request, seconds=0):
         return 'finished', data.pop('command_exit'), data
     if free:
         return 'interrupted', EXIT_ERROR, data
+    if data['task'] == 'run':
+        data.update(run_control(root))
     if data['task'] == 'record' and 'capturing ' in data.get('tail', ''):
         pending = re.search(r'pending: \.nova[/\\](capture-[\w-]+)[/\\]attempt.json', data['tail'])
         if pending:
@@ -258,9 +303,13 @@ def main(args):
         request = root / 'request.json'
         seconds = 0
         reused = request.exists()
-        if action == 'record':
-            from .cli import normalize
-            rest = normalize(action, [str(project), *rest])[1:]
+        if action in ('record', 'run'):
+            from .cli import normalize, project_index
+            rest = normalize(action, [str(project), *rest])
+            index = project_index(action, rest)
+            rest.pop(index)
+            if action == 'run' and any('=' not in arg for arg in rest[index:]):
+                raise ValueError('run takes one project and key=value options')
         if action in COMMANDS:
             if not reused:
                 launch(root, project, key, [action, *rest])

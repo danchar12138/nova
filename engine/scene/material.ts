@@ -37,10 +37,16 @@ export class Material {
     side: Side = FrontSide;
     /** Alpha blending (半透明材质). Transparent objects draw back to front after opaque objects. */
     transparent = false;
-    /** Alpha multiplier (needs `transparent = true` to blend). */
+    /** Alpha multiplier (needs `transparent = true` to blend).
+     *
+     * @effect 开启透明混合后，降低不透明度能让背后的景物更清晰地透出来。With transparency enabled, lowering opacity reveals more of the scene behind the surface.
+     */
     opacity = 1;
     /** Pixels with alpha below this are discarded (0 = off). For distant cutouts at opacity 1,
-     * set `texture.mipContent = {alphaTest: material.alphaTest}` before RGBA8 upload or BC7 compression. */
+     * set `texture.mipContent = {alphaTest: material.alphaTest}` before RGBA8 upload or BC7 compression.
+     *
+     * @effect 提高裁切阈值后，贴图中较透明的部分会消失，露出后面的景物。Raising the cutoff removes more of the translucent parts of the texture, exposing the scene behind them.
+     */
     alphaTest = 0;
     /**
      * Multiply the color by the geometry's `color` attribute (Three.js `vertexColors`): the base color of lit materials, the color of unlit ones.
@@ -123,7 +129,10 @@ export function liveMaterials(): Material[] {
     return out;
 }
 
-/** Unlit color (and optional texture). Useful for debug visuals; ignores lights. */
+/** Unlit color (and optional texture). Useful for debug visuals; ignores lights.
+ *
+ * @effect 场景灯光变暗或熄灭时，物体表面的颜色和图案仍保持原有亮度。The surface color and pattern keep their brightness when scene lights dim or go out.
+ */
 export class MeshBasicMaterial extends Material {
     readonly isMeshBasicMaterial = true;
     color = new Color(0xffffff);
@@ -135,11 +144,16 @@ export class MeshBasicMaterial extends Material {
     }
 }
 
-/** Metallic-roughness PBR material (Three.js names). Maps onto OpenPBR base + specular + emission. */
+/** Metallic-roughness PBR material (Three.js names). Maps onto OpenPBR base + specular + emission.
+ * @effect 调整金属度和粗糙度，使镜面反射变成磨砂质感。Vary metalness and roughness for polished or matte surfaces.
+ */
 export class MeshStandardMaterial extends Material {
     readonly isMeshStandardMaterial = true;
     color = new Color(0xffffff);
-    /** Surface roughness (表面粗糙度), multiplied by the green channel of {@link MeshStandardMaterial.roughnessMap}. */
+    /** Surface roughness (表面粗糙度), multiplied by the green channel of {@link MeshStandardMaterial.roughnessMap}.
+     *
+     * @effect 表面越粗糙，反光越分散，高光边缘越柔和。A rougher surface spreads reflections out and softens the edges of highlights.
+     */
     roughness = 1;
     metalness = 0;
     map: Texture | null = null;
@@ -157,7 +171,10 @@ export class MeshStandardMaterial extends Material {
     /** Baked ambient-occlusion approximation for playable modes. Reference traces geometric visibility and ignores this factor. */
     aoMap: Texture | null = null;
     aoMapIntensity = 1;
-    /** Emitted radiance: `emissive` color times `emissiveIntensity`, in nit (cd/m^2). */
+    /** Emitted radiance: `emissive` color times `emissiveIntensity`, in nit (cd/m^2).
+     *
+     * @effect 设定发光颜色后，即使没有灯光照到，表面也能显出这种颜色。A surface with an emissive color shows that color even where no light reaches it.
+     */
     emissive = new Color(0x000000);
     emissiveIntensity = 1;
     emissiveMap: Texture | null = null;
@@ -180,6 +197,7 @@ export class MeshStandardMaterial extends Material {
  * `diffuseTransmittance` is diffuse transmission. Both are linear RGB fractions. Playable opaque paths share the direct sun and punctual-light law;
  * area lights and indirect lighting remain approximations. Model the leaf with a single layer of triangles.
  *
+ * @effect 叶片有透光颜色时，从背面照来的光会让朝向镜头的一面也透出颜色。With colored transmission, light behind a leaf gives its camera-facing side a tinted glow.
  * @example
  * const leaf = new LeafMaterial({
  *     color: new Color(0.08, 0.24, 0.04),
@@ -200,7 +218,10 @@ export class LeafMaterial extends MeshStandardMaterial {
     }
 }
 
-/** MeshStandardMaterial plus the extended layers (clear coat, sheen, transmission, iridescence, anisotropy); all of them are rendered (OpenPBR coat, fuzz, transmission, thin film, anisotropy). */
+/** MeshStandardMaterial plus the extended layers (clear coat, sheen, transmission, iridescence, anisotropy); all of them are rendered (OpenPBR coat, fuzz, transmission, thin film, anisotropy).
+ *
+ * @effect 给粗糙的漆面加上光滑的清漆层后，柔和的反光上会叠出清晰的高光。A smooth clear coat over rough paint adds sharp highlights over the softer reflections underneath.
+ */
 export class MeshPhysicalMaterial extends MeshStandardMaterial {
     readonly isMeshPhysicalMaterial = true;
     clearcoat = 0;

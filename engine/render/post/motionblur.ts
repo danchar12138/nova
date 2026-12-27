@@ -8,6 +8,7 @@ import { PostEffect, type PostContext } from "../post";
  * 1/30 s shutter at 60 fps by the full motion (the shutter fraction is limited to 1). Depth ordering keeps still objects sharp in front of
  * moving ones. Off by default; costs nothing for pixels where nothing moves.
  *
+ * @effect 根据屏幕运动方向让快速移动的物体在曝光期间拖出模糊轨迹。Fast movement leaves a streak along the motion vector.
  * @example
  * ```ts
  * const renderer = new Renderer();

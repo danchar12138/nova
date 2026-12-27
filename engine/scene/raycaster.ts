@@ -25,7 +25,9 @@ export interface Intersection extends SurfacePoint {
     instanceKey?: number;
 }
 
-/** Casts a ray (射线) from `origin` and `direction`, or from a camera through a point and returns the meshes it hits, nearest first, between `near` and `far`. */
+/** Casts a ray (射线) from `origin` and `direction`, or from a camera through a point and returns the meshes it hits, nearest first, between `near` and `far`.
+ * @effect 沿相机指向鼠标位置的射线拾取物体，排在最前的是最近的命中。Pick objects under the mouse pointer, nearest hit first.
+ */
 export class Raycaster {
     /** Group 512+ CPU triangles on first use. Compact adjacent groups for spatially coherent flat XYZ,
      * Morton order otherwise. Shared per geometry across rays and instances.

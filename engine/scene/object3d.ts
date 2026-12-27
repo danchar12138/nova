@@ -13,7 +13,9 @@ export class Object3D {
     type = "Object3D";
     parent: Object3D | null = null;
     children: Object3D[] = [];
-    /** Local position in meters. */
+    /** Local position in meters.
+     * @effect 改变相对父节点的坐标来移动物体或镜头，逐帧往复偏移可产生震动。Offset an object or camera relative to its parent. Alternating offsets can produce camera shake.
+     */
     readonly position = new Vector3();
     /** Local rotation as Euler angles (radians); kept in sync with `quaternion`. */
     readonly rotation = new Euler();
@@ -59,7 +61,10 @@ export class Object3D {
         this.quaternion._onChange = sync(() => this.rotation.setFromQuaternion(this.quaternion));
     }
 
-    /** Reparent objects. Validate the entire batch before detaching any existing child. */
+    /** Reparent objects. Validate the entire batch before detaching any existing child.
+     *
+     * @effect 物体挂到新的父物体下后，会跟着它一起移动、旋转和缩放。Once attached to a new parent, the object moves, turns and scales with it.
+     */
     add(...objects: Object3D[]): this {
         for (let parent: Object3D | null = this; parent; parent = parent.parent) {
             if (objects.includes(parent)) throw new Error("Object3D.add: cannot add self or an ancestor");
@@ -169,7 +174,10 @@ export class Object3D {
         return target.set(-e[8], -e[9], -e[10]).normalize();
     }
 
-    /** Turns the object to face a world point: cameras and lights aim -Z at it, other objects aim +Z at it (as in Three.js). */
+    /** Turns the object to face a world point: cameras and lights aim -Z at it, other objects aim +Z at it (as in Three.js).
+     *
+     * @effect 物体会原地转向指定位置，镜头也能这样对准目标。An object turns in place to face the chosen point, and a camera can aim at it the same way.
+     */
     lookAt(x: number | Vector3, y = 0, z = 0): this {
         const target = typeof x === "number" ? new Vector3(x, y, z) : x.clone();
         this.updateWorldMatrix(true, false);
@@ -258,7 +266,9 @@ export class Group extends Object3D {
 /** The root of a scene graph, plus scene-wide environment settings. */
 export class Scene extends Object3D {
     readonly isScene = true;
-    /** Scene background color (背景色、背景颜色). Null uses the environment if enabled, otherwise black. See {@link Scene.backgroundEnvironment}. */
+    /** Scene background color (背景色、背景颜色). Null uses the environment if enabled, otherwise black. See {@link Scene.backgroundEnvironment}.
+     * @effect 用纯色填满物体背后的背景，环境贴图可覆盖此颜色。Fill the background with a solid color unless overridden by the environment.
+     */
     background: import("../math").Color | null = null;
     /** Image-based lighting source, set from an equirectangular HDR `Texture`. */
     environment: import("./texture").Texture | null = null;
@@ -266,7 +276,10 @@ export class Scene extends Object3D {
     environmentIntensity = 1;
     /** Rotation of the environment around +Y, radians. */
     environmentRotation = 0;
-    /** Show the environment map as the background (环境贴图背景), overriding {@link Scene.background} when a map is bound. */
+    /** Show the environment map as the background (环境贴图背景), overriding {@link Scene.background} when a map is bound.
+     *
+     * @effect 场景已有环境贴图时，开启后能在物体背后看到环绕四周的景色。With an environment map assigned, enabling this shows the surrounding panorama behind the objects.
+     */
     backgroundEnvironment = false;
     constructor() {
         super();

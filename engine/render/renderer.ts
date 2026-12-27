@@ -1,9 +1,10 @@
+import { frameProjection, packLights, packView, projectFrame } from "./frame";
 import { collectVisible } from "./prepared-scene";
 import { controlsOwner, publishFrame, registerControls, releaseControls, withdrawFrame } from "./observation";
 import { DynamicResolution, VideoMemoryMonitor } from "./budgets";
 import { applyRenderSettings } from "./settings";
 import { raySampleLimitRule, reflectionSampleRule, settingError } from "./setting-rules";
-import { BUILTIN_MATERIAL_DEFINES, rayPrograms } from "./material-defines";
+import { BUILTIN_MATERIAL_DEFINES } from "./material-defines";
 // The built-in raster renderer: visibility buffer -> material resolve -> HDR -> tone mapping -> present.
 // Everything here is public API of nova: the passes are ordinary RenderGraph passes and the shaders live in shaders/nova.
 import {
@@ -16,9 +17,7 @@ import { Frustum, Matrix4, Vector2, Vector3, Vector4 } from "../math";
 import { NovaError } from "../errors";
 import type { PoseChannels, SkinnedMesh } from "../anim";
 import type { Camera } from "../scene/camera";
-import {
-    AmbientLight, RectAreaLight, DirectionalLight, HemisphereLight, PointLight, SpotLight,
-} from "../scene/light";
+import { DirectionalLight } from "../scene/light";
 import { LeafMaterial, Material, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, OpenPBRMaterial, SlangMaterial } from "../scene/material";
 import { geometryLayoutVersion, type BufferGeometry } from "../scene/geometry";
 import { auditGeometry, geometrySource, type GeometryAudit } from "../scene/geometry-audit";
@@ -60,7 +59,7 @@ import { VirtualTextureSystem } from "./vtex";
 import { bindParams, type ParamBinding } from "../debug";
 import { PerspectiveCamera } from "../scene/camera";
 import {
-    FRAME_DATA_FLOATS, type GpuGeometry, type VertexSelection, GpuSceneResources, INSTANCE_FLOATS, LIGHT_FLOATS, MATERIAL_FLAGS, MATERIAL_FLOATS, MATERIAL_PER_SAMPLE, isRefractive, packInstance,
+    growBuffer, worldSphere, FRAME_DATA_FLOATS, type GpuGeometry, type VertexSelection, GpuSceneResources, INSTANCE_FLOATS, LIGHT_FLOATS, MATERIAL_FLAGS, MATERIAL_FLOATS, MATERIAL_PER_SAMPLE, isRefractive, packInstance,
 } from "./gpuscene";
 
 /** Pass through exposed scene colour (SDR clamps to [0,1]). */
@@ -194,14 +193,6 @@ export interface RendererInfo {
 
 /** Fields submitted by {@link Renderer.graphicsSnapshot}, derived from the same per-render measurements. */
 export interface GraphicsSnapshot extends ReturnType<Renderer["collectGraphics"]> {}
-
-/** A structured buffer of `stride`-byte elements that grows (with headroom) to hold `bytes`. */
-function growBuffer(current: GpuBuffer | null, bytes: number, name: string, stride: number): GpuBuffer {
-    if (current && current.size >= bytes) return current;
-    current?.dispose();
-    const elements = Math.max(4, Math.ceil((bytes * 1.5) / stride));
-    return createBuffer({ size: elements * stride, stride, usage: BufferUsage.Storage | BufferUsage.CopyDst, name });
-}
 
 /** Number of instance records uploaded together when part of the instance array changed. */
 const INSTANCE_CHUNK = 32;
@@ -1779,7 +1770,7 @@ export class Renderer {
         withdrawFrame(this);
         releaseControls(this);
         this.setAnimationLoop(null);
-        for (const b of [this.frameBuffer, this.instanceBuffer, this.materialBuffer, this.lightBuffer, this.envBuffer, this.exposureState, this.cullArgs, this.cullVisible, this.cullCounters, this.cullPlaneBuffer]) b?.dispose();
+        for (const b of [this.frameBuffer, this.instanceBuffer, this.lightBuffer, this.envBuffer, this.exposureState, this.cullArgs, this.cullVisible, this.cullCounters, this.cullPlaneBuffer]) b?.dispose();
         this.depthProbe?.dispose(); this.depthResult?.dispose();
         this.inspectPipeline?.dispose(); this.inspectResult?.dispose();
         this.refTracer?.dispose();
@@ -2028,29 +2019,17 @@ export class Renderer {
                 if (m.shadingModel === "hair") this.hasHair = true;
                 if (m.shadingModel === "eye") this.hasEye = true;
             }
-            const materialFloats = new Float32Array(Math.max(1, materials.length) * MATERIAL_FLOATS);
-            const materialUints = new Uint32Array(materialFloats.buffer);
             this.materialSignature = "";
-            this.resources.materialImages.clear();
-            this.resources.hasVirtualSlots = this.resources.hasAntiTile = false;
-            const programs = rayPrograms(materials);
-            if (programs.defines.length || this.rayDefines.length) {
+            const table = this.resources.uploadMaterials(materials, (m, flags) => this.viewFlags(m.id, flags));
+            if (table.rayDefines.length || this.rayDefines.length) {
                 this.giState?.reset(); this.radianceCache.reset(); this.caustics.reset();
             }
-            this.rayDefines = programs.defines;
-            materials.forEach((m, i) => this.resources.packMaterial(m, materialFloats, materialUints, i,
-                m instanceof SlangMaterial && m.raySurface ? programs.tags.get(m.raySurface.entry) : 0));
+            this.rayDefines = table.rayDefines;
             this.sceneChanges++;
             this.accelChanges++;
             this.layoutChanges++;
-            this.materialBuffer = growBuffer(this.materialBuffer, materialFloats.byteLength, "nova materials", MATERIAL_FLOATS * 4);
-            this.materialBuffer.sampledTextures = [...this.resources.materialImages];
-            this.materialFlags = new Uint32Array(materials.length);
-            for (let i = 0; i < materials.length; i++) {
-                const word = i * MATERIAL_FLOATS + MATERIAL_FLAGS;
-                this.materialFlags[i] = materialUints[word] = this.viewFlags(materials[i]!.id, materialUints[word]!);
-            }
-            this.materialBuffer.write(materialFloats);
+            this.materialBuffer = table.materials;
+            this.materialFlags = table.flags;
             this.materialSignature = signature;
         } else if (hadOverrides || this.sampleMaterialIds.size || this.reflectionBindings.size) {
             // View-local changes need only a flags word. No material repack, instance edits or acceleration rebuild.
@@ -2094,12 +2073,8 @@ export class Renderer {
                 scratchLocal.fromArray(instanced.instanceMatrix, i * 16);
                 world = slot.parentIdentity ? scratchLocal : scratchWorld.multiplyMatrices(mesh.matrixWorld, scratchLocal);
             }
-            // The sphere in world space: its centre through the (affine) matrix, its radius times the largest axis scale.
-            const e = world.elements, bc = slot.sphereCenter;
-            sphereOut.x = e[0]! * bc.x + e[4]! * bc.y + e[8]! * bc.z + e[12]!;
-            sphereOut.y = e[1]! * bc.x + e[5]! * bc.y + e[9]! * bc.z + e[13]!;
-            sphereOut.z = e[2]! * bc.x + e[6]! * bc.y + e[10]! * bc.z + e[14]!;
-            sphereOut.r = slot.sphereRadius * Math.sqrt(Math.max(e[0]! * e[0]! + e[1]! * e[1]! + e[2]! * e[2]!, e[4]! * e[4]! + e[5]! * e[5]! + e[6]! * e[6]!, e[8]! * e[8]! + e[9]! * e[9]! + e[10]! * e[10]!));
+            const e = world.elements;
+            worldSphere(world, slot.sphereCenter, slot.sphereRadius, sphereOut);
             const poses = slot.instances;
             if (poses) {
                 const start = i * 16;
@@ -2347,67 +2322,8 @@ export class Renderer {
         const atmosphereSun = this.referenceAtmosphere ? atmo?.sun : null;
 
         // Lights.
-        const localLights = lights.filter((l) => l instanceof PointLight || l instanceof SpotLight || l instanceof RectAreaLight || (l instanceof DirectionalLight));
-        let sun: DirectionalLight | null = null;
-        const lightFloats = new Float32Array(Math.max(1, localLights.length) * LIGHT_FLOATS);
-        const lightUints = new Uint32Array(lightFloats.buffer);
-        let lightCount = 0;
-        let shadowCasters = false;
-        const ambient = new Vector3(), ambientGround = new Vector3();
-        for (const light of lights) {
-            if (light === atmosphereSun) continue;
-            if (light instanceof AmbientLight) {
-                const a = new Vector3(light.color.r, light.color.g, light.color.b).multiplyScalar(light.intensity);
-                ambient.add(a); ambientGround.add(a);
-            }
-            else if (light instanceof HemisphereLight) {
-                ambient.add(new Vector3(light.color.r, light.color.g, light.color.b).multiplyScalar(light.intensity));
-                ambientGround.add(new Vector3(light.groundColor.r, light.groundColor.g, light.groundColor.b).multiplyScalar(light.intensity));
-            } else if (light instanceof DirectionalLight && !sun) sun = light;
-            else if (light instanceof DirectionalLight || light instanceof PointLight || light instanceof SpotLight || light instanceof RectAreaLight) {
-                const o = lightCount * LIGHT_FLOATS;
-                const pos = light.getWorldPosition();
-                const dir = light.getLightDirection();
-                lightFloats[o] = pos.x; lightFloats[o + 1] = pos.y; lightFloats[o + 2] = pos.z;
-                lightFloats[o + 3] = light instanceof DirectionalLight || light instanceof RectAreaLight ? 0 : light.distance;
-                const fn = light.lightFunction ? light.lightFunction(time.elapsed) : 1;
-                const gain = light.intensity * (Number.isFinite(fn) ? fn : 1);
-                lightFloats[o + 4] = light.color.r * gain; lightFloats[o + 5] = light.color.g * gain; lightFloats[o + 6] = light.color.b * gain;
-                lightUints[o + 7] = light instanceof RectAreaLight ? 3 : light instanceof SpotLight ? 1 : light instanceof DirectionalLight ? 2 : 0;
-                if (light instanceof RectAreaLight) {
-                    // The rectangle faces local -Z, its width runs along local X and its height along local Y.
-                    const facing = new Vector3(0, 0, -1).transformDirection(light.matrixWorld);
-                    lightFloats[o + 8] = facing.x; lightFloats[o + 9] = facing.y; lightFloats[o + 10] = facing.z;
-                    lightUints[o + 14] = light.twoSided ? 1 : 0;
-                    const rx = new Vector3(1, 0, 0).transformDirection(light.matrixWorld), ry = new Vector3(0, 1, 0).transformDirection(light.matrixWorld);
-                    lightFloats.set([rx.x, rx.y, rx.z, light.width / 2, ry.x, ry.y, ry.z, light.height / 2], o + 16);
-                    lightFloats[o + 3] = 0;
-                } else if (light instanceof DirectionalLight) {
-                    // Directional light: the "direction" field is the direction toward the light, the shader treats type 2 specially.
-                    lightFloats[o + 8] = -dir.x; lightFloats[o + 9] = -dir.y; lightFloats[o + 10] = -dir.z;
-                } else {
-                    lightFloats[o + 8] = dir.x; lightFloats[o + 9] = dir.y; lightFloats[o + 10] = dir.z;
-                }
-                if (light instanceof SpotLight) {
-                    const inner = light.angle * (1 - light.penumbra);
-                    lightFloats[o + 11] = Math.cos(light.angle); lightFloats[o + 12] = Math.cos(inner);
-                }
-                lightFloats[o + 13] = "radius" in light ? (light as PointLight).radius : 0;
-                if (!(light instanceof RectAreaLight)) {
-                    // Frame for IES azimuth and cookie projection: any stable pair of axes around the light direction.
-                    const axis = new Vector3(lightFloats[o + 8]!, lightFloats[o + 9]!, lightFloats[o + 10]!).normalize();
-                    const ref = Math.abs(axis.y) > 0.99 ? new Vector3(1, 0, 0) : new Vector3(0, 1, 0);
-                    const rx = new Vector3().crossVectors(ref, axis).normalize(), ry = new Vector3().crossVectors(axis, rx);
-                    lightFloats.set([rx.x, rx.y, rx.z, 0, ry.x, ry.y, ry.z, 0], o + 16);
-                }
-                lightUints[o + 14] = (lightUints[o + 14]! & 1) | (!(light instanceof DirectionalLight) && light.castShadow ? 2 : 0);
-                if (lightUints[o + 14]! & 2) shadowCasters = true;
-                lightUints[o + 24] = light.ies ? light.ies.texture.srvIndex : 0xffffffff;
-                lightUints[o + 25] = light.cookie && light instanceof SpotLight ? light.cookie.srvIndex : 0xffffffff;
-                lightFloats[o + 26] = light instanceof SpotLight ? 1 / Math.tan(Math.max(light.angle, 1e-3)) : 1;
-                lightCount++;
-            }
-        }
+        const lighting = packLights(lights, time.elapsed, atmosphereSun);
+        const { sun, lightFloats, lightCount, shadowCasters } = lighting;
         // The primary local-light shadow pass follows the requested setting, even if another
         // feature keeps the TLAS active. Retain light flags for independent fog and path visibility.
         const localRays = this.rayTracedShadows && shadowCasters && !reference;
@@ -2456,7 +2372,6 @@ export class Renderer {
 
         // Frame constants.
         const f = this.frameFloats, u = this.frameUints;
-        f.set(camera.matrixWorldInverse.elements, 0);
         if (this.hybridLike) {
             const wasView = this.hybridViewPrev, wasProj = this.hybridProjPrev;
             this.hybridViewPrev = this.hasPrev ? this.hybridView : Float32Array.from(camera.matrixWorldInverse.elements);
@@ -2474,27 +2389,13 @@ export class Renderer {
             this.sampleView.copy(camera.matrixWorldInverse);
         }
         const proj = this.depthProjection.copy(camera.projectionMatrix);
-        this.projFocal = [proj.elements[0]!, proj.elements[5]!];
-        this.perspective = proj.elements[11] === -1;
-        const e = proj.elements;
-        this.fogProjection = this.perspective ? [e[8]!, e[9]!, 0, 0]
-            : [-e[12]!, -e[13]!, 1 / e[10]!, (e[14]! - 1) / e[10]!];
+        const view = frameProjection(proj);
+        this.projFocal = view.focal;
+        this.perspective = view.perspective;
+        this.fogProjection = view.projection;
         this.projectSample(camera.matrixWorldInverse);
-        f.set(this.hasPrev ? this.prevViewProj.elements : viewProj.elements, 64);
-        const cam = new Vector3().setFromMatrixPosition(camera.matrixWorld);
-        f.set([cam.x, cam.y, cam.z, 0.1], 80);
-        f.set([this.renderWidth, this.renderHeight, 1 / this.renderWidth, 1 / this.renderHeight], 84);
-        f.set([this.jitter[0], this.jitter[1], this.prevJitter[0], this.prevJitter[1]], 88);
-        if (sun) {
-            const toSun = sun.getLightDirection().negate();
-            f.set([toSun.x, toSun.y, toSun.z, sun.angularSize / 2], 92);
-            f.set([sun.color.r * sun.intensity, sun.color.g * sun.intensity, sun.color.b * sun.intensity, 1], 96);
-        } else {
-            f.set([0, 1, 0, 0], 92);
-            f.set([0, 0, 0, 0], 96);
-        }
-        f.set([ambient.x, ambient.y, ambient.z, 0], 100);
-        f.set([ambientGround.x, ambientGround.y, ambientGround.z, Math.min(1, this.renderWidth / this.width)], 116);
+        const cam = packView(f, camera, lighting, this.hasPrev ? this.prevViewProj : viewProj, this.renderWidth, this.renderHeight,
+            this.jitter, this.prevJitter, Math.min(1, this.renderWidth / this.width));
         const metering = this.metering;
         if (metering && this.exposureReset) this.exposureState.write(NEUTRAL_EXPOSURE);
         f.set([scene.environmentIntensity, this.modeName === "reference" ? 0 : this.raySampleLimit, metering ? 1 : 0, this.exposureScale], 104);
@@ -3190,12 +3091,7 @@ export class Renderer {
 
     private projectSample(view: Matrix4): void {
         const proj = this.depthProjection, f = this.frameFloats;
-        const jx = (2 * this.jitter[0]) / this.renderWidth, jy = (-2 * this.jitter[1]) / this.renderHeight;
-        if (proj.elements[11] === -1) { proj.elements[8] -= jx; proj.elements[9] -= jy; } else { proj.elements[12] += jx; proj.elements[13] += jy; }
-        const viewProjJ = new Matrix4().multiplyMatrices(proj, view);
-        f.set(proj.elements, 16);
-        f.set(viewProjJ.elements, 32);
-        f.set(new Matrix4().copy(viewProjJ).invert().elements, 48);
+        projectFrame(f, proj, view, this.jitter, this.renderWidth, this.renderHeight);
     }
 
     private nextSample(shift: [number, number]): void {
@@ -3449,7 +3345,7 @@ export class Renderer {
             focal: this.projFocal, perspective: this.perspective, camera: this.physicalCamera,
             acquire: (w = width, h = height) => res.acquire(w, h),
             release: (t) => res.release(t),
-            linearDepth: () => res.linearDepth(revision, depth, self.frameBuffer!, self.renderWidth, self.renderHeight),
+            linearDepth: () => res.linearDepth(revision, depth, self.frameBuffer!),
             rayScene: () => {
                 if (!SceneAccel.supported || self.instanceCount === 0 || self.modeName === "reference") return null;
                 if (self.accelPreparedFrame !== self.prepareCount) self.updateAccel();

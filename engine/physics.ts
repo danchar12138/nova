@@ -82,7 +82,10 @@ export class RigidBody {
 
     /** Teleports the body (metres, quaternion x y z w). Moving a solid wakes collision-enabled neighbours
      * near its old and new bounds. No swept contacts or travel velocity. Use {@link RigidBody.moveTo} for
-     * continuous kinematic motion, e.g. a moving support (移动平台). */
+     * continuous kinematic motion, e.g. a moving support (移动平台).
+     *
+     * @effect 关联物体直接出现在指定位置并转到指定朝向，途中没有移动过程。The linked object snaps to the chosen position and orientation without travelling through the space in between.
+     */
     setTransform(position: Vec3, rotation: Quat = [0, 0, 0, 1]): void {
         native.physicsSetTransform(this.handle, position, rotation);
         if (this.object) {
@@ -101,7 +104,10 @@ export class RigidBody {
         native.physicsSetVelocity(this.handle, linear, angular);
     }
 
-    /** Apply a single kick (刚体冲量) in N·s at the centre of mass or a world-space point. An off-centre impulse can also cause spin. */
+    /** Apply a single kick (刚体冲量) in N·s at the centre of mass or a world-space point. An off-centre impulse can also cause spin.
+     *
+     * @effect 猛推一下会改变物体的运动速度，推力偏离重心时还可能让它打转。A sudden push changes how the object moves and can also spin it if applied off center.
+     */
     applyImpulse(impulse: Vec3, point?: Vec3): void {
         native.physicsApplyImpulse(this.handle, impulse, point ?? []);
     }
@@ -196,6 +202,8 @@ export class Character {
     /**
      * Moves the character for `dt` seconds (default: one fixed step) and returns its new state. Call it once per fixed step.
      * `input.velocity` is the wanted horizontal velocity in m/s; `input.jumpSpeed` makes it jump when it stands on ground.
+     *
+     * @effect 角色沿指定方向移动，着地时可以起跳。The character moves in the chosen direction and can jump while grounded.
      */
     move(input: CharacterInput, dt: number = time.fixedDelta): CharacterState {
         const inverse = feetTransform(this.object, this.inverse);
@@ -271,7 +279,10 @@ export class Physics {
      * indices (Uint32Array, zero-based) or ordinary arrays. Later edits do not update the body.
      * Choose shape "refitMesh" for {@link RigidBody.updateMesh} edits or {@link RigidBody.moveMesh} motion. It retains float32 positions,
      * face adjacency and a spatial index, accepts nondegenerate triangles only and preserves original triangle IDs.
-     * Use consistent counterclockwise winding for one-sided contacts. See {@link DeformedGeometry.readPosePositions}. */
+     * Use consistent counterclockwise winding for one-sided contacts. See {@link DeformedGeometry.readPosePositions}.
+     *
+     * @effect 让物体在重力下掉落、相互碰撞或被撞倒。Dynamic bodies fall under gravity and can knock each other over on impact.
+     */
     addBody(options: BodyOptions = {}): RigidBody {
         const { object, ...desc } = options;
         if (object && !options.position) desc.position = [object.position.x, object.position.y, object.position.z];
@@ -325,7 +336,10 @@ export class Physics {
         return new Character(this, id, [...(desc.position ?? [0, 0, 0])] as Vec3, object);
     }
 
-    /** Creates a constraint (fixed, point, hinge, distance, slider) between two bodies, or a body and the world (bodyB = null). */
+    /** Creates a constraint (fixed, point, hinge, distance, slider) between two bodies, or a body and the world (bodyB = null).
+     *
+     * @effect 用铰链连接的物体能绕指定轴转动，设定角度上下限后只能在该范围内摆动。A hinged object pivots around the chosen axis and swings only within the angular limits when set.
+     */
     addConstraint(options: { type: "fixed" | "point" | "hinge" | "distance" | "slider"; bodyA: RigidBody; bodyB?: RigidBody | null; anchor?: Vec3; axis?: Vec3; limitMin?: number; limitMax?: number }): { remove(): void } {
         const id = native.physicsCreateConstraint({
             type: options.type,
@@ -339,7 +353,10 @@ export class Physics {
         return { remove: () => native.physicsRemoveConstraint(id) };
     }
 
-    /** Makes two collision layers (0..15) collide or not (all pairs collide by default). */
+    /** Makes two collision layers (0..15) collide or not (all pairs collide by default).
+     *
+     * @effect 关闭两层之间的碰撞后，分属这两层的物体相遇时可以互相穿过。Disabling collisions between two layers lets objects on opposite layers pass through each other.
+     */
     setLayerCollision(a: number, b: number, collide: boolean): void {
         native.physicsSetLayerCollision(a, b, collide);
     }

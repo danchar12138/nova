@@ -69,6 +69,7 @@ export function onAssetReload(callback: (event: AssetReloadEvent) => void): () =
  * Reloads every loaded asset that was read from `path` (or `"*"` for all of them), in place. The engine calls this itself when a file changes on disk;
  * call it by hand after writing a file from the game, or in a test.
  *
+ * @effect 成功重载修改过的音效后，正在播放的声音会播完旧版本，下次播放才听到新版本。After a sound reloads successfully, current playback finishes with the old audio and the next play uses the new audio.
  * @example
  * writeFile(".nova/test/tone.wav", newBytes);
  * reloadAsset(".nova/test/tone.wav");   // the Sound loaded from it now has the new samples

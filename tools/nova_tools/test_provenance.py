@@ -50,9 +50,10 @@ class BuildProvenance(unittest.TestCase):
         self.counter = 0
         self.run_build()
 
-    def run_build(self, config='dev', target=None, linked=p.TARGETS, during=None, expected=0):
+    def run_build(self, config='dev', target=None, linked=p.TARGETS, during=None, expected=0, failure=None):
         directory = self.root / 'build/native' / config
         self.counter += 1
+        self.steps = []
 
         def cmake(step, **kwargs):
             self.assertEqual(kwargs['cwd'], self.root)
@@ -61,12 +62,15 @@ class BuildProvenance(unittest.TestCase):
                          f'CMAKE_CACHEFILE_DIR:INTERNAL={directory}\n').encode())
                 self.put('third_party/src/nrd/Shaders/NRDConfig.hlsli', str(self.counter).encode())
                 return 0, '-- Build files have been written to: ' + str(directory)
+            self.steps.append(step)
             if during:
                 during()
             with (directory / '.ninja_log').open('ab') as log:
                 for name in linked:
                     log.write(f'1\t2\t{self.counter}\tbin/{name}.exe\tabc\n'.encode())
                     self.put(directory / 'bin' / (name + '.exe'), str(self.counter).encode())
+            if failure and len(self.steps) == 1:
+                return 1, failure
             return 0, ''
 
         with patch.object(cmd_build, 'msvc_env', return_value={}), patch.object(cmd_build, 'run', side_effect=cmake), \
@@ -183,6 +187,59 @@ class BuildProvenance(unittest.TestCase):
         self.put('native/core/a.h', b'z')
         self.run_build(target='nova', linked=['nova'])
         self.assertIn('nova_mp4', self.inspect(False)['targets'])
+
+    def test_locked_link_preserves_progress_without_certifying_a_failed_build(self):
+        receipt = self.root / 'build/native/dev' / p.ORIGIN
+        original = receipt.read_bytes()
+        self.put('CMakeLists.txt', b'changed')
+        failure = 'LINK : fatal error LNK1168: cannot open bin/nova.exe for writing'
+        failed = self.run_build(linked=p.TARGETS[1:], failure=failure, expected=1)
+        self.assertEqual(len(self.steps), 1)
+        self.assertIn('--clean-first', self.steps[0])
+        self.assertEqual(failed['retry_args'], ['build', '--config', 'dev'])
+        self.assertIn('running tests or processes', failed['message'])
+        self.assertIn(failure, failed['message'])
+        self.assertTrue(failed['link_retry_saved'])
+        self.assertEqual(receipt.read_bytes(), original)
+        self.inspect(False)
+        again = self.run_build(linked=[], failure=failure, expected=1)
+        self.assertTrue(again['resumed_link'])
+        self.assertNotIn('--clean-first', self.steps[0])
+        resumed = self.run_build(linked=['nova'])
+        self.assertNotIn('--clean-first', self.steps[0])
+        self.assertEqual(set(resumed['origin']['linked']), set(p.TARGETS))
+        self.assertFalse((receipt.parent / 'nova-pending-link.json').exists())
+        self.inspect()
+
+    def test_link_retry_rejects_changed_inputs_outputs_or_log(self):
+        for name in ('native/app/app.cpp', 'build/native/dev/bin/nova_mp4.exe', 'build/native/dev/.ninja_log'):
+            self.put('CMakeLists.txt', name.encode())
+            self.run_build(linked=p.TARGETS[1:], failure='fatal error LNK1168: bin/nova.exe', expected=1)
+            if name.endswith('.ninja_log'):
+                with (self.root / name).open('ab') as stream:
+                    stream.write(b'other log entry\n')
+            else:
+                self.put(name, b'changed')
+            result = self.run_build()
+            self.assertNotIn('resumed_link', result)
+            self.assertIn('--clean-first', self.steps[0])
+
+    def test_missing_fresh_link_after_unlock_still_fails(self):
+        self.put('CMakeLists.txt', b'changed')
+        self.run_build(linked=p.TARGETS[1:], failure='fatal error LNK1168: bin/nova.exe', expected=1)
+        result = self.run_build(linked=[], expected=1)
+        self.assertNotIn('--clean-first', self.steps[0])
+        self.assertIn('missing fresh Ninja links for nova', result['error'])
+        self.inspect(False)
+
+    def test_incremental_link_retry_does_not_repeat_clean_or_change_target(self):
+        self.put('CMakeLists.txt', b'changed')
+        self.run_build(failure='fatal error LNK1235: invalid symbol table')
+        self.assertIn('--clean-first', self.steps[0])
+        self.assertEqual(self.steps[1], [arg for arg in self.steps[0] if arg != '--clean-first'])
+        result = self.run_build(target='nova_tests', linked=[], failure='fatal error LNK1168: nova_tests.exe', expected=1)
+        self.assertEqual(result['retry_args'], ['build', '--config', 'dev', '--target', 'nova_tests'])
+        self.assertEqual(len(self.steps), 1)
 
     def test_race_and_unlinked_exe(self):
         self.run_build(during=lambda: self.put('native/app/app.cpp', b'y'), expected=1)

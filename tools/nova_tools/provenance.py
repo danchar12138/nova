@@ -381,13 +381,16 @@ def _save(directory, record):
 
 
 class BuildOrigin:
-    """Only update an executable's origin if Ninja actually linked it in this invocation."""
+    """Only certify links observed during this build, including a verified LNK1168 continuation."""
 
     def __init__(self, root, config, target, refresh_stale=False):
         self.root, self.config = root, config
         self.refresh_stale = refresh_stale
         self.directory = root / 'build/native' / config
         self.full = target in (None, 'all')
+        self.target = target
+        self.pending = self.directory / 'nova-pending-link.json'
+        self.resumed = False
         self.before = _links(self.directory)
         self.git = _git(root)
         self.copies = _copies(root, config)
@@ -399,6 +402,44 @@ class BuildOrigin:
         changes = _changed(self.old['inputs'], self.inputs) if self.old else []
         self.required = set(_affected(changes)[1]) if self.old else set(TARGETS)
 
+    def _link_state(self, before):
+        # Ninja can finish other links before a locked executable stops the build.
+        # Bind their original stamps to the exact inputs and surviving outputs.
+        names = [name + '.exe' for name in TARGETS]
+        if self.config == 'shipping':
+            names.append('nova.pdb')
+        outputs = {name: file_digest(path) for name in names if (path := self.directory / 'bin' / name).is_file()}
+        return _digest([str(self.directory), self.target, self.refresh_stale, self.git, self.toolchain, self.inputs,
+                        self.old and self.old['origin_sha256'], before, file_digest(self.directory / '.ninja_log'), outputs])
+
+    def save_link_retry(self):
+        # Never publish an origin on failure. Target-only builds already skip cleaning.
+        if not self.full:
+            return False
+        before = {key: stamp.hex() for key, stamp in self.before.items()}
+        try:
+            state = dict(before=before, signature=self._link_state(before))
+            with self.pending.open('x', encoding='utf8') as stream:
+                json.dump(state, stream)
+        except OSError:
+            return False
+        return True
+
+    def _resume_link(self):
+        if not self.full or not self.pending.is_file():
+            return False
+        try:
+            payload = self.pending.read_bytes()
+            self.pending.unlink()
+            state = json.loads(payload)
+            before = state['before']
+            if isinstance(before, dict) and state['signature'] == self._link_state(before):
+                self.before = {key: bytes.fromhex(value) for key, value in before.items()}
+                return True
+        except _INVALID:
+            pass
+        return False
+
     def configure(self, env):
         self.toolchain = _toolchain(self.directory, self.config, env)
         if self.old and self.old['toolchain'] != self.toolchain:
@@ -408,6 +449,9 @@ class BuildOrigin:
             # A release must never combine that target with stale binaries from
             # an older checkout, so refresh the complete native target set.
             self.required = set(TARGETS)
+        self.resumed = self._resume_link()
+        if self.resumed:
+            return False
         if self.full and self.before:
             # A missing receipt, changed SDK or corrupt bin cannot be repaired by a no-op build.
             if self.required == set(TARGETS):
