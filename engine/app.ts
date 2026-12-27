@@ -175,6 +175,16 @@ export function onDisplayResize(callback: ResizeCallback): () => void {
 export interface WindowState {
     readonly width: number;
     readonly height: number;
+    /** SDL coordinates. Width and height above and Nova pointer coordinates already use physical pixels. */
+    readonly logicalWidth: number;
+    readonly logicalHeight: number;
+    /** Session-local display identity. Scale and monitor can change without a pixel resize. Zero means unknown. */
+    readonly displayId: number;
+    /** Pixels per window unit. For UI use displayScale directly, never multiply by pixelDensity twice. */
+    readonly pixelDensity: number;
+    readonly displayScale: number;
+    readonly contentScale: number;
+    readonly desktopRefreshHz: number;
     readonly desktopWidth: number;
     readonly desktopHeight: number;
     readonly fullscreen: boolean;

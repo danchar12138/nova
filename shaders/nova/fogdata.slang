@@ -2,6 +2,7 @@
 // x, y cover the screen, z slices the view depth exponentially from `near` to `far`.
 import nova.common;
 import nova.sampling;
+import nova.refheightfog;
 
 struct FogParams
 {
@@ -181,11 +182,6 @@ float fogRangeWindow(float dist, float range)
     return r * r;
 }
 
-float fogHeightDensity(float baseDensity, float falloff, float relativeHeight)
-{
-    return baseDensity * exp(-falloff * max(relativeHeight, 0.0));
-}
-
 /// Extinction (1/m) of the global height fog and of the local volumes at `world`; `sigmaS` is the scattering coefficient (rgb, 1/m).
 float fogMediumAt(FogParams fp, StructuredBuffer<float4> volumes, float3 world, out float3 sigmaS)
 {
@@ -207,36 +203,12 @@ float fogMediumAt(FogParams fp, StructuredBuffer<float4> volumes, float3 world, 
     return sigmaT;
 }
 
-float fogPieceExp(float k, float h1, float h2, float len)
-{
-    float d = h2 - h1;
-    if (abs(k * d) < 1e-4)
-        return len * exp(-k * h1);
-    return len * (exp(-k * h1) - exp(-k * h2)) / (k * d);
-}
-
-/// Optical depth of the global height fog along the segment a -> b (closed form; the local volumes are not included).
+// Same optical path as reference transport and standalone heightFogSegment, including zero falloff.
 float fogOpticalDepth(FogParams fp, float3 a, float3 b)
 {
     float len = length(b - a);
-    if (len < 1e-4 || fp.medium.x <= 0.0)
-        return 0.0;
-    float k = max(fp.medium.y, 1e-5);
-    float ha = a.y - fp.medium.z, hb = b.y - fp.medium.z;
-    float tau;
-    if (ha >= 0.0 && hb >= 0.0)
-        tau = fogPieceExp(k, ha, hb, len);
-    else if (ha < 0.0 && hb < 0.0)
-        tau = len;
-    else
-    {
-        float s0 = ha / (ha - hb);   // fraction of the segment above (or below) the base height at its start
-        if (ha >= 0.0)
-            tau = fogPieceExp(k, ha, 0.0, len * s0) + len * (1.0 - s0);
-        else
-            tau = len * s0 + fogPieceExp(k, 0.0, hb, len * (1.0 - s0));
-    }
-    return tau * fp.medium.x;
+    if (len == 0.0 || fp.medium.x <= 0.0) return 0.0;
+    return referenceHeightDepth(fp.medium.xyz, a.y, (b.y - a.y) / len, len);
 }
 
 // For local media, integrate only inside each intersected region. Marching the entire segment would miss

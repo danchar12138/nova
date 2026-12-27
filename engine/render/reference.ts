@@ -9,7 +9,7 @@ import {
 import type { MeshPhysicalMaterial } from "../scene/material";
 import type { SceneAccel } from "./accel";
 import { MAX_FOG_VOLUMES, type VolumetricFog } from "./fog";
-import { FOG_VOLUME_FLOATS, FogStorage, packFogVolume } from "./fogpack";
+import { FOG_VOLUME_FLOATS, FogStorage, checkHeightFog, packFogVolume } from "./fogpack";
 import { NovaError } from "../errors";
 import { packReferenceCameraMotion, type ReferenceCameraMotion, type ReferenceCameraExposure } from "./camera-motion";
 import type { ReferenceAtmosphereInputs } from "./atmosphere";
@@ -226,10 +226,7 @@ export class ReferenceTracer {
         }
         this.fogData.set([volumes.length, fog.anisotropy, fog.sunScale, fog.ambientScale]);
         if (fog.density !== 0) {
-            if (![fog.density, fog.heightFalloff, fog.baseHeight, ...fog.albedo].every(finite) ||
-                fog.density < 0 || fog.heightFalloff < 0 || fog.albedo.some((value) => value < 0 || value > 1)) {
-                throw new NovaError("NV-RENDER-0001", "reference height fog requires a finite base height, non-negative extinction/falloff and albedo in 0..1");
-            }
+            checkHeightFog(fog);
             this.fogData.set([fog.density, fog.heightFalloff, fog.baseHeight, 0, ...fog.albedo, 0], 4);
         } else {
             this.fogData.fill(0, 4, 12);

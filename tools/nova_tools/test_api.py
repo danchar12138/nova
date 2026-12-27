@@ -544,14 +544,14 @@ class ApiLookupTests(unittest.TestCase):
             match = next(r for r in info['suggestions'] if r['name'].startswith(expected))
             self.assertGreater(match['similarity'], 0)
             self.assertIn(match['source'], [row['source'] for row in self.exact(match['name'])])
-        for result, name in zip(rows[3:], ('Renderer.fog', 'EditableMesh.bevelFace', 'Renderer.rayTracedReflections')):
+        for result, name in zip(rows[3:], ('Renderer.fog', 'EditableMesh.bevelEdges', 'Renderer.rayTracedReflections')):
             self.assertIn(name, [row['name'] for row in result['matches'][:3]])
         self.assertEqual(rows[-1]['semantic']['suggestions'], [])
         self.assertNotIn('semantic', lookup('Renderer.fog'))
 
     def test_full_names_and_visible_terms_limit_unrelated_vector_suggestions(self):
         queries = {'rigid body': 'RigidBody', 'scene background': 'Scene.background',
-                   'moving occluder': 'Renderer.taaDepthRejection', 'mesh 倒角': 'EditableMesh.bevelFace',
+                   'moving occluder': 'Renderer.taaDepthRejection', 'mesh 倒角': 'EditableMesh.bevelEdges',
                    'temporal ghosting': 'Renderer.taaDepthRejection'}
         for model in ('off', ''):
             with patch.dict(os.environ, NOVA_API_MODEL=model):

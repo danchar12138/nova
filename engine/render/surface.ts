@@ -14,7 +14,7 @@ function fail(message: string): never { throw new NovaError("NV-RENDER-0001", `R
  * periodicCoverage(phase,lo,hi,fwidth(phase)) and edgeCoverage(signedDistance,width). For varying cells sum intervalCoverage weighted by each value.
  * For varying normals use filteredRoughness, for cross-view coverage use keepCoverage(seed,weight).
  * Share {@link fitShadowCascades} across draw paths. For linear scattering see {@link FogPasses} or
- * import nova.mediumintegral and composeMedium(mediumSegment(source, extinction, metres), float4(rgb,0)).
+ * import nova.mediumintegral for heightFogSegment, mediumSegment and composeMedium(segment,float4(rgb,0)).
  * @example
  * const view = new RenderSurface();
  * onFrame(() => {
@@ -28,6 +28,7 @@ export class RenderSurface {
     private readonly sum = new SpatialResolve();
     private temporal?: TemporalResolve;
     private previous?: GpuTexture;
+    private previousInput?: { width:number; height:number; integrated:boolean };
     private area?: AreaDownsample;
     private fit?: ComputePipeline;
     private sampler?: GpuSampler;
@@ -74,24 +75,39 @@ export class RenderSurface {
         } finally { this.sampling = false; }
     }
 
+    /** Borrow alternating reversed depth attachments before drawing, then pass the result to reproject.
+     * For point samples, history uses the prior attachment and jitter without a copy. A custom pair can
+     * instead supply depthHistory directly. Cuts or projection depth-range changes need resetHistory(). */
+    depthTarget(width = display.width, height = display.height): GpuTexture {
+        const key = this.lastDepth && this.lastDepth.depth === this.targets.get("depth0") ? "depth1" : "depth0";
+        return this.allocate(key,"depth32float",width,height,TextureUsage.DepthStencil | TextureUsage.Sampled);
+    }
+    private lastDepth?: TemporalInputs["depthHistory"];
+
     /** Resolve linear RGBA16F using {@link TemporalResolve}. Supply actual jitter in pixels (or integrated),
      * reversed depth and previous-minus-current unjittered UV motion. History rotates on success only.
      * Call resetHistory on cuts or skipped views. Resize of the output starts a new history automatically.
      * The returned texture is the next history. Read only, before color grading and UI. */
-    reproject(input: Omit<TemporalInputs, "history" | "output" | "depthHistory"> & Required<Pick<TemporalInputs, "motion" | "depth">>,
+    reproject(input: Omit<TemporalInputs, "history" | "output"> & Required<Pick<TemporalInputs, "motion" | "depth">>,
               width = display.width, height = display.height): GpuTexture {
         if (!input.depth || !input.motion) fail("reprojection requires reversed depth and UV motion, use sample for spatial AA");
-        const history = this.previous?.width === width && this.previous.height === height ? this.previous : undefined;
+        const old = this.previousInput, integrated = input.jitter === "integrated";
+        const history = this.previous?.width === width && this.previous.height === height &&
+            old?.width === input.current.width && old.height === input.current.height && old.integrated === integrated ? this.previous : undefined;
+        const own = input.depth === this.targets.get("depth0") || input.depth === this.targets.get("depth1");
+        const depthHistory = history ? input.depthHistory ?? (own ? this.lastDepth : undefined) : undefined;
         const output = this.allocate(this.previous && this.previous === this.targets.get("a") ? "b" : "a", "rgba16float", width, height,
                                      TextureUsage.Storage | TextureUsage.Sampled | TextureUsage.CopySrc);
         this.temporal ??= new TemporalResolve();
-        this.temporal.dispatch({ ...input, history, output });
+        this.temporal.dispatch({ ...input, history, depthHistory, output });
+        this.previousInput = { width: input.current.width, height: input.current.height, integrated };
+        this.lastDepth = own && input.jitter !== "integrated" ? { depth:input.depth, jitter:[...input.jitter] } : undefined;
         this.previous = output;
         return output;
     }
 
     /** Invalidate the temporal reference without reallocating. */
-    resetHistory(): void { this.previous = undefined; }
+    resetHistory(): void { this.previous = this.previousInput = this.lastDepth = undefined; }
 
     /** Fit opaque sRGB RGBA8 into display pixels, center with black margins. Linear-light area reduction up to 16x,
      * bilinear enlargement. Integer mode uses exact nearest replication and rejects undersized displays.

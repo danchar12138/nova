@@ -1035,6 +1035,7 @@ export function copyTexture(src: GpuTexture, dst: GpuTexture): void {
  * For linear-light area reduction of supersampled sRGB frames see {@link AreaDownsample.presentSrgb}.
  * This blit adds no temporal AA or vendor upscaling. Apply any reconstruction before present(). Last blit per
  * target wins; rgba16float requires the HDR target. Check display.present for actual source and target sizes.
+ * @see RenderSurface For display-sized targets, AA and aspect fitting before presentation.
  */
 export function present(texture: GpuTexture): void {
     texture["alive"]("present");

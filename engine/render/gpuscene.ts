@@ -1037,6 +1037,7 @@ export class GpuSceneResources extends GpuGeometryCache {
         }
         if (material.transparent) flags |= 1;
         if (material.vertexColors) flags |= 4;
+        if ((material instanceof MeshStandardMaterial || material instanceof OpenPBRMaterial) && material.specularAA) flags |= 1 << 13;
         if (material.vertexAlpha) flags |= 512;   // kMatVertexAlpha
         if (material instanceof MeshPhysicalMaterial) {
             const coat = material.clearcoatNormalMap;

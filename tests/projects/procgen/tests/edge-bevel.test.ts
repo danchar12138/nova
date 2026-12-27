@@ -1,0 +1,200 @@
+import { BufferAttribute, BufferGeometry, EditableMesh, Physics, Vector3 } from "nova";
+import { describe, expect, it } from "nova/test";
+
+function prism(scale = 1) {
+    return EditableMesh.extrude([[0,0],[4*scale,0],[3*scale,2*scale],[0,2*scale]],2*scale);
+}
+
+// Independently check the indexed collider and every split render corner before integrating volume.
+function measure(mesh: EditableMesh) {
+    const {vertices,indices} = mesh.toStaticMesh(), g = mesh.toGeometry({requireUvArea:true});
+    const {position,normal,vertexId,uv} = g.attributes, render = g.index!.array;
+    const point = (i:number) => new Vector3().fromArray(vertices,3*i);
+    const directed = new Set<string>();
+    expect(mesh.isClosed).toBe(true);
+    expect(g.uvPrecision.degenerate).toBe(0);
+    expect(uv.array.every(Number.isFinite)).toBe(true);
+    expect(render.length).toBe(indices.length);
+    expect(new Set(indices).size).toBe(mesh.vertexCount);
+    let volume = 0;
+    for (let i = 0; i < indices.length; i += 3) {
+        const a = point(indices[i]), b = point(indices[i+1]), c = point(indices[i+2]);
+        const cross = b.sub(a).cross(c.sub(a));
+        volume += a.dot(cross)/6;
+        cross.normalize();
+        for (let j = 0; j < 3; j++) {
+            const id = indices[i+j], k = render[i+j];
+            directed.add(`${id}/${indices[i+(j+1)%3]}`);
+            expect(vertexId.getX(k)).toBe(id);
+            expect(new Vector3().fromBufferAttribute(position,k).distanceTo(point(id))).toBe(0);
+            const n = new Vector3().fromBufferAttribute(normal,k);
+            expect(n.length()).toBeCloseTo(1,5);
+            expect(n.dot(cross)>0).toBe(true);
+        }
+    }
+    expect(directed.size).toBe(indices.length);
+    for (const edge of directed) expect(directed.has(edge.split("/").reverse().join("/"))).toBe(true);
+    return volume;
+}
+
+describe("selected edge bevel",()=>{
+    it("trims two connected edges of a trapezoid, counting the shared corner once",()=>{
+        for (const scale of [.001,1,1000]) {
+            const m = prism(scale).setMaterial([0],17), [a,b,,d] = m.face(0).rings[0];
+            const w = .4, strips = m.bevelEdges([[d,a],[a,b]],w*scale);
+            expect(strips).toEqual([6,7]);
+            for (const id of strips) {
+                expect(m.face(id).sourceFaceId).toBe(0);
+                expect(m.face(id).materialId).toBe(17);
+            }
+            // At inset s, remaining XY area = integral from s to 2 of (4-y/2-s) dy.
+            expect(measure(m)/scale**3).toBeCloseTo(14-3*w*w+5*w**3/12,5);
+            expect(m.vertex(2).distanceTo(new Vector3(3*scale,2*scale,0))).toBe(0);
+            if (scale === 1) {
+                const world = new Physics({autoStep:false});
+                try {
+                    world.addBody(m.toStaticMesh());
+                    for (const [x,y] of [[.1,.2],[.21,.07],[1,1]])
+                        expect(world.raycast([x,y,3],[0,0,-1],4)!.distance).toBeCloseTo(1+w-Math.min(w,x,y),5);
+                } finally { world.dispose(); }
+            }
+        }
+    });
+
+    it("uses the true dihedral of a 3-4-5 prism and unrolls a tangent circular section",()=>{
+        for (const segments of [1,2,8]) {
+            const m = EditableMesh.extrude([[0,0],[4,0],[0,3]],2);
+            const w = .6, r = w/3, theta = Math.atan2(.6,-.8);
+            const strips = m.bevelEdges([[1,4]],w,segments);
+            const sector = .5*r*r*(segments*Math.sin(theta/segments)-Math.sin(theta));
+            expect(measure(m)).toBeCloseTo(12-2*(.3*w*w-sector),5);
+            const g = m.toGeometry(), {faceId,position,uv,normal,vertexId} = g.attributes;
+            const seen = new Map<number,number[]>();
+            for (let i = 0; i < g.vertexCount; i++) if (strips.includes(faceId.getX(i))) {
+                const dx = position.getX(i)-(4-w), dy = position.getY(i)-r;
+                expect(Math.hypot(dx,dy)).toBeCloseTo(r,5);
+                if (segments > 1) {
+                    expect(normal.getX(i)).toBeCloseTo(dx/r,5);
+                    expect(normal.getY(i)).toBeCloseTo(dy/r,5);
+                }
+                const k = vertexId.getX(i), sample = [uv.getX(i),uv.getY(i),normal.getX(i),normal.getY(i)];
+                if (seen.has(k)) for (const [j,x] of sample.entries()) expect(x).toBeCloseTo(seen.get(k)![j],6);
+                seen.set(k,sample);
+            }
+            expect(seen.size).toBe(2*(segments+1));
+        }
+    });
+
+    it("closes a rounded loop on sloping sides and retains its central through hole",()=>{
+        const m = EditableMesh.extrude([[0,0],[4,0],[3,2],[0,2]],2,{holes:[[[1,.5],[2,.5],[2,1.5],[1,1.5]]]});
+        const ring = m.face(0).rings[0];
+        const ids = m.bevelEdges(ring.map((v,i)=>[v,ring[(i+1)%ring.length]]),.2,4);
+        expect(ids.length).toBe(16);
+        expect(m.face(0).rings.length).toBe(2);
+        const volume = measure(m);
+        expect(volume < 12 && volume > 11.8).toBe(true);
+        expect(EditableMesh.fromGeometry(m.toGeometry()).isClosed).toBe(true);
+    });
+
+    it("refuses a setback intersecting a through hole without modifying the solid",()=>{
+        const m = EditableMesh.extrude([[0,0],[4,0],[3,2],[0,2]],2,{holes:[[[1,.5],[2,.5],[2,1.5],[1,1.5]]]});
+        const ring = m.face(0).rings[0], before=m.toStaticMesh();
+        const bottom=ring.filter(i=>m.vertex(i).y===0);
+        expect(bottom.length).toBe(2);
+        expect(()=>m.bevelEdges([[bottom[0],bottom[1]]],.7,4)).toThrow();
+        expect(m.toStaticMesh()).toEqual(before);
+    });
+
+    it("keeps split UV charts on an imported triangulated prism rotated off the extrusion axis",()=>{
+        const g = prism().toGeometry(), {position,normal,uv,faceId} = g.attributes;
+        // Rotate about Y. New coordinates are (z,y,-x). Give the top and front unrelated UV charts.
+        for (let i = 0; i < g.vertexCount; i++) {
+            const x = position.getX(i), y = position.getY(i), z = position.getZ(i);
+            position.setXYZ(i,z,y,-x);
+            normal.setXYZ(i,normal.getZ(i),normal.getY(i),-normal.getX(i));
+            if (faceId.getX(i) === 0) uv.array.set([10+2*x,8-y],2*i);
+            if (faceId.getX(i) === 2) uv.array.set([-3*x,z-4],2*i);
+        }
+        const m = EditableMesh.fromGeometry(g), count = m.faceCount;
+        const find = (x:number) => Array.from({length:m.vertexCount},(_,i)=>i)
+            .find(i=>m.vertex(i).distanceTo(new Vector3(2,0,-x))===0)!;
+        m.bevelEdges([[find(0),find(4)]],.25,4);
+        const output = m.toGeometry().attributes;
+        let cap = 0, wall = 0;
+        for (let k = 0; k < output.position.count; k++) {
+            if (output.faceId.getX(k) >= count) continue;
+            const x = -output.position.getZ(k), y = output.position.getY(k), z = output.position.getX(k);
+            const source = output.sourceFaceId.getX(k);
+            if (source === 0) {
+                expect(output.uv.getX(k)).toBeCloseTo(10+2*x,5);
+                expect(output.uv.getY(k)).toBeCloseTo(8-y,5);
+                if (y === .25) cap++;
+            }
+            if (source === 2) {
+                expect(output.uv.getX(k)).toBeCloseTo(-3*x,5);
+                expect(output.uv.getY(k)).toBeCloseTo(z-4,5);
+                if (z === 1.75) wall++;
+            }
+        }
+        expect(cap >= 3 && wall >= 3).toBe(true);
+        expect(measure(m) < 14).toBe(true);
+    });
+
+    it("meets three cuts at a shared vertex independently of edge order and orientation",()=>{
+        for (const segments of [1,5]) {
+            const first = prism(), second = prism();
+            first.bevelEdges([[7,4],[4,5],[0,4]],.3,segments);
+            second.bevelEdges([[4,0],[5,4],[4,7]],.3,segments);
+            const volume = measure(first);
+            expect(measure(second)).toBeCloseTo(volume,5);
+            expect(first.vertexCount).toBe(second.vertexCount);
+            if (segments === 1) {
+                const center = new Vector3(.15,.15,1.85);
+                const nearest = Math.min(...Array.from({length:first.vertexCount},(_,i)=>first.vertex(i).distanceTo(center)));
+                expect(nearest).toBeCloseTo(0,8);
+            }
+        }
+    });
+
+    it("cuts between two valence-four vertices without assuming planar end caps",()=>{
+        const g = new BufferGeometry();
+        g.setAttribute("position",new BufferAttribute(Float32Array.of(0,0,1, 1,0,0, 0,1,0, -1,0,0, 0,-1,0, 0,0,-1),3));
+        g.setIndex(new BufferAttribute(Uint16Array.of(0,1,2, 0,2,3, 0,3,4, 0,4,1, 5,2,1, 5,3,2, 5,4,3, 5,1,4),1));
+        const m = EditableMesh.fromGeometry(g), w = .3, delta = w*Math.sqrt(2/3);
+        const [cut] = m.bevelEdges([[0,1]],w);
+        // In the unit octahedron |x|+|y|+|z|<=1, integrate the removed region x+z>1-delta.
+        expect(measure(m)).toBeCloseTo(4/3-delta**2+delta**3/3,6);
+        const ring = m.face(cut).rings[0];
+        expect(ring.length).toBe(6);
+        for (const id of ring) {
+            const p = m.vertex(id);
+            expect(p.x+p.z).toBeCloseTo(1-delta,8);
+        }
+    });
+
+    it("trims a reentrant corner locally and leaves the far arms intact",()=>{
+        for (const n of [1,3,8]) {
+            const m = EditableMesh.extrude([[0,0],[3,0],[3,1],[1,1],[1,3],[0,3]],2);
+            const before = m.vertex(4).clone();
+            m.bevelEdges([[3,9]],.25,n);
+            expect(measure(m)).toBeCloseTo(10+2*.25**2*(1-.5*n*Math.sin(Math.PI/(2*n))),5);
+            expect(m.vertex(4).distanceTo(before)).toBe(0);
+        }
+    });
+
+    it("rejects duplicate, missing, over-wide and coplanar cuts without partial edits",()=>{
+        const m = prism(), before = m.toStaticMesh(), uv = m.toGeometry().attributes.uv.array;
+        expect(()=>m.bevelEdges([[4,5],[5,4]],.2,3)).toThrow("duplicate");
+        expect(()=>m.bevelEdges([[4,6]],.2)).toThrow("shared edge");
+        expect(()=>m.bevelEdges([[4,5]],2)).toThrow("reaches vertex");
+        expect(()=>m.bevelEdges([[4,5]],1e-14)).toThrow("precision");
+        expect(()=>m.bevelEdges([[4,5]],1e-8)).toThrow("float32");
+
+        expect(()=>m.bevelEdges([[4,5]],.2,0)).toThrow("segments");
+        expect(m.toStaticMesh()).toEqual(before);
+        expect(m.toGeometry().attributes.uv.array).toEqual(uv);
+        const [p,q] = m.triangulateFaces([0]);
+        const [a,b] = m.face(p).rings[0].filter(v=>m.face(q).rings[0].includes(v));
+        expect(()=>m.bevelEdges([[a,b]],.2)).toThrow("convex");
+    });
+});

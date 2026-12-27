@@ -1,6 +1,9 @@
 // Exact optical depth and free flight for Nova's height profile: constant below the base, exponential above.
 // Distances are world-ray metres, heights are relative to the base, and optical depth is dimensionless.
-import nova.fogdata;
+float fogHeightDensity(float baseDensity, float falloff, float relativeHeight)
+{
+    return baseDensity * exp(-falloff * max(relativeHeight, 0.0));
+}
 
 struct ReferenceHeightSegment
 {

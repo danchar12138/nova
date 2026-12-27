@@ -308,9 +308,8 @@ float traceLightVisibility(RtScene sc, LightData light, float3 position, float3 
     return occludedMask(sc, origin, l, dist - 2e-3, 2u, rng) ? 0.0 : 1.0;
 }
 
-/// Shadow visibility of the local lights that cast shadows (LightData.flags bit 1), with no cap on their number: see nova/lightshadow. The lights of
-/// the pixel's cluster that reach it are weighted by their contribution (the heaviest kShadowCandidates are kept); at most kLocalShadowRays rays go to the
-/// heavy ones and to stratified draws among the rest.
+/// Cache small lists in full. On overflow the cache only needs to retain the heavy lights:
+/// the stratified draws replay the cluster list with the weight of every eligible caster.
 LocalShadowSet traceLocalShadows(RtScene sc, float3 position, float3 geometricNormal, float3 normal, uint2 pixel, FrameData f, bool leaf, uint projection = 0)
 {
     LocalShadowSet set = emptyShadowSet();
@@ -323,36 +322,34 @@ LocalShadowSet traceLocalShadows(RtScene sc, float3 position, float3 geometricNo
     float candWeight[kShadowCandidates];
     uint casters = 0;
     float total = 0.0;
-    uint weakest = 0;
+    const float certainShare = 0.25;
     for (uint k = 0; k < visited; k++)
     {
         uint i = lightListIndex(env.lightGrid, listWord, k);
-        LightData light = sc.lights[i];
-        if (!castsLocalShadow(light))
-            continue;
-        float w = localLightImportance(light, position, normal);
+        float w = localShadowWeight(sc.lights[i], position, normal);
         if (w <= 0.0)
             continue;
+        total += w;
         if (casters < kShadowCandidates)
         {
             candIndex[casters] = i;
             candWeight[casters] = w;
-            if (w < candWeight[weakest])
-                weakest = casters;
-            casters++;
-            total += w;
         }
-        else if (w > candWeight[weakest])
+        else if (w >= total * certainShare)
         {
-            // Full: the weakest candidate leaves (the light it stands for is dropped: it contributes least).
-            total += w - candWeight[weakest];
-            candIndex[weakest] = i;
-            candWeight[weakest] = w;
-            weakest = 0;
-            for (uint c = 1; c < kShadowCandidates; c++)
-                if (candWeight[c] < candWeight[weakest])
-                    weakest = c;
+            // The threshold can only grow. A cached light already below it can never be
+            // certain, and at most four lights can meet it, so a slot is always available.
+            for (uint c = 0; c < kShadowCandidates; c++)
+            {
+                if (candWeight[c] < total * certainShare)
+                {
+                    candIndex[c] = i;
+                    candWeight[c] = w;
+                    break;
+                }
+            }
         }
+        casters++;
     }
     if (casters == 0)
         return set;
@@ -371,22 +368,20 @@ LocalShadowSet traceLocalShadows(RtScene sc, float3 position, float3 geometricNo
     }
     // Heavy lights (>= a quarter of the total weight): traced every frame.
     const uint maxCertain = kLocalShadowRays - 2u;
-    float certainThreshold = total * 0.25;
+    float certainThreshold = total * certainShare;
     float poolWeight = total;
     uint certain = 0;
-    bool isCertain[kShadowCandidates];
-    for (uint c = 0; c < casters; c++)
+    for (uint c = 0; c < min(casters, kShadowCandidates); c++)
     {
-        isCertain[c] = false;
         if (certain < maxCertain && candWeight[c] >= certainThreshold)
         {
-            isCertain[c] = true;
             set.idx[set.count] = candIndex[c];
             set.fac[set.count] = traceLightVisibility(sc, sc.lights[candIndex[c]], position, geometricNormal, leaf, rng);
             set.traced |= 1u << set.count;
             set.count++;
             certain++;
             poolWeight -= candWeight[c];
+            candWeight[c] = 0.0;
         }
     }
     // The rest of the budget: stratified draws proportional to the weight among the other lights.
@@ -396,11 +391,30 @@ LocalShadowSet traceLocalShadows(RtScene sc, float3 position, float3 geometricNo
     float cumulative = 0.0;
     uint nextDraw = 0;
     float firstTarget = nextFloat(rng);
-    for (uint c = 0; c < casters && nextDraw < draws; c++)
+    bool overflow = casters > kShadowCandidates;
+    uint candidates = overflow ? visited : casters;
+    for (uint c = 0; c < candidates && nextDraw < draws; c++)
     {
-        if (isCertain[c])
+        uint i;
+        float w;
+        if (overflow)
+        {
+            i = lightListIndex(env.lightGrid, listWord, c);
+            bool alreadyTraced = false;
+            [unroll]
+            for (uint j = 0; j < maxCertain; j++)
+                alreadyTraced = alreadyTraced || (j < certain && i == set.idx[j]);
+            if (alreadyTraced)
+                continue;
+            w = localShadowWeight(sc.lights[i], position, normal);
+        }
+        else
+        {
+            i = candIndex[c];
+            w = candWeight[c];
+        }
+        if (w <= 0.0)
             continue;
-        float w = candWeight[c];
         float lo = cumulative;
         cumulative += w;
         // Draw r sits at (r + firstTarget) / draws of the pool weight (one random offset shared by the strata keeps the draws evenly spread).
@@ -408,8 +422,8 @@ LocalShadowSet traceLocalShadows(RtScene sc, float3 position, float3 geometricNo
         {
             if ((float(nextDraw) + firstTarget) / float(draws) * poolWeight >= lo)
             {
-                set.idx[set.count] = candIndex[c];
-                set.fac[set.count] = traceLightVisibility(sc, sc.lights[candIndex[c]], position, geometricNormal, leaf, rng) * poolWeight / (float(draws) * w);
+                set.idx[set.count] = i;
+                set.fac[set.count] = traceLightVisibility(sc, sc.lights[i], position, geometricNormal, leaf, rng) * poolWeight / (float(draws) * w);
                 set.count++;
             }
             nextDraw++;

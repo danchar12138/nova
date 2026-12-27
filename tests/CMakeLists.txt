@@ -7,6 +7,7 @@ add_executable(nova_tests
   unit/vgeo_tests.cpp
   unit/image_tests.cpp
   unit/app_tests.cpp
+  unit/window_dpi.cpp
   unit/ui_tests.cpp
   unit/script_tests.cpp
   unit/gpu_tests.cpp)

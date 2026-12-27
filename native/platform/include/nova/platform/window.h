@@ -6,15 +6,16 @@
 // reads what the window thread collected. Headless runs never create one.
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
-#include <condition_variable>
 #include <thread>
 #include <vector>
 
 #include "nova/core/result.h"
+#include "nova/platform/window_state.h"
 
 struct SDL_Window;
 
@@ -42,13 +43,6 @@ struct WindowDesc {
     uint32_t width = 1280;
     uint32_t height = 720;
     WindowMode mode = WindowMode::Windowed;
-};
-
-/// A coherent observation, not the requested dimensions. Desktop pixels are zero if unknown.
-struct WindowState {
-    uint32_t width = 0, height = 0, desktopWidth = 0, desktopHeight = 0;
-    bool fullscreen = false, pending = false;
-    std::string error;
 };
 
 class Window {

@@ -1,5 +1,13 @@
 // World partition: a grid of cells around the camera that are built and released as it moves, with the work spread over frames.
-import { Group } from "./object3d";
+import { Group, type Object3D } from "./object3d";
+
+// Keep display eligibility independent of authored visibility and of resource ownership.
+class ResidentGroup extends Group {
+    coverage = 0;
+    override traverseVisible(callback: (object: Object3D) => void): void {
+        if (this.coverage > 0) super.traverseVisible(callback);
+    }
+}
 
 /** One cell of a {@link WorldPartition}. */
 export interface WorldCell {
@@ -32,6 +40,10 @@ export interface WorldPartitionOptions {
     /** Smooth the weight after each loader completes, including late arrivals (default zero).
      * When enabled, pass simulation delta seconds on every update. No wall clock is sampled. */
     fadeInSeconds?: number;
+    /** Called when ready coverage changes (also on forced eviction to zero). For example, scale
+     * light intensity from an authored value or select stable instances. Scene traversal excludes
+     * zero-weight cells automatically. Nonzero coverage never changes user materials or visibility. */
+    onCoverage?: (cell: WorldCell, weight: number) => void;
     /** Builds a cell. Add objects to `cell.group`. */
     load: CellLoader;
     /** Called before a cell's group is removed from the world (release GPU resources that are not shared). */
@@ -44,7 +56,7 @@ export interface WorldPartitionStats {
     loaded: number;
     /** Cells whose loader has not finished. */
     loading: number;
-    /** Cells that are wanted and not started. */
+    /** Waiting cells, including paused speculative loads. */
     queued: number;
     /** Cells released so far. */
     unloaded: number;
@@ -53,6 +65,7 @@ export interface WorldPartitionStats {
 }
 
 interface CellState extends WorldCell {
+    readonly group: ResidentGroup;
     distance: number;
     residentDistance: number;
     age: number;
@@ -73,7 +86,7 @@ interface CellState extends WorldCell {
  * onFrame(() => world.update(camera.position));
  */
 export class WorldPartition extends Group {
-    readonly options: Required<Omit<WorldPartitionOptions, "unload">> & Pick<WorldPartitionOptions, "unload">;
+    readonly options: Required<Omit<WorldPartitionOptions, "unload" | "onCoverage">> & Pick<WorldPartitionOptions, "unload" | "onCoverage">;
     readonly stats: WorldPartitionStats = { loaded: 0, loading: 0, queued: 0, unloaded: 0, loadMs: 0 };
     private readonly cells = new Map<string, CellState>();
     private readonly queue: CellState[] = [];
@@ -97,17 +110,27 @@ export class WorldPartition extends Group {
     /** Number of cells that exist (loaded or still being built). */
     get cellCount(): number { return this.cells.size; }
 
+    private weight(cell: CellState, distance: number): number {
+        const {loadRadius,fadeWidth,fadeInSeconds} = this.options;
+        const t = fadeWidth ? Math.max(0, Math.min(1,(loadRadius-distance)/fadeWidth)) : Number(distance <= loadRadius);
+        const a = fadeInSeconds ? Math.min(1,cell.age/fadeInSeconds) : 1;
+        return t*t*(3-2*t) * a*a*(3-2*a);
+    }
+
+    private publish(cell: CellState, value: number, initial = false): void {
+        if (!initial && cell.group.coverage === value) return;
+        cell.group.coverage = value;
+        this.options.onCoverage?.(cell, value);
+    }
+
     /** Visit ready cells once with nearest-view distance and smooth coverage. Cache in project batches for
      * custom rendering (Slang nova.footprint keepCoverage on stable IDs). Zero coverage can remain resident until unloadRadius.
      * Pass a specific view to evaluate each camera independently without advancing the loader. */
     forEachReady(visit: (cell: WorldCell, weight: number, distance: number) => void, view?: {x:number; z:number}): void {
         if (view && (!Number.isFinite(view.x) || !Number.isFinite(view.z))) throw new Error("WorldPartition needs a finite view");
-        const {loadRadius,fadeWidth,fadeInSeconds} = this.options;
         for (const cell of this.cells.values()) if (cell.ready) {
             const distance = view ? Math.hypot(cell.centerX-view.x,cell.centerZ-view.z) : cell.distance;
-            const t = fadeWidth ? Math.max(0,Math.min(1,(loadRadius-distance)/fadeWidth)) : Number(distance <= loadRadius);
-            const a = fadeInSeconds ? Math.min(1,cell.age/fadeInSeconds) : 1;
-            visit(cell, t*t*(3-2*t) * a*a*(3-2*a), distance);
+            visit(cell, view ? this.weight(cell,distance) : cell.group.coverage, distance);
         }
     }
 
@@ -133,7 +156,7 @@ export class WorldPartition extends Group {
                 if (distance > o.loadRadius) continue;
                 const k = this.key(x, z);
                 if (this.cells.has(k)) continue;
-                const group = new Group();
+                const group = new ResidentGroup();
                 group.name = `cell ${x},${z}`;
                 const cell = { x, z, centerX, centerZ, distance, residentDistance: distance, age: 0, group, iterator: null, ready: false };
                 this.cells.set(k,cell);
@@ -145,7 +168,10 @@ export class WorldPartition extends Group {
             for (const view of views) cell.distance = Math.min(cell.distance,Math.hypot(cell.centerX-view.x,cell.centerZ-view.z));
             cell.residentDistance = prefetch && views.length ? Math.min(cell.distance,Math.hypot(cell.centerX-prefetch.x,cell.centerZ-prefetch.z)) : cell.distance;
             if (cell.ready) cell.age += dt;
-            if (cell.residentDistance <= o.unloadRadius) continue;
+            if (cell.residentDistance <= o.unloadRadius) {
+                if (cell.ready) this.publish(cell, this.weight(cell, cell.distance));
+                continue;
+            }
             this.release(cell);
             this.cells.delete(k);
             if (this.active === cell) this.active = null;
@@ -153,21 +179,35 @@ export class WorldPartition extends Group {
         let keep = 0;
         for (const cell of this.queue) if (cell.residentDistance <= o.unloadRadius) this.queue[keep++] = cell;
         this.queue.length = keep;
-        this.queue.sort((a,b) => a.distance-b.distance);
+        // Pause speculative iterators when actual views need the budget. Resume without rebuilding.
+        if (this.active && this.active.distance > o.loadRadius && this.queue.some(c => c.distance <= o.loadRadius)) {
+            this.queue.push(this.active);
+            this.active = null;
+        }
+        this.queue.sort((a,b) => Number(a.distance > o.loadRadius) - Number(b.distance > o.loadRadius) ||
+            (a.distance <= o.loadRadius ? a.distance-b.distance : a.residentDistance-b.residentDistance));
         // Build within the budget.
         const start = performance.now();
         let steps = 0;
         while (steps === 0 || performance.now() - start < o.budgetMs) {
-            if (!this.active) {
-                this.active = this.queue.shift() ?? null;
-                if (!this.active) break;
-                const result = o.load(this.active);
-                this.active.iterator = result && typeof (result as Iterator<void>).next === "function" ? (result as Iterator<void>) : null;
-                if (!this.active.iterator) { this.finish(this.active); this.active = null; steps++; continue; }
-            }
-            const step = this.active.iterator!.next();
+            const cell: CellState | undefined = this.active ?? this.queue.shift();
+            if (!cell) break;
+            this.active = cell;
             steps++;
-            if (step.done) { this.finish(this.active); this.active = null; }
+            try {
+                if (!cell.iterator) {
+                    const result = o.load(cell);
+                    if (result && typeof result.next === "function") cell.iterator = result;
+                }
+                if (cell.iterator && !cell.iterator.next().done) continue;
+            } catch (error) {
+                // A thrown generator is closed. Never publish its partially built group on the next update.
+                this.active = null;
+                this.cells.delete(this.key(cell.x,cell.z));
+                throw error;
+            }
+            this.active = null;
+            this.finish(cell);
         }
         this.stats.loadMs = performance.now() - start;
         this.stats.queued = this.queue.length;
@@ -179,10 +219,12 @@ export class WorldPartition extends Group {
         cell.ready = true;
         cell.iterator = null;
         this.add(cell.group);
+        this.publish(cell, this.weight(cell,cell.distance), true);
     }
 
     private release(cell: CellState): void {
         if (cell.ready) {
+            this.publish(cell,0);
             this.options.unload?.(cell);
             this.remove(cell.group);
         } else {

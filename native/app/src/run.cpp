@@ -40,6 +40,7 @@
 #include "nova/platform/adapter.h"
 #include "nova/platform/system.h"
 #include "nova/platform/window.h"
+#include "nova/platform/window_json.h"
 #include "nova/rhi/device.h"
 #include "nova/rhi/swapchain.h"
 #include "nova/script/host.h"
@@ -1186,16 +1187,8 @@ int runProject(const std::vector<std::string>& args) {
         }
         j["requested"] = {{"mode", options.headless ? "headless" : windowModeName(options.window)},
                           {"size_px", {options.width, options.height}}};
-        if (window) {
-            const auto state = window->state();
-            j["window"] = {{"width", state.width},
-                           {"height", state.height},
-                           {"fullscreen", state.fullscreen},
-                           {"desktopWidth", state.desktopWidth},
-                           {"desktopHeight", state.desktopHeight},
-                           {"pending", state.pending},
-                           {"error", state.error}};
-        }
+        if (window)
+            j["window"] = platform::windowJson(window->state());
         if (render::Streamline* sl = upscaling->streamline()) {
             const render::LatencyReport lat = sl->latency();
             j["frame_generation"] = sl->frameGeneration();

@@ -540,6 +540,9 @@ export class BufferGeometry {
         channelChanged(this, name);
         return this;
     }
+    /** @see EditableMesh For topology edits, selected edge bevels and UV seams.
+     * @see branchJunction For joining three or more convex section rings into a single surface.
+     */
     setIndex(index: BufferAttribute | ArrayLike<number> | null): this {
         const previous = this.index;
         this.polygonTriangles = undefined;

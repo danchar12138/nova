@@ -9,7 +9,7 @@ import {
 } from "../gpu";
 import { NovaError } from "../errors";
 import { PostEffect, type PostContext } from "./post";
-import { FOG_VOLUME_FLOATS as VOLUME_FLOATS, FogStorage, type FogDensityGrid, packFogVolume } from "./fogpack";
+import { FOG_VOLUME_FLOATS as VOLUME_FLOATS, FogStorage, type FogDensityGrid, checkHeightFog, packFogVolume } from "./fogpack";
 import { checkFogRange, FogPasses, type FogGrid } from "./fog-passes";
 import { FRAME_DATA_FLOATS, LIGHT_FLOATS, INSTANCE_FLOATS, MATERIAL_FLOATS } from "./gpuscene";
 import { ENV_DATA_BYTES } from "./environment";
@@ -367,6 +367,7 @@ export class VolumetricFog extends PostEffect {
             throw new NovaError("NV-RENDER-0001", "fog requires bound scene inputs and orthographic projection data for a parallel view");
         }
         const { projection, lights, env, shadow, tlas, instances, materials, linearClamp } = this.inputs;
+        checkHeightFog(this);
         checkFogRange(this.near, this.far, { focal: ctx.focal, perspective: ctx.perspective, projection });
         const invalid = (b: GpuBuffer | undefined, bytes: number) => !b || b.disposed || b.stride !== bytes || !(b.usage & BufferUsage.Storage);
         if (!Number.isSafeInteger(ctx.frame) || ctx.frame < 0 || invalid(ctx.frameBuffer, FRAME_DATA_FLOATS * 4) ||

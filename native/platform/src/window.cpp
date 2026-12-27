@@ -72,7 +72,7 @@ void Window::threadMain(const WindowDesc& desc) {
             auto units = [density](uint32_t px) {
                 return std::max(1, static_cast<int>(std::lround(static_cast<double>(px) / density)));
             };
-            if (width ? density > 0 && SDL_SetWindowSize(handle, units(width), units(height))
+            if (width ? std::isfinite(density) && density > 0 && SDL_SetWindowSize(handle, units(width), units(height))
                       : SDL_SetWindowFullscreen(handle, target)) {
                 changeDeadline_ = SDL_GetTicks() + 5000;
             } else {
@@ -121,6 +121,12 @@ void Window::handleEvent(const void* raw) {
     auto push = [this](InputEvent&& e) {
         if (e.type == InputEvent::Type::MouseMove || e.hasPosition) {
             const auto client = state();
+            // SDL reports positions and motion in window coordinates. Use the same
+            // observation as the source dimensions, including per-axis rounding.
+            e.x = client.pixelsX(e.x);
+            e.y = client.pixelsY(e.y);
+            e.dx = client.pixelsX(e.dx);
+            e.dy = client.pixelsY(e.dy);
             e.clientWidth = client.width;
             e.clientHeight = client.height;
         }
@@ -132,11 +138,21 @@ void Window::handleEvent(const void* raw) {
         case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
             closeRequested_ = true;
             break;
+        // A monitor or UI scale change need not resize the drawable. Re-query
+        // the window even on removal, since the event may name its old display.
+        case SDL_EVENT_DISPLAY_ADDED:
+        case SDL_EVENT_DISPLAY_REMOVED:
+        case SDL_EVENT_DISPLAY_MOVED:
+        case SDL_EVENT_DISPLAY_ORIENTATION:
+        case SDL_EVENT_DISPLAY_DESKTOP_MODE_CHANGED:
+        case SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED:
+        case SDL_EVENT_DISPLAY_CONTENT_SCALE_CHANGED:
+        case SDL_EVENT_WINDOW_MOVED:
+        case SDL_EVENT_WINDOW_RESIZED:
         case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
-            resized_ = true;
-            observeWindow();
-            break;
         case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
+        case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
+        case SDL_EVENT_WINDOW_RESTORED:
         case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
         case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
             observeWindow();
@@ -275,7 +291,7 @@ bool Window::requestFullscreen(bool on) {
     if (state_.pending)
         return false;
     state_.error.clear();
-    if (state_.fullscreen == on)
+    if (state_.confirmsFullscreen(on))
         return true;
     desiredWidth_ = desiredHeight_ = 0;
     desiredFullscreen_ = on;
@@ -310,24 +326,47 @@ void Window::observeWindow() {
         }
         return;
     }
-    const auto* desktop = SDL_GetDesktopDisplayMode(SDL_GetDisplayForWindow(window_));
-    const bool fullscreen = (SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN) != 0;
+    WindowState observed;
+    observed.width = static_cast<uint32_t>(std::max(0, w));
+    observed.height = static_cast<uint32_t>(std::max(0, h));
+    int logicalW = 0, logicalH = 0;
+    if (SDL_GetWindowSize(window_, &logicalW, &logicalH) && logicalW > 0 && logicalH > 0) {
+        observed.logicalWidth = static_cast<uint32_t>(logicalW);
+        observed.logicalHeight = static_cast<uint32_t>(logicalH);
+        // SDL derives pixel density from the width ratio. Reuse this exact sample.
+        observed.pixelDensity = static_cast<float>(observed.width) / static_cast<float>(logicalW);
+    }
+    auto scale = [](float value) { return std::isfinite(value) && value > 0 ? value : 0.0f; };
+    observed.displayId = SDL_GetDisplayForWindow(window_);
+    if (observed.displayId) {
+        observed.contentScale = scale(SDL_GetDisplayContentScale(observed.displayId));
+        if (const auto* mode = SDL_GetDesktopDisplayMode(observed.displayId))
+            observed.setDesktop(mode->w, mode->h, mode->pixel_density, mode->refresh_rate);
+    }
+    observed.displayScale = scale(SDL_GetWindowDisplayScale(window_));
+    observed.fullscreen = (SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN) != 0;
     const uint64_t now = SDL_GetTicks();
     std::lock_guard lock(stateMutex_);
-    state_.width = static_cast<uint32_t>(w);
-    state_.height = static_cast<uint32_t>(h);
-    state_.desktopWidth = desktop ? static_cast<uint32_t>(desktop->w) : 0;
-    state_.desktopHeight = desktop ? static_cast<uint32_t>(desktop->h) : 0;
-    state_.fullscreen = fullscreen;
+    const bool resized = state_.width != observed.width || state_.height != observed.height;
+    observed.pending = state_.pending;
+    observed.error = std::move(state_.error);
+    state_ = std::move(observed);
+    if (resized)
+        resized_ = true;
     if (changeDeadline_ == 0)
         return;
-    const bool matches = desiredWidth_ ? !fullscreen && state_.width == desiredWidth_ && state_.height == desiredHeight_
-                                       : fullscreen == desiredFullscreen_ &&
-                                             (!fullscreen || !desktop || (w == desktop->w && h == desktop->h));
+    const bool matches = desiredWidth_
+                             ? !state_.fullscreen && state_.width == desiredWidth_ && state_.height == desiredHeight_
+                             : state_.confirmsFullscreen(desiredFullscreen_);
     if (!matches && now < changeDeadline_)
         return;
-    if (!matches)
-        state_.error = "window change was not confirmed within 5 seconds";
+    if (!matches) {
+        state_.error = std::format(
+            "window change was not confirmed within 5 seconds (display {}, client {}x{} px, "
+            "desktop {}x{} px, fullscreen {})",
+            state_.displayId, state_.width, state_.height, state_.desktopWidth, state_.desktopHeight,
+            state_.fullscreen);
+    }
     state_.pending = false;
     changeDeadline_ = 0;
 }

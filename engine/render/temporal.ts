@@ -60,16 +60,18 @@ export interface TemporalInputs {
  * For distant shimmer (远景闪烁) compare current to output before final scaling. See {@link AreaDownsample} for minification.
  * Whole-pixel motion fetches the exact history texel. Matching colors pass through unless depth rejects history. History is clipped
  * along the segment from the measured color in YCoCg and mixed in linear RGB to preserve isolated HDR detail.
- * Foreground depth guides edge motion. For integrated inputs, four extra bilinear history reads compare the
- * local mean and first moments to the current 3x3 neighbourhood. When both the pixel and its surroundings
- * disagree, the current weight rises to limit trails. A first-moment shift with nearly stationary motion
- * can indicate a missed layer. Fractional motion raises current weight up to 0.6 before rejection to
+ * Foreground depth guides edge motion. Up to four extra bilinear history reads compare the local mean
+ * and first moments to the current 3x3 neighbourhood. On continuous depth, a shift along the color
+ * residual with nearly unchanged mean can indicate a moving transparent layer or glint. This can
+ * also reject jittered fine detail. Integrated inputs additionally test neighbourhood disagreement
+ * across depth breaks. Their fractional motion raises current weight up to 0.6 before rejection to
  * limit repeated interpolation blur. Whole-pixel reprojection skips this adjustment. Slow detail
  * may shimmer more. For jittered points,
  * when history would be clipped, up to 28 additional depth reads and four
  * color reads look for isolated nearer samples on opposite sides (3–8 render pixels). They only bound history.
  * Optional depthHistory compares the previous reversed depth at the center's own motion. A nearer
- * patch (>12.5% depth increase) can reject history. At a moving edge with a coherent foreground
+ * patch (>12.5% depth increase, including geometry over sky) can reject history when both frames
+ * support adjacent rows or columns of similar depth. At a moving edge with a coherent foreground
  * the center can keep its own motion. This assumes comparable projections and modest axial motion.
  * Sparse lines may still vanish. For same-frame coverage see {@link SpatialResolve}. Transparent layers,
  * sky and thin surfaces can retain history. See {@link Renderer.taaDepthRejection} for the tradeoff.

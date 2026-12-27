@@ -157,6 +157,7 @@ export function setUiTextFocus(focused: boolean): void {
 export const input = {
     /** True while the key is held (按键持续按住). Enter/Esc alias Return/Escape; Shift/Ctrl/Control/Alt match either side.
      * @effect 键盘键按住期间每帧为真，松手后为假。Holding a key down keeps it active until release.
+     * @see viewRelative For movement relative to camera or custom right/forward axes.
      */
     isDown(key: string): boolean {
         return keyState(down, key);

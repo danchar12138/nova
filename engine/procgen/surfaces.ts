@@ -1,6 +1,7 @@
 import { Quaternion } from "../math/quaternion";
 import { Vector3 } from "../math/vector";
 import { BufferAttribute, BufferGeometry } from "../scene/geometry";
+import { branchHull, branchRing } from "./branch-hull";
 import { area2, invalid, outlineLoops, triangulateFace, type XY } from "./polygon";
 
 type XYZ = readonly [number, number, number];
@@ -239,6 +240,115 @@ export function lathe(profile: Outline, segments = 24, options: { phiStart?: num
     const uv = geometry.getAttribute("uv")!.array;
     for (let i = 0; i < uv.length; i += 2) [uv[i], uv[i+1]] = [uv[i+1], uv[i]];
     return geometry;
+}
+
+// Join two unrolled perimeters in order of edge midpoints. Each step consumes
+// one input edge and contributes one triangle, including at the two UV cuts.
+function bridgeBranch(g: Surface, a: number[], b: number[], u: number[], v: number[]): void {
+    let i = 0, j = 0;
+    while (i+1 < a.length || j+1 < b.length) {
+        if (j+1 === b.length || (i+1 < a.length && u[i]+u[i+1] <= v[j]+v[j+1])) {
+            g.triangle(a[i], a[i+1], b[j]);
+            i++;
+        } else {
+            g.triangle(a[i], b[j+1], b[j]);
+            j++;
+        }
+        g.endFace();
+    }
+}
+
+/** Join three or more branches around a convex hub (分支接缝). Each arm contains one or more
+ * strictly convex planar rings in metres, from the hub outwards. Omit repeated endpoints.
+ * Either winding works. Align corner zero along each arm for the UV cut. Ring counts may differ.
+ * Each first ring must support the hub with all other ports strictly behind its plane.
+ * Consecutive sections must separate each other. Check arm clearance and twist separately.
+ * A single ring gives a bare opening. `caps` (default false) closes only the outer ends with hard normals.
+ * UV0 packs six hub projections, perimeter × centre distance per arm and optional cap charts
+ * into a square grid. Chart splits share vertexId and angle-weighted normals except at caps.
+ * For P total first-ring corners (max 2048) and N total corners, O(P² + N) time, O(N) space.
+ * @example const g = branchJunction([[inlet], [leftBase, leftTip], [rightBase, rightTip]]);
+ */
+export function branchJunction(arms: readonly (readonly (readonly XYZ[])[])[], options: { caps?: boolean } = {}): BufferGeometry {
+    if (arms.length < 3) invalid(null, "branch junction needs at least three arms");
+    const portCorners = arms.reduce((n, arm) => n + (arm[0]?.length ?? 0), 0);
+    if (portCorners > 2048) invalid(null, `branch hull needs ${portCorners} port corners, maximum 2048`);
+    const rows = arms.map((arm, i) => {
+        if (!arm.length || !arm[0].length) invalid(null, `branch ${i} needs a port ring`);
+        return arm.map(row => row.map(point));
+    });
+    const center = new Vector3();
+    for (const [ring] of rows) for (const p of ring) center.addScaledVector(p, 1/(ring.length*arms.length));
+    const branches = rows.map((arm, i) => {
+        let inside = center;
+        return arm.map((row, j) => {
+            const ring = branchRing(row, inside, i, j);
+            inside = ring.center;
+            return ring;
+        });
+    });
+    const ports = branches.map(arm => arm[0]), { sides, scale } = branchHull(ports);
+    const points = ports.flatMap(port => port.points), g = new Surface();
+    const width = Math.ceil(Math.sqrt(6 + arms.length * (options.caps ? 2 : 1)));
+    const tile = (k: number, t: number) => (k%width + (1+62*t)/64)/width;
+    const smooth: number[] = [];
+    function vertex(p: Vector3, id: number, chart: number, u: number, v: number, hard = false) {
+        const index = g.vertex(p, tile(chart,u), tile(Math.floor(chart/width),v), id, hard ? undefined : smooth[id]);
+        if (!hard) smooth[id] ??= index;
+        return index;
+    }
+    // Dominant-axis projection keeps at least 1/sqrt(3) of each facet's area.
+    // Each signed axis sees a single convex sheet. Reuse adjacent chart corners.
+    const charts = Array.from({length:6}, () => new Map<number, number>());
+    for (const {corners, n} of sides) {
+        const normal = n.toArray();
+        let axis = 0;
+        for (let k = 1; k < 3; k++) if (Math.abs(normal[k]) > Math.abs(normal[axis])) axis = k;
+        const sign = Math.sign(normal[axis]), chart = 2*axis + Number(sign < 0), ids = charts[chart];
+        const [a,b,c] = corners.map(id => {
+            const old = ids.get(id);
+            if (old !== undefined) return old;
+            const d = points[id].clone().sub(points[0]).divideScalar(2*scale).toArray();
+            const index = vertex(points[id], id, chart, 0.5 + sign*d[(axis+1)%3], 0.5 + d[(axis+2)%3]);
+            ids.set(id, index);
+            return index;
+        });
+        g.triangle(a,b,c);
+        g.endFace();
+    }
+    let portOffset = 0, next = points.length;
+    for (const [i, arm] of branches.entries()) {
+        let offset = portOffset;
+        portOffset += arm[0].points.length;
+        if (arm.length > 1) {
+            const v = fractions(arm.map(r => r.center), false);
+            let previous: number[] = [], lastU: number[] = [];
+            for (const [j, ring] of arm.entries()) {
+                if (j) {
+                    const prev = arm[j-1];
+                    if (ring.points.some(p => prev.axis.dot(p.clone().sub(prev.center)) <= 0) ||
+                        prev.points.some(p => ring.axis.dot(p.clone().sub(ring.center)) >= 0))
+                        invalid(null, `branch ${i} rings ${j-1} and ${j} must be separated and advance outwards`);
+                    offset = next;
+                    next += ring.points.length;
+                }
+                const u = fractions(ring.points, true);
+                const row = u.map((t, k) => {
+                    const c = k%ring.points.length;
+                    return vertex(ring.points[c], offset+c, 6+i, t, v[j]);
+                });
+                if (j) bridgeBranch(g, previous, row, lastU, u);
+                previous = row;
+                lastU = u;
+            }
+        }
+        if (options.caps) {
+            const { uv, points: rim } = arm[arm.length-1];
+            const tri = triangulateFace(uv, [rim.map((_,k) => k)], i);
+            planar(g, uv.map(([u,v],k) => vertex(rim[k], offset+k, 6+arms.length+i, u,v,true)), tri, false);
+        }
+    }
+    return g.finish();
 }
 
 /** Loft corresponding 3D profile corners (放样). `closed` joins each profile by default. `loop` joins

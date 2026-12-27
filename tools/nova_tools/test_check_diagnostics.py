@@ -11,6 +11,36 @@ from . import cmd_check
 
 class CheckDiagnostics(unittest.TestCase):
     @unittest.skipUnless(cmd_check.node_exe() and cmd_check.tsc_js(), 'fetch portable TypeScript first')
+    def test_related_uses_resolved_calls_and_shared_shader_owners_without_warnings(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            config = root / 'tsconfig.json'
+            config.write_text(json.dumps({'extends': (REPO / 'engine/tsconfig.base.json').as_posix(),
+                                          'files': ['main.ts', 'other.test.ts']}), encoding='utf-8')
+            (root / 'other.test.ts').write_text('import { Bloom } from "nova"; new Bloom();', encoding='utf-8')
+
+            def check(source):
+                (root / 'main.ts').write_text(source, encoding='utf-8')
+                context = {}
+                self.assertEqual(cmd_check.run_tsc(config, root, inspect=True, context=context), [])
+                return context.get('related')
+
+            source = ('import { input as keys, createComputePipeline as make, Bloom, viewRelative, Vector3, '
+                      'present, BufferGeometry, type GpuTexture } from "nova";\n'
+                      'keys.isDown("W"); keys.isDown("S");\n'
+                      'make({file:"nova/post_bloom.slang",entry:"down"});\n')
+            related = check(source)
+            self.assertEqual(related['lookup_args'], ['api', 'batch', 'Bloom', 'viewRelative'])
+            self.assertEqual([c['at'] for c in related['candidates']], ['main.ts:3', 'main.ts:2'])
+            self.assertIn('nova/post_bloom.slang', related['candidates'][0]['relation'])
+            self.assertIsNone(check(source + 'new Bloom(); viewRelative(new Vector3(0,0,1),1,0);'))
+            many = check(source + 'declare const t: GpuTexture; present(t); new BufferGeometry().setIndex(null);')
+            self.assertEqual(len(many['candidates']), 3)
+            self.assertEqual(many['omitted'], 2)
+            self.assertIsNone(check('const input = {isDown(){}}; input.isDown(); // present(texture)\n'
+                                    'function make(x: unknown){} make({file:"nova/post_bloom.slang"});'))
+
+    @unittest.skipUnless(cmd_check.node_exe() and cmd_check.tsc_js(), 'fetch portable TypeScript first')
     def test_gpu_depth_hint_requires_the_generated_type_and_a_matching_literal(self):
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()

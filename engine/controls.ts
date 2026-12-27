@@ -6,14 +6,26 @@ import type { Camera } from "./scene/camera";
 import { input } from "./input";
 
 /** Map signed right/forward axes to a world vector. Pass a Camera (including parent transforms) or a custom
- * world-space forward vector. Optional up projects onto the movement plane. Without up a camera retains pitch
+ * world-space forward vector, or a pair of explicit world axes for custom handedness. Optional up projects onto the movement plane. Without up a camera retains pitch
  * and roll. At a vertical pole use camera right, or pass an explicit horizontal heading instead of a parallel vector.
  * No normalization of analog or diagonal input, collision response or speed policy. See {@link Physics} for sweeps.
  * @effect 随视角转向，沿地面或任意重力平面横移、前进和后退。Move relative to a custom view or camera.
  * @example const delta = viewRelative(camera, horizontal, forward, new Vector3(0,1,0)).multiplyScalar(dt * speed);
  */
-export function viewRelative(view: Camera | Vector3, right: number, forward: number, up?: Vector3): Vector3 {
+export function viewRelative(view: Camera | Vector3 | { right: Vector3; forward: Vector3 }, right: number, forward: number, up?: Vector3): Vector3 {
     if (![right,forward].every(Number.isFinite)) throw new Error("viewRelative needs finite input axes");
+    if ("forward" in view && "right" in view) {
+        const f = view.forward.clone(), r = view.right.clone();
+        if (up) {
+            const n = up.clone().normalize();
+            if (!(n.lengthSq() > 0)) throw new Error("viewRelative needs finite nonzero up");
+            f.addScaledVector(n,-n.dot(f)); r.addScaledVector(n,-n.dot(r));
+        }
+        if (![f,r].every(v=>Number.isFinite(v.lengthSq()) && v.lengthSq()>1e-12)) throw new Error("viewRelative needs nonzero axes");
+        f.normalize(); r.normalize(); r.addScaledVector(f,-r.dot(f));
+        if (r.lengthSq()<1e-12) throw new Error("viewRelative needs independent axes");
+        return f.multiplyScalar(forward).addScaledVector(r.normalize(),right);
+    }
     const rotation = view instanceof Vector3 ? undefined : view.getWorldQuaternion();
     const heading = view instanceof Vector3 ? view.clone() : new Vector3(0,0,-1).applyQuaternion(rotation!);
     const side = new Vector3(1,0,0);

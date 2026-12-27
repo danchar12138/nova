@@ -1,6 +1,7 @@
 // nova/surface: the material surface of a visibility buffer pixel (instance, triangle) rebuilt with perspective-correct barycentrics. Shared by
 // the resolve pass (shading) and the hybrid G-buffer pass (guides for ray traced lighting and denoisers), so both see the same normals, albedo and roughness.
 import nova.common;
+import nova.footprint;
 import nova.pbr;
 import nova.envlight;
 import nova.decals;
@@ -308,6 +309,20 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
         base.rgb = ds.baseColor; n = ds.normal; roughness = ds.roughness; metalness = ds.metalness; emission = ds.emission;
     }
 
+    if ((m.flags & kMatSpecularAA) != 0u)
+    {
+        // Analytic normal derivatives on this triangle only. Project the derivative
+        // onto the tangent plane before dividing by the unnormalized normal length.
+        float3 raw = mul(normalMatrix, nObject);
+        float norm2 = dot(raw, raw);
+        if (norm2 > 1e-16)
+        {
+            float invLength = rsqrt(norm2);
+            float3 dx = mul(normalMatrix, interp3(v0.normal, v1.normal, v2.normal, bary.ddx)) * invLength;
+            float3 dy = mul(normalMatrix, interp3(v0.normal, v1.normal, v2.normal, bary.ddy)) * invLength;
+            roughness = filteredRoughness(roughness, dx - frameNormal * dot(frameNormal, dx), dy - frameNormal * dot(frameNormal, dy));
+        }
+    }
     o.s = surfaceDefaults();
     o.s.baseColor = base.rgb;
     o.s.metalness = metalness;

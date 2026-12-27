@@ -1,4 +1,4 @@
-// nova/lightshadow: ray traced visibility of the local lights without a cap on how many lights cast shadows .
+// nova/lightshadow: ray traced visibility of local lights. The per-pixel cache size does not limit the sampling pool.
 // A pixel does not trace one shadow ray per shadow-casting light: it has a budget of kLocalShadowRays rays. The lights of its cluster that can
 // reach it are weighted by their unshadowed contribution (importance). Lights with a big share of the total (>= 1/4, at most kLocalShadowRays - 2)
 // are traced every frame ("certain"), the rest of the budget is spent on stratified draws proportional to the weight among the other lights.
@@ -129,4 +129,12 @@ float localLightImportance(LightData light, float3 position, float3 normal)
     if (light.type == 1u)
         atten *= spotWeight(light, dot(-l, light.direction));
     return lum * atten * ndl;
+}
+
+/// The cached pass and an overflow replay must use the same shadow sampling distribution.
+float localShadowWeight(LightData light, float3 position, float3 normal)
+{
+    if (!castsLocalShadow(light))
+        return 0.0;
+    return localLightImportance(light, position, normal);
 }

@@ -1,0 +1,130 @@
+import { Color, createTexture, Mesh, MeshBasicMaterial, PerspectiveCamera, PlaneGeometry,
+    Renderer, RenderSurface, Scene, SpatialResolve, TemporalResolve, TextureUsage } from "nova";
+import { expect, it } from "nova/test";
+
+function targets(width: number, height: number) {
+    const texture = (format = "rgba16float") => createTexture({ width, height, format, usage: TextureUsage.Sampled | TextureUsage.Storage });
+    const current = texture(), history = texture(), output = texture(), depth = texture("r32float"), motion = texture("rg32float");
+    const pass = new TemporalResolve();
+    motion.clear([0, 0, 0, 0]); depth.clear([.25, 0, 0, 0]);
+    return { current, history, output, depth, motion, pass, dispose() {
+        pass.dispose();
+        for (const t of [current, history, output, depth, motion]) t.dispose();
+    } };
+}
+
+it("standalone stages > temporal motion > revealed texture behind narrow solids and sky, isolated depth retains history", async () => {
+    const width = 32, height = 16, n = width * height, x = 14, index = width * 8 + x;
+    const set = targets(width, height), { current, history, output, depth, motion, pass } = set;
+    const previous = createTexture({width, height, format: "r32float", usage: TextureUsage.Sampled});
+    const color = new Uint16Array(n * 4), jitter = [0, 0] as const;
+    for (let i = 0; i < n; i++) color.set(i % 2 ? [0x3c00, 0x3c00, 0x3c00, 0x3c00] : [0, 0, 0, 0x3c00], 4 * i);
+    current.write(color); history.clear([.5, .5, .5, 1]);
+    const samples: number[] = [];
+    try {
+        for (const [background, span, adjacent] of [[.25, 2, false], [0, 9, false], [.25, 8, true], [.25, 1, false], [.25, 0, false]] as const) {
+            const old = new Float32Array(n).fill(background), now = new Float32Array(n).fill(background);
+            for (let y = 0; y < height; y++) {
+                old.fill(.75, y * width + x, y * width + x + span);
+                if (adjacent) now.fill(.75, y * width + x + 1, (y + 1) * width);
+            }
+            previous.write(old); depth.write(now);
+            pass.dispatch({ current, history, output, depth, motion, jitter, depthHistory: {depth: previous, jitter} });
+            samples.push((await output.readFloats("rgb")).pixels[3 * index]);
+        }
+        // Previous UV is 1.25 pixels right. Only positive previous jitter reaches the blocker.
+        const old = new Float32Array(n).fill(.25);
+        for (let y = 0; y < height; y++) old.fill(.75, y * width + x + 2, y * width + x + 4);
+        previous.write(old); motion.clear([1.25 / width, 0, 0, 0]);
+        for (const shift of [.375, -.375]) {
+            pass.dispatch({ current, history, output, depth, motion, jitter, depthHistory: {depth: previous, jitter: [shift, 0]} });
+            samples.push((await output.readFloats("rgb")).pixels[3 * index]);
+        }
+        console.log(JSON.stringify({ temporalReveal: samples }));
+        for (const v of samples.slice(0, 3)) expect(v).toBeLessThan(.001);
+        for (const v of samples.slice(3, 5)) expect(v).toBeCloseTo(.45, 3);
+        expect(samples[5]).toBe(0);
+        expect(samples[6]).toBeCloseTo(.41875, 3);
+    } finally { previous.dispose(); set.dispose(); }
+});
+
+it("standalone stages > temporal motion > moving translucent lines and HDR glints without layer velocity preserve energy", async () => {
+    const width = 32, height = 32, n = width * height;
+    const set = targets(width, height), { current, depth, motion } = set, view = new RenderSurface();
+    const data = new Uint16Array(n * 4), metrics = [];
+    try {
+        for (const jitter of [[0, 0], "integrated"] as const) for (const amplitude of [-.125, -.25, 15]) {
+            view.resetHistory();
+            // Black at 12.5% or 25% opacity over white, or a 16x specular peak. Both slide over an unchanged guide.
+            const glint = amplitude > 0;
+            let trail = 0, energy = 0, peak = 0;
+            for (let f = 0; f <= 16; f++) {
+                const pos = 8 + Math.min(f, 16 - f), step = f > 8 ? -1 : 1;
+                const at = (u: number) => glint ? width * u + 16 : width * 16 + u;
+                data.fill(0x3c00);
+                if (glint) data.fill(0x4c00, at(pos) * 4, at(pos) * 4 + 3);
+                else for (let y = 0; y < height; y++) data.fill(amplitude === -.125 ? 0x3b00 : 0x3a00, (width * y + pos) * 4, (width * y + pos) * 4 + 3);
+                current.write(data);
+                const rgb = (await view.reproject({current, depth, motion, jitter}, width, height).readFloats("rgb")).pixels;
+                if (!f) continue;
+                const signal = (u: number) => (rgb[3 * at(u)] - 1) / amplitude;
+                trail += Math.abs(signal(pos - step)); peak += signal(pos);
+                for (let u = 0; u < width; u++) energy += signal(u);
+            }
+            metrics.push({ jitter, amplitude, trail: trail / 16, peak: peak / 16, energy: energy / 16 });
+        }
+        console.log(JSON.stringify({ temporalLayers: metrics }));
+        for (const m of metrics) {
+            expect(m.trail).toBeLessThan(.03);
+            expect(m.peak).toBeGreaterThan(.97);
+            expect(Math.abs(m.energy - 1)).toBeLessThan(.03);
+        }
+    } finally { view.dispose(); set.dispose(); }
+});
+
+it("standalone stages > temporal motion > renderer tracks a transparent one-pixel sheet over a stationary wall", async () => {
+    const width = 64, height = 32, r = new Renderer({ width, height, present: false, upscaler: "taa" });
+    const camera = new PerspectiveCamera(90, 2, .01, 100), scene = new Scene();
+    const wall = new Mesh(new PlaneGeometry(160, 96), new MeshBasicMaterial({ color: new Color(1, 1, 1) }));
+    const sheet = new Mesh(new PlaneGeometry(1, 25), new MeshBasicMaterial({ color: 0, transparent: true, opacity: .125 }));
+    wall.position.z = -32; scene.add(wall, sheet);
+    r.mode = "raster"; r.gi.enabled = r.ao.enabled = r.caustics.enabled = false;
+    try {
+        for (const aa of [{ jitter: [0, 0] }, { coverage: SpatialResolve.rotated4(), temporalBlend: .1 }] as const) {
+            r.antialiasing = aa; r.resetTemporal();
+            let energy = 0, ghost = 0, peak = 0;
+            for (let f = 0; f <= 16; f++) {
+                const pos = 20 + f;
+                sheet.position.set(pos + .5 - width / 2, 0, -16);
+                r.render(scene, camera);
+                expect(r.graphicsSnapshot()!.taaHistoryBound).toBe(f > 0);
+                const rgb = (await r.sceneColor.readFloats("rgb")).pixels;
+                if (!f) continue;
+                const opacity = (x: number) => 1 - rgb[3 * (16 * width + x)];
+                for (let x = 8; x < 56; x++) energy += opacity(x);
+                ghost += Math.abs(opacity(pos - 1)); peak += opacity(pos);
+            }
+            console.log(JSON.stringify({ temporalSheet: "jitter" in aa ? "point" : "coverage", energy, ghost, peak }));
+            expect(Math.abs(energy - 2)).toBeLessThan(.05);
+            expect(ghost).toBeLessThan(.05);
+            expect(peak).toBeGreaterThan(1.95);
+        }
+    } finally { r.dispose(); }
+});
+
+it("standalone stages > temporal motion > stationary HDR amplitude noise still accumulates on a continuous guide", async () => {
+    const width = 16, height = 16, set = targets(width, height);
+    const { current, history, output, depth, motion, pass } = set;
+    const data = new Uint16Array(width * height * 4);
+    try {
+        for (const [texture, value] of [[current, 0x4c00], [history, 0x4b00]] as const) {
+            for (let y = 0; y < height; y++) data.fill(value, 4 * (width * y + 8), 4 * (width * y + 9));
+            texture.write(data);
+        }
+        for (const jitter of [[0, 0], "integrated"] as const) {
+            pass.dispatch({ current, history, output, depth, motion, jitter, blend: .25 });
+            const measured = (await output.readFloats("rgb")).pixels[3 * (8 * width + 8)];
+            expect(measured).toBe(14.5); // .25 * 16 + .75 * 14, no lateral transfer
+        }
+    } finally { set.dispose(); }
+});

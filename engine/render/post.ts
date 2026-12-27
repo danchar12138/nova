@@ -192,8 +192,11 @@ export class PostResources {
         return t;
     }
 
+    /** @internal Includes previously borrowed textures now back in the free list. */
+    owns(texture: GpuTexture): boolean { return this.all.includes(texture); }
+
     release(texture: GpuTexture): void {
-        if (this.all.includes(texture) && !this.free.includes(texture)) this.free.push(texture);
+        if (this.owns(texture) && !this.free.includes(texture)) this.free.push(texture);
     }
 
     /** @internal Record this fixed pipeline for runtime toggles without allocating frame images. */

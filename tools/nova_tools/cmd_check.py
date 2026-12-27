@@ -38,18 +38,22 @@ def render_contract_errors(spec):
     return result
 
 
-def run_tsc(tsconfig, cwd, *, inspect=False, entry=None):
+def run_tsc(tsconfig, cwd, *, inspect=False, entry=None, context=None):
     """Check once, preserving structured compiler locations and full diagnostic chains."""
     node, tsc = node_exe(), tsc_js()
     if not node or not tsc:
         raise RuntimeError("portable Node/TypeScript not found in build/dependencies: run `nova fetch`")
     script = Path(__file__).with_name("check_project.cjs")
     rc, out = run([str(node), str(script), str(tsc), str(tsconfig),
-                   str(REPO), "project" if inspect else "library", entry or ""], cwd=cwd, timeout=300)
+                   str(REPO), "project" if inspect else "library", entry or "",
+                   "adjacent" if context is not None else ""], cwd=cwd, timeout=300)
     if rc:
         raise RuntimeError(out.strip()[-800:] or f"TypeScript compiler exited with code {rc}")
     try:
-        return json.loads(out)
+        result = json.loads(out)
+        if context is not None and result.get('related'):
+            context['related'] = result['related']
+        return result['findings']
     except json.JSONDecodeError as exc:
         raise RuntimeError("Invalid TypeScript diagnostic output: " + out.strip()[-300:]) from exc
 
@@ -148,7 +152,7 @@ def main(args):
                             "message": "tsconfig.json is missing or not a file (it should extend engine/tsconfig.base.json of the engine)"})
     else:
         try:
-            diagnostics.extend(run_tsc(tsconfig, project, inspect=True,
+            diagnostics.extend(run_tsc(tsconfig, project, inspect=True, context=context,
                                        entry=context['entry'] if context['entry_is_file'] else None))
         except RuntimeError as exc:
             log(str(exc))

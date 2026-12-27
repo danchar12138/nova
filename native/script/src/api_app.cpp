@@ -6,6 +6,7 @@
 #include "../api/app_api.h"
 #include "host_internal.h"
 #include "nova/platform/window.h"
+#include "nova/platform/window_json.h"
 
 namespace nova::script::api {
 namespace {
@@ -36,15 +37,7 @@ Result<std::string> windowState() {
     const auto* services = bindingContext().services;
     if (!services || !services->window)
         return std::string("null");
-    const auto state = services->window->state();
-    return nlohmann::json{{"width", state.width},
-                          {"height", state.height},
-                          {"fullscreen", state.fullscreen},
-                          {"desktopWidth", state.desktopWidth},
-                          {"desktopHeight", state.desktopHeight},
-                          {"pending", state.pending},
-                          {"error", state.error}}
-        .dump();
+    return platform::windowJson(services->window->state()).dump();
 }
 Result<bool> windowFullscreen(bool on) {
     const auto* services = bindingContext().services;

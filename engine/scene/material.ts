@@ -155,6 +155,10 @@ export class MeshStandardMaterial extends Material {
      * @effect 表面越粗糙，反光越分散，高光边缘越柔和。A rougher surface spreads reflections out and softens the edges of highlights.
      */
     roughness = 1;
+    /** Filter subpixel curvature in the primary raster highlight using nova.footprint.filteredRoughness.
+     * Applies to forward and visibility shading, not ray hits or normal texture variance. Default off.
+     * @effect 曲面远景高光闪烁。Smooth sharp specular changes across a pixel on curved geometry. */
+    specularAA = false;
     metalness = 0;
     map: Texture | null = null;
     /** Green-channel multiplier of roughness. Its sampler and UV transform are independent of metalnessMap. */
@@ -309,6 +313,10 @@ export class OpenPBRMaterial extends Material {
     specularWeight = 1;
     specularColor = new Color(1, 1, 1);
     specularRoughness = 0.3;
+    /** Filter subpixel curvature in the primary raster highlight using nova.footprint.filteredRoughness.
+     * Applies to forward and visibility shading, not ray hits or normal texture variance. Default off.
+     * @effect 曲面远景高光闪烁。Smooth sharp specular changes across a pixel on curved geometry. */
+    specularAA = false;
     specularIor = 1.5;
     /** 0..1: stretches the highlight along `anisotropyAngle` (OpenPBR specular_roughness_anisotropy). */
     specularRoughnessAnisotropy = 0;

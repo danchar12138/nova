@@ -408,6 +408,174 @@ function checkClearance(vertices: Vector3[], faces: Face[], id: number, height: 
     }
 }
 
+// Clip a working copy by the chords of each cylindrical section. Intersections are shared
+// by edge ID, but the two incident polygons interpolate their own corner samples.
+interface CutCorner {
+    id: number;
+    uv: XY;
+    normal?: Vector3;
+    data?: number[];
+}
+interface CutPolygon {
+    parent: Face;
+    normal: Vector3;
+    rings: CutCorner[][];
+    changed: boolean;
+    strip?: (point: Vector3) => {uv: XY; normal?: Vector3};
+}
+
+function cutEdges(points: Vector3[], source: Face[], neighbour: (a:number,b:number)=>number,
+                  edges: readonly (readonly [number,number])[], width: number, segments: number,
+                  channels: Layout, weights?: JointWeights[]) {
+    const vertices = points.slice(), skin = weights?.slice(), origin = points.map((_,i)=>i);
+    const polygons: CutPolygon[] = source.map(parent=>{
+        let i = 0;
+        const rings = parent.rings.map(ring=>ring.map(id=>{
+            const k = i++;
+            return {id,uv:(parent.texcoords ?? parent.uv)[k],normal:parent.cornerNormals?.[k],data:parent.data?.[k]};
+        }));
+        return {parent,normal:parent.normal,rings,changed:false};
+    });
+    const selected = new Set<string>();
+    for (const [a,b] of edges) {
+        const key = `${Math.min(a,b)}-${Math.max(a,b)}`;
+        if (!Number.isInteger(a) || !Number.isInteger(b) || !points[a] || !points[b] || a === b) invalid(null,`invalid edge ${a}-${b}`);
+        if (selected.has(key)) invalid(null,`duplicate edge ${key}`);
+        selected.add(key);
+        const left = neighbour(b,a), right = neighbour(a,b);
+        if (left < 0 || right < 0) invalid(null,`expected a shared edge ${key}`);
+        const parent = source[left], other = source[right].normal;
+        const base = points[a], axis = points[b].clone().sub(base), length = axis.length();
+        axis.normalize();
+        // Project out any axial roundoff from an imported polygon normal.
+        const across = axis.clone().cross(parent.normal).normalize(), n = across.clone().cross(axis);
+        const angle = Math.atan2(across.dot(other),n.dot(other));
+        if (!(Math.abs(angle) > 1e-8 && Math.abs(angle) < Math.PI-1e-8)) invalid(left,`edge ${key} must have a non-coplanar convex or reentrant dihedral`);
+        const side = Math.sign(angle);
+        // A strip can still have positive triangle area if one setback rounds onto the old edge.
+        for (const outward of [across,other.clone().cross(axis).normalize()]) for (const p of [base,points[b]]) {
+            const rail = rounded(p.clone().addScaledVector(outward,-width));
+            if (!(rounded(p).sub(rail).dot(outward) > 0)) invalid(left,`edge ${key} setback collapses at float32 precision`);
+        }
+        const radius = width/Math.tan(angle/2), step = angle/segments, chord = 2*radius*Math.sin(step/2);
+        const eps = 1e-12*Math.max(width,length), ids = parent.rings.flat();
+        const ia = ids.indexOf(a), ib = ids.indexOf(b);
+        const direction = (t:number) => n.clone().multiplyScalar(Math.cos(t)).addScaledVector(across,Math.sin(t));
+        for (let j = 0; j < segments; j++) {
+            const t = j*step, mid = t+step/2, normal = direction(mid);
+            const tangent = across.clone().multiplyScalar(Math.cos(mid)).addScaledVector(n,-Math.sin(mid));
+            // Relative to the original edge, so translations do not enter the plane constant.
+            const start = across.clone().multiplyScalar(radius*Math.sin(t)-width).addScaledVector(n,-2*radius*Math.sin(t/2)**2);
+            const offset = normal.dot(start);
+            const distances = new Map<number,number>();
+            const distance = (id:number) => {
+                const cached = distances.get(id);
+                if (cached !== undefined) return cached;
+                const d = side*(vertices[id].clone().sub(base).dot(normal)-offset);
+                const value = Math.abs(d) <= eps ? 0 : d;
+                distances.set(id,value);
+                return value;
+            };
+            // Only splice corners descended from this edge. A global half-space cut would
+            // incorrectly trim remote lobes, holes or even a disconnected shell.
+            const cut = (id:number) => (origin[id] === a || origin[id] === b) && distance(id) > 0;
+            const intersections = new Map<string,number>(), next = new Map<number,number>();
+            for (const [id,poly] of polygons.entries()) {
+                const ring = poly.rings[0];
+                if (poly.rings.slice(1).some(h=>h.some(c=>cut(c.id)))) invalid(id,`bevel of edge ${key} reaches a hole boundary`);
+                if (!ring.some(c=>cut(c.id))) continue;
+                {
+                    const kept: CutCorner[] = [];
+                    for (const [i,p] of ring.entries()) {
+                        const q = ring[(i+1)%ring.length], dp = distance(p.id), dq = distance(q.id);
+                        const trimP = cut(p.id), trimQ = cut(q.id);
+                        if (!trimP) kept.push(p);
+                        if (trimP === trimQ) continue;
+                        const otherPoint = trimP ? q.id : p.id;
+                        if (distance(otherPoint) >= 0 && origin[otherPoint] !== a && origin[otherPoint] !== b)
+                            invalid(left,`bevel of edge ${key} reaches vertex ${otherPoint}, reduce width`);
+                        if (!(dp*dq < 0)) continue;
+                        const k = `${Math.min(p.id,q.id)}-${Math.max(p.id,q.id)}`, f = dp/(dp-dq);
+                        let v = intersections.get(k);
+                        if (v === undefined) {
+                            v = vertices.push(vertices[p.id].clone().lerp(vertices[q.id],f))-1;
+                            intersections.set(k,v);
+                            origin.push(origin[dp>0 ? p.id : q.id]);
+                            if (skin) skin.push(new JointWeights().mix(skin[p.id],1-f).mix(skin[q.id],f));
+                            distances.set(v,0);
+                        }
+                        const uv: XY = [p.uv[0]+f*(q.uv[0]-p.uv[0]),p.uv[1]+f*(q.uv[1]-p.uv[1])];
+                        const shading = p.normal?.clone().lerp(q.normal!,f).normalize();
+                        if (shading && !shading.lengthSq()) invalid(id,"undefined bevel normal");
+                        const data = p.data && sampleData(channels,channels,undefined,vertices[v],[p.data,q.data!],[1-f,f],id);
+                        kept.push({id:v,uv,normal:shading,data});
+                    }
+                    if (kept.length < 3) invalid(id,`bevel of edge ${key} collapses face, reduce width`);
+                    poly.rings[0] = kept;
+                    poly.changed = true;
+                }
+                const boundary = poly.rings[0];
+                for (const [i,p] of boundary.entries()) {
+                    const q = boundary[(i+1)%boundary.length];
+                    if (distance(p.id) || distance(q.id)) continue;
+                    if (next.has(q.id)) invalid(id,`ambiguous bevel junction at edge ${key}`);
+                    next.set(q.id,p.id);
+                }
+            }
+            // Follow the reverse boundary, including collinear cuts through imported diagonals.
+            if (next.size < 3) invalid(left,`bevel of edge ${key} collapses at working precision`);
+            const first = next.keys().next().value!, cap: CutCorner[] = [];
+            let v = first;
+            do {
+                const successor = next.get(v);
+                if (successor === undefined) invalid(left,`open bevel junction at edge ${key}`);
+                next.delete(v);
+                const f = Math.max(0,Math.min(1,vertices[v].clone().sub(base).dot(axis)/length));
+                const data = parent.data && sampleData(channels,channels,undefined,vertices[v],
+                    [parent.data[ia],parent.data[ib]],[1-f,f],left);
+                cap.push({id:v,uv:[0,0],data});
+                v = successor;
+            } while (v !== first);
+            if (next.size) invalid(left,`multiple bevel loops at edge ${key}`);
+            const lo = direction(t), hi = direction(t+step);
+            polygons.push({parent,normal,rings:[cap],changed:true,strip(point) {
+                const relative = point.clone().sub(base), u = relative.dot(axis), s = relative.sub(start).dot(tangent);
+                const f = Math.abs(s) <= eps ? 0 : Math.abs(s-chord) <= eps ? 1 : s/chord;
+                return {uv:[u,-(j+f)*chord],normal:segments > 1 ? lo.clone().lerp(hi,f).normalize() : undefined};
+            }});
+        }
+    }
+
+    // Reuse each trimmed endpoint ID once. Intermediate intersections never enter snapshots.
+    const result = points.slice(), outputSkin = weights?.slice(), used = new Set<number>(), mapped = new Map<number,number>();
+    const resolve = ({id}:CutCorner) => {
+        const prior = mapped.get(id);
+        if (prior !== undefined) return prior;
+        const target = used.has(origin[id]) ? result.length : origin[id];
+        used.add(origin[id]);
+        mapped.set(id,target);
+        result[target] = vertices[id];
+        if (outputSkin) outputSkin[target] = skin![id];
+        return target;
+    };
+    const faces = polygons.map(({parent,normal,rings,changed,strip},id)=>{
+        const topology = rings.map(r=>r.map(resolve));
+        if (!changed) return parent;
+        const face = makeFace(result,topology,normal,id);
+        inherit(face,parent);
+        face.imported = parent.imported;
+        const corners = rings.flat(), samples = strip ? corners.map(c=>strip(vertices[c.id])) : corners;
+        face.texcoords = samples.map(c=>c.uv);
+        if (samples[0].normal) face.cornerNormals = samples.map(c=>c.normal!);
+        if (parent.data) face.data = corners.map(c=>c.data!);
+        return face;
+    });
+    for (const [a,b] of edges) if (!used.has(a) || !used.has(b)) invalid(null,`bevel collapses edge ${a}-${b}`);
+    const topology = adjacency(faces,result.length);
+    if (topology.loops.length) invalid(null,"open bevel result");
+    return {vertices:result,faces,skin:outputSkin,topology};
+}
+
 /**
  * Editable polygon mesh in local metres (编辑网格, 局部编辑, 区域挤出). For extrude(), face 0 is the +Z cap, 1 the -Z cap, then one wall per
  * edge (outer first, then holes). Edits keep the selected face ID and append new walls, in ring
@@ -909,6 +1077,32 @@ export class EditableMesh {
      */
     bevelFace(selection: number | readonly number[], width: number, height: number, segments = 1): number[] {
         return this.profileFace(selection, bevelProfile(width,height,segments));
+    }
+
+    /** Trim convex or reentrant edges of a closed mesh (选边倒角、连边圆角). Supply oriented vertex ID pairs
+     * from face().rings. Width is the setback in metres on both faces. One segment cuts a flat
+     * chamfer, more sample a tangent circular arc. Connected strips meet at sharp miters.
+     * Returns appended face IDs in edge then segment order. Each strip inherits the directed
+     * face's material and provenance, with metric UVs. Trimmed faces interpolate corner samples.
+     * Local to endpoint fans. Each affected face must survive. Rejects coplanar diagonals,
+     * hole-boundary cuts and collapsed features atomically. Check clearance to nonadjacent
+     * surfaces before filling reentrant corners. No global self-intersection test.
+     * Each segment scans the current mesh. Existing endpoint IDs follow one surviving cut point.
+     * @example const [a,b,c] = solid.face(0).rings[0]; solid.bevelEdges([[a,b],[b,c]],0.02,4);
+     */
+    bevelEdges(edges: readonly (readonly [number,number])[], width: number, segments = 1): number[] {
+        positive(width,null,"width");
+        if (!edges.length) invalid(null,"select at least one edge");
+        if (!Number.isSafeInteger(segments) || segments < 1) invalid(null,"segments must be a positive integer");
+        const start = this.faces.length, count = segments*edges.length;
+        if (Math.max(start+count,this.vertices.length+2*count) > 0xffffffff) invalid(null,"bevel exceeds uint32 topology");
+        if (!this.isClosed) invalid(null,"edge bevel requires a closed mesh");
+        const cut = cutEdges(this.vertices,this.faces,this.topology().neighbour,edges,width,segments,this.channels,this.skin);
+        this.vertices = cut.vertices;
+        this.faces = cut.faces;
+        this.skin = cut.skin;
+        this.neighbours = cut.topology;
+        return Array.from({length:count},(_,i)=>start+i);
     }
 
     /** Dissolve internal edges of one coplanar region (溶解边、合并共面、布尔后重建端盖) into a new polygon

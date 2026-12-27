@@ -1,4 +1,4 @@
-import { createComputePipeline, TextureUsage, RenderSurface, SpatialResolve, display, viewRelative, Vector3, PerspectiveCamera, Group, WorldPages, MeshBasicMaterial, WorldPartition } from "nova";
+import { Bloom, Mesh, SphereGeometry, MeshStandardMaterial, Renderer, Scene, createComputePipeline, TextureUsage, RenderSurface, SpatialResolve, display, viewRelative, Vector3, PerspectiveCamera, Group, WorldPages, MeshBasicMaterial, WorldPartition } from "nova";
 import { expect, it } from "nova/test";
 
 it("standalone stages > custom path > per-view spatial, temporal, resize, fit and invalid input", async () => {
@@ -84,13 +84,20 @@ it("standalone stages > custom path > late load, per-view weights and cancellati
 it("standalone stages > custom path > phase integration, filtered slopes and medium path splitting", async () => {
     const view = new RenderSurface(), kernel = createComputePipeline({file:"footprint.slang"});
     try {
-        const output = view.target("test","rgba32float",8,3,TextureUsage.Storage | TextureUsage.CopySrc);
+        const output = view.target("test","rgba32float",8,5,TextureUsage.Storage | TextureUsage.CopySrc);
         kernel.dispatchThreads({output:output.uav},[8,1]);
         const {pixels} = await output.readFloats();
         let coverage = 0;
         for (let i=0; i<32; i+=4) {
             expect(pixels[i+64]).toBeCloseTo(pixels[i+65],5);
             expect(pixels[i+66]).toBe(1); expect(pixels[i+67]).toBe(0);
+            const rate=Math.abs(i/4-3)*.1;
+            const trans=Math.exp(-.2*(4+(rate?-Math.expm1(-rate*4)/rate:4)));
+            expect(pixels[i+96]).toBeCloseTo(.7*(1-trans),5);
+            for (const offset of [97,98,99]) expect(pixels[i+offset]).toBeCloseTo(trans,5);
+            expect(pixels[i+128]).toBeCloseTo(Math.exp(-1),5);
+            expect(pixels[i+129]).toBe(1); expect(pixels[i+130]).toBe(1);
+            expect(pixels[i+131]).toBeCloseTo(.7,5);
             coverage += pixels[i];
             expect(pixels[i+1]).toBeCloseTo(.25,5);
             expect(pixels[i+2]).toBeCloseTo(1-Math.exp(-1),5);
@@ -101,4 +108,84 @@ it("standalone stages > custom path > phase integration, filtered slopes and med
         }
         expect(coverage).toBeCloseTo(2,5);
     } finally { kernel.dispose(); view.dispose(); }
+});
+
+
+it("standalone stages > custom path > alternate depth and custom bloom levels without renderer or stale textures", async () => {
+    const v = new RenderSurface(), bloom = new Bloom();
+    try {
+        const current=v.target("c","rgba16float",33,17), motion=v.target("motion","rg16float",33,17);
+        current.clear([.5,.5,.5,1]); motion.clear();
+        const resolve = () => {
+            const depth = v.depthTarget(33,17); depth.clear(undefined,.25);
+            v.reproject({current,depth,motion,jitter:[0,0]},33,17);
+            return depth;
+        };
+        const a=resolve(), b=resolve();
+        expect(a!==b).toBe(true); expect(resolve()===a).toBe(true);
+        v.resetHistory(); resolve();
+        const levels=bloom.pyramid(current);
+        expect(levels.map(t=>[t.width,t.height])).toEqual([[17,9],[9,5],[5,3],[3,2],[2,1],[1,1]]);
+        expect(()=>bloom.dispatch(levels[0])).toThrow("independent");
+        for (const t of levels) expect((await t.readFloats()).pixels[0]).toBeCloseTo(.5,3);
+        const out=bloom.dispatch(current);
+        expect((await out.readFloats()).pixels[0]).toBeCloseTo(.5,3);
+        expect(()=>bloom.pyramid(levels[0])).toThrow("independent");
+        bloom.intensity=0;
+        const small=v.target("small","rgba16float",8,8);
+        expect(bloom.dispatch(small)===small).toBe(true); expect(out.disposed).toBe(true);
+        const narrow=v.target("narrow","rgba16float",1,15); narrow.clear([1,1,1,1]);
+        bloom.threshold=.25;
+        const tiny=bloom.pyramid(narrow);
+        expect(tiny.map(t=>[t.width,t.height])).toEqual([[1,8],[1,4],[1,2],[1,1],[1,1],[1,1]]);
+        expect((await tiny[5].readFloats()).pixels[0]).toBeCloseTo(.75,3);
+    } finally { v.dispose(); bloom.dispose(); }
+});
+
+it("standalone stages > custom path > failed cell load retries from an empty group",()=>{
+    const view={x:5,z:5}; let starts=0;
+    const w=new WorldPartition({cellSize:10,loadRadius:6,budgetMs:0,*load(cell){
+        expect(cell.group.name).toBe("cell 0,0");
+        if (++starts===1) { cell.group.name="incomplete"; yield; throw new Error("load failed"); }
+    }});
+    w.update(view);
+    expect(()=>w.update(view)).toThrow("load failed");
+    expect(w.cellCount).toBe(0); expect(w.children.length).toBe(0);
+    w.update(view); expect(w.isLoaded(0,0)).toBe(true); expect(starts).toBe(2);
+});
+
+it("standalone stages > custom path > prefetch can yield and resume, invisible cells never enter visible traversal",()=>{
+    const a={x:5,z:5}, b={x:25,z:5}, c={x:55,z:5};
+    const events:string[]=[], visits:number[]=[];
+    const w=new WorldPartition({cellSize:10,loadRadius:6,budgetMs:0,
+        *load(cell){ events.push(`start${cell.x}`); if(cell.x===2) yield; events.push(`done${cell.x}`); },
+        onCoverage(cell,weight){ if(cell.x===2) visits.push(weight); }});
+    w.update(a,0,b); w.update(a,0,b); w.update([a,c],0,b);
+    expect(w.isLoaded(5,0)).toBe(true); expect(w.isLoaded(2,0)).toBe(false);
+    w.update([a,c],0,b); expect(w.isLoaded(2,0)).toBe(true);
+    expect(events).toEqual(["start0","done0","start2","start5","done5","done2"]);
+    const names=()=>{const n:string[]=[]; w.traverseVisible(o=>{if(o!==w)n.push(o.name);});return n;};
+    expect(names()).toEqual(["cell 0,0","cell 5,0"]);
+    w.update(b); expect(names()).toEqual(["cell 2,0"]);
+    w.update([]); expect(visits).toEqual([0,1,0]);
+    const axes={forward:new Vector3(0,0,2),right:new Vector3(3,0,.1)};
+    expect(viewRelative(axes,.5,-1).toArray()).toEqual([.5,0,-1]);
+    expect(()=>viewRelative({...axes,right:axes.forward},1,1)).toThrow("independent");
+});
+
+it("standalone stages > custom path > specular footprint tracks projected scale and leaves author roughness intact",async()=>{
+    const r=new Renderer({width:96,height:96,present:false,upscaler:"off"});
+    const scene=new Scene(),camera=new PerspectiveCamera(60,1,.1,50);
+    const m=new MeshStandardMaterial({roughness:.035}), sphere=new Mesh(new SphereGeometry(1,64,32),m);
+    r.debugView="roughness"; r.mode="raster"; r.autoExposure=false; scene.add(sphere);
+    async function sample(z:number,filter:boolean){
+        m.specularAA=filter; m.needsUpdate=true; camera.position.z=z; r.render(scene,camera);
+        return (await r.sceneColor.readFloats("rgb")).pixels[3*(48*96+48)];
+    }
+    try {
+        const raw=await sample(8,false), near=await sample(2,true),far=await sample(8,true);
+        console.log(JSON.stringify({specularAA:{raw,near,far}}));
+        expect(raw).toBeCloseTo(.035,3); expect(far).toBeGreaterThan(near); expect(near).toBeGreaterThan(raw);
+        expect(m.roughness).toBe(.035);
+    } finally { r.dispose(); }
 });

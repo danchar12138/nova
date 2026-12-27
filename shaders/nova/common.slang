@@ -309,6 +309,7 @@ void matTriangleUvFrame(float3 n, float3 e1, float3 e2, float2 d1, float2 d2, ou
         matUvFrame(n, e1, e2, float2(1, 0), float2(0, 1), t, b);
 }
 
+static const uint kMatSpecularAA = 1u << 13;
 static const uint kMatVertexColors = 4u;
 static const uint kMatCoatNormalRG = 256u; // independent BC5 decoding for the clear coat
 static const uint kMatNormalRG = 8u;   // the normal map is BC5: only x and y are stored, z is rebuilt

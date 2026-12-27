@@ -273,7 +273,9 @@ it("exact graphics > spatial haze keeps thin edges stable when a distant transpa
         expect(r.graphicsSnapshot()!.hazePasses).toBe(0);
         aerial.enabled = true; r.render(scene,cam);
         expect(r.graphicsSnapshot()!.hazePasses).toBe(4);
-        fog.enabled = true; fog.resolution = [8,8,1];
+        fog.enabled = true; fog.heightFalloff = -.1;
+        expect(() => r.render(scene,cam)).toThrow("height fog");
+        fog.heightFalloff = 0; fog.resolution = [8,8,1];
         expect(() => r.render(scene,cam)).toThrow("3D volume");
     } finally { r.dispose(); }
 });

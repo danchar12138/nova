@@ -528,7 +528,10 @@ def encode_capture(folder, fps, frames, audio, *, live=None, mux_only=False):
         # A plausible PTS span alone does not prove continuous PCM, especially for silent mixes.
         delta = samples - frames * record_audio.STEP
         media = dict(media, pcm_signal=source_signal, decoded_signal='nonzero' if peak else 'silent',
-                     audio_pcm_delta_frames=delta)
+                     audio_source_frames=frames * record_audio.STEP, audio_pcm_delta_frames=delta)
+        if 0 < delta < 1024 and samples % 1024 == 0:
+            media['audio_tail_note'] = ('Decoded length is consistent with AAC frame padding. '
+                                        'Use mix.wav for exact source length. This does not verify trailing silence.')
         if abs(delta) > record_audio.RATE // 20:
             return '', f'decoded PCM differs from mix.wav by {delta} sample frames (limit 50 ms)', media
         if source_signal == 'silent' and peak:
@@ -542,7 +545,7 @@ def encoding_evidence(media):
     # Never echo untrusted decoder values (for example NaN) into JSON on failure.
     fields = ('pcm_signal', 'decoded_signal', 'audio_windows', 'encoder', 'encode_progress', 'decode_progress',
               'encode_s', 'decode_s', 'pipeline', 'capture_overlap_s', 'video_encode_s', 'mux_s', 'temporary_video_bytes',
-              'audio_pcm_delta_frames')
+              'audio_source_frames', 'audio_pcm_delta_frames', 'audio_tail_note')
     evidence = {key: media[key] for key in fields if media and key in media}
     if media:
         if media.get('has_audio') is True:

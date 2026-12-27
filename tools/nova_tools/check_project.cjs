@@ -134,8 +134,78 @@ const findings = (program ? ts.getPreEmitDiagnostics(program) : errors).map(d =>
         code: `TS${d.code}`, message, api: inspect ? format ?? apiHint(d) : undefined };
 });
 
+// Resolve optional neighbours from actual engine declarations. No inference from project names or text.
+const adjacent = process.argv[7] === "adjacent" && checker && !findings.some(d => d.severity === "error");
+const used = new Set(), links = new Map(), shaders = new Map();
+function shaderFile(node) {
+    const desc = node.arguments?.[0];
+    if (!desc || !ts.isObjectLiteralExpression(desc) || desc.properties.some(ts.isSpreadAssignment)) return;
+    const file = desc.properties.find(p => ts.isPropertyAssignment(p) && p.name.text === "file")?.initializer;
+    if (file && ts.isStringLiteralLike(file) && file.text.startsWith("nova/")) return file.text;
+}
+function observeCall(node, file) {
+    // Implicit constructors have no signature declaration, or inherit the base's constructor.
+    if (ts.isNewExpression(node)) {
+        const cls = checker.getTypeAtLocation(node).getSymbol()?.valueDeclaration;
+        if (cls && ts.isClassDeclaration(cls) && novaPath(cls.getSourceFile())) used.add(cls);
+    }
+    const decl = checker.getResolvedSignature(node)?.getDeclaration();
+    if (!decl || !novaPath(decl.getSourceFile())) return;
+    const owner = ts.isArrowFunction(decl) ? decl.parent : ts.isConstructorDeclaration(decl) ? decl.parent : decl;
+    const name = owner.name?.getText();
+    if (!name) return;
+    used.add(owner);
+    const site = () => ({ at: `${path.relative(project, file.fileName).split(path.sep).join("/")}:${location(file, node.getStart()).line}`, call: name });
+    for (const tag of ts.getJSDocTags(owner)) {
+        if (!ts.isJSDocSeeTag(tag) || !tag.name || !tag.comment) continue;
+        const symbol = tag.name.getText();
+        if (!links.has(symbol)) links.set(symbol, { ...site(), relation: ts.getTextOfJSDocComment(tag.comment) });
+    }
+    if (novaPath(decl.getSourceFile()) !== "engine/gpu.ts") return;
+    const shader = shaderFile(node);
+    if (shader && !shaders.has(shader)) shaders.set(shader, site());
+}
+function neighbours() {
+    const index = program.getSourceFile(path.join(root, "engine/index.ts"));
+    if (!index || (!links.size && !shaders.size)) return;
+    const module = checker.getSymbolAtLocation(index);
+    if (!module) return;
+    const exports = new Map(checker.getExportsOfModule(module).map(s => [s.name,
+        s.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(s) : s]));
+    const items = new Map();
+    // Reverse the engine's own shader bindings to public owners. This stays exact across shader renames.
+    if (shaders.size) for (const [symbol, api] of exports) {
+        const cls = api.valueDeclaration;
+        if (!cls || !ts.isClassDeclaration(cls) || used.has(cls) || !novaPath(cls.getSourceFile())) continue;
+        if (![...shaders.keys()].some(shader => cls.getSourceFile().text.includes(shader))) continue;
+        function scan(node) {
+            if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
+                const shader = shaderFile(node);
+                if (shader && shaders.has(shader)) {
+                    const decl = checker.getResolvedSignature(node)?.getDeclaration();
+                    if (decl && novaPath(decl.getSourceFile()) === "engine/gpu.ts")
+                        items.set(symbol, { ...shaders.get(shader), symbol, relation: `also uses ${shader}` });
+                }
+            }
+            ts.forEachChild(node, scan);
+        }
+        scan(cls);
+    }
+    for (const [symbol, site] of links) {
+        const api = exports.get(symbol);
+        if (api?.valueDeclaration && !api.declarations.some(d => used.has(d)) && !items.has(symbol))
+            items.set(symbol, { ...site, symbol });
+    }
+    if (!items.size) return;
+    const candidates = [...items.values()].slice(0, 3);
+    return { candidates, omitted: items.size - candidates.length, lookup_args: ["api", "batch", ...candidates.map(c => c.symbol)] };
+}
+
 function inspectText(file) {
+    const calls = adjacent && !file.isDeclarationFile && !novaPath(file) &&
+        !/(^|\/)(__tests__|tests?)\/|\.(test|spec)\.[cm]?tsx?$/i.test(path.relative(project, file.fileName).split(path.sep).join("/"));
     function visit(node) {
+        if (calls && (ts.isCallExpression(node) || ts.isNewExpression(node))) observeCall(node, file);
         if (ts.isStringLiteralLike(node)) {
             const match = /\?{4,}|\uFFFD/u.exec(node.text);
             if (match) findings.push({ ...location(file, node.getStart(file) + 1 + match.index), severity: "warning",
@@ -159,4 +229,4 @@ if (inspect && program) {
     const json = path.join(project, "nova.json");
     if (ts.sys.fileExists(json)) inspectText(ts.createSourceFile(json, ts.sys.readFile(json) || "", ts.ScriptTarget.JSON, true));
 }
-process.stdout.write(JSON.stringify(findings));
+process.stdout.write(JSON.stringify({ findings, related: adjacent ? neighbours() : undefined }));

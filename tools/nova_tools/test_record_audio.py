@@ -855,13 +855,16 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
     def test_pcm_count_rejects_gaps_even_for_silent_audio_with_matching_timestamps(self):
         (self.root / 'mix.f32').write_bytes(bytes(audio.BLOCK.size * 60))
         audio.measure(self.root, self.root, 60, [])
-        for delta in (-2401, 2401, -2400, 192):
+        for delta in (-2401, 2401, -2400, 192, 128):
             media = dict(frames=60, video_pts_100ns=[round(i * 1e7 / 60) for i in range(60)],
                          has_audio=True, audio_peak=0, audio_pcm_frames=48000 + delta, av_delta_s=0, av_start_delta_s=0)
             with patch.object(record, 'encode_mp4', return_value=('video.mp4', '', media)):
                 video, why, measured = record.encode_capture(self.root, 60, 60, True)
             self.assertEqual(bool(video), abs(delta) <= 2400, why)
-            self.assertEqual(record.encoding_evidence(measured)['audio_pcm_delta_frames'], delta)
+            evidence = record.encoding_evidence(measured)
+            self.assertEqual(evidence['audio_pcm_delta_frames'], delta)
+            self.assertEqual(evidence['audio_source_frames'], 48000)
+            self.assertEqual('audio_tail_note' in evidence, delta == 128)
 
     def test_float_and_pcm_activity_are_independent_of_play_count(self):
         def block(x):

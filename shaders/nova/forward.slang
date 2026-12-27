@@ -12,6 +12,7 @@
 //
 __exported import nova.common;
 import nova.vtex;
+import nova.footprint;
 __exported import nova.pbr;
 __exported import nova.envlight;
 __exported import nova.shadowdata;
@@ -237,6 +238,8 @@ struct StandardMaterial : IMaterial
         s.baseColor = base.rgb;
         s.metalness = saturate(m.metalness * mr.b);
         s.roughness = saturate(m.roughness * mr.g);
+        if ((m.flags & kMatSpecularAA) != 0u)
+            s.roughness = filteredRoughness(s.roughness, ddx(i.normal), ddy(i.normal));
         s.normal = n;
         s.occlusion = lerp(1.0, sampleSlotPs(m, kTexOcclusion, uvPair, dxPair, dyPair, float4(1, 1, 1, 1)).r, m.occlusionStrength);
         s.emission = m.emission.rgb * sampleSlotPs(m, kTexEmissive, uvPair, dxPair, dyPair, float4(1, 1, 1, 1)).rgb;

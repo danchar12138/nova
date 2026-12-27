@@ -1,6 +1,13 @@
 import { BufferUsage, GpuBuffer, createBuffer } from "../gpu";
 import { NovaError } from "../errors";
-import type { FogVolume } from "./fog";
+import type { FogVolume, VolumetricFog } from "./fog";
+
+/** @internal Realtime and reference transport share a nonnegative extinction profile. */
+export function checkHeightFog(fog: VolumetricFog): void {
+    if (![fog.density, fog.heightFalloff, fog.baseHeight, ...fog.albedo].every(v => Number.isFinite(Math.fround(v))) ||
+        fog.density < 0 || fog.heightFalloff < 0 || fog.albedo.length !== 3 || fog.albedo.some(v => v < 0 || v > 1))
+        throw new NovaError("NV-RENDER-0001", "height fog requires a finite base height, non-negative extinction/falloff and RGB albedo in 0..1");
+}
 
 /** Size of one shared fog record in float32 elements.
  * @example const row = new Float32Array(FOG_VOLUME_FLOATS);
