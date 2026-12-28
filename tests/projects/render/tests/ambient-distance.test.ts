@@ -3,7 +3,7 @@ import { linearSceneRgb } from "./linear-scene-rgb";
 import { expect, it } from "nova/test";
 
 it("ambient visibility > hybrid preserves fractional ray distances in meters", async () => {
-    const renderer = new Renderer({ width: 64, height: 64, present: false, upscaler: "off" });
+    const renderer = new Renderer({ width: 64, height: 64, present: false, upscaler: "taa" });
     renderer.mode = "hybrid"; renderer.antialiasing = "none"; renderer.autoExposure = false;
     renderer.rayTracedGi = renderer.rayTracedReflections = renderer.gi.enabled = renderer.caustics.enabled = false;
     renderer.ao.enabled = true; renderer.debugView = "ao";
@@ -168,13 +168,14 @@ it("ambient visibility > indirect reuse reports its own submission and breaks hi
         draw("hybrid-disabled",null);
         r.restirGi.hybrid = true;
         draw("ready",false);
-        const prior = draw("ready",true);
+        const prior = draw("ready",false);
         r.resetTemporal();
         draw("ready",false);
-        draw("ready",true);
+        draw("ready",false);
+        draw("ready",false);
         r.restirGi.enabled = false;
         draw("disabled",null);
-        expect(prior.restirGi.history).toBe(true);
+        expect(prior.restirGi.history).toBe(false);
         r.restirGi.enabled = true;
         draw("ready",false);
         draw("empty",null,empty);

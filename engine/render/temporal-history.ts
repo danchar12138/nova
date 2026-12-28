@@ -3,7 +3,7 @@ import type { RenderTargetSet } from "./targets";
 import type { TemporalInputs } from "./temporal";
 
 type Source = "point" | "integrated" | null;
-type ResetReason = "output-size" | "render-size" | "mode" | "cut" | "effects"
+type ResetReason = "output-size" | "render-size" | "mode" | "cut" | "effects" | "no-resolve"
     | "ray-sample-limit" | "denoiser" | "ssr" | "shadows";
 
 /** @internal Per-view history. The target set owns output color and current depth; only the spare depth
@@ -37,11 +37,11 @@ export class TemporalHistoryState {
         this.resetReason = reason;
     }
 
-    // Lighting has consumed this frame's reset even when output needs no color resolve.
-    // Do not rotate unwritten color buffers or let the next TAA frame reuse them.
+    // A skipped resolve invalidates color history. Keep the reset marker so the next
+    // frame cannot reuse an unwritten color buffer.
     skipResolve(): void {
+        this.resetReason = "no-resolve";
         this.source = null;
-        this.resetReason = null;
     }
 
     private canReuse(source: Source, blend: number | undefined): boolean {

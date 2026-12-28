@@ -1,5 +1,5 @@
 // VirtualGeometry.bakeMeshes: authored geometry becomes a cluster container; the content hash names the file; the ray proxy is a simplified copy.
-import { BoxGeometry, Matrix4, MeshStandardMaterial, SphereGeometry, VirtualGeometry, VirtualMesh } from "nova";
+import { BoxGeometry, BufferAttribute, BufferGeometry, Matrix4, MeshStandardMaterial, PlaneGeometry, SphereGeometry, VirtualGeometry, VirtualMesh } from "nova";
 import { describe, expect, it } from "nova/test";
 
 describe("VirtualGeometry.bakeMeshes", () => {
@@ -22,6 +22,20 @@ describe("VirtualGeometry.bakeMeshes", () => {
         expect(again.path).toBe(geo.path);
         geo.dispose();
         again.dispose();
+    });
+
+    it("keeps the authored ray silhouette for vertex-alpha cutouts", () => {
+        const geometry = new PlaneGeometry(2, 2, 32, 32);
+        const alpha = new Float32Array(geometry.getAttribute("position")!.count * 4).fill(1);
+        geometry.setAttribute("color", new BufferAttribute(alpha, 4));
+        const geo = VirtualGeometry.bakeMeshes(".nova/vg/test-alpha-cutout.nvg", [geometry], { threads: 1 });
+        const material = new MeshStandardMaterial({ vertexColors: true, vertexAlpha: true, alphaTest: .5 });
+        const mesh = new VirtualMesh(geo, 0, material);
+        mesh.rayLodTriangles = [8, 32];
+        const proxies = mesh.rayProxies(0, 0, 400);
+        expect(proxies.length).toBe(1);
+        expect(proxies[0]!.geometry.indexCount / 3).toBe(geometry.indexCount / 3);
+        geo.dispose();
     });
 
     it("ray proxies take a finer level for the near instance than for the far one, and the reference gets the full mesh ", () => {

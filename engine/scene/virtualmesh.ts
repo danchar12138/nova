@@ -440,16 +440,20 @@ export class VirtualMesh extends Object3D {
      * `rayLodTriangles` (meshes of 2048, 16384 and 131072 triangles by default), chosen by its apparent size so the nearby ones keep a precise silhouette
      * and normals in mirrors and the far ones stay cheap (the traced triangle count follows the screen, not the container). The result holds one instanced
      * mesh per level in use (never rasterized); empty when the container's source is unknown. The renderer calls this each frame; levels are built on first use.
-     * Target and angle edits, including in-place changes, take effect on the next call. Use positive integer targets and one finite, ordered,
+     * Cutout materials retain the authored ray silhouette until material-aware simplification is available. Target and angle edits, including in-place changes, take effect on the next call. Use positive integer targets and one finite, ordered,
      * non-negative threshold between adjacent levels. Invalid requests or empty simplifications raise NV-RENDER-0003 without lowering quality.
      */
     rayProxies(x: number, y: number, z: number): InstancedMesh[] {
         this.syncSource();
         if (!this.geometry.authored[this.meshIndex]) return [];
         const full = (this.geometry.authored[this.meshIndex]!.indices.length / 3);
+        // Position-only ray simplification can destroy an alpha-tested contour even when its
+        // triangle count and bounding sphere look acceptable. Keep the authored silhouette
+        // for cutout materials until the simplifier has a material-aware error metric.
+        const cutout = this.material.alphaTest > 0 && (this.material.vertexAlpha);
         const original = this.rayLodTriangles.length;
         if (original === 0) throw new NovaError("NV-RENDER-0003", "VirtualMesh: rayLodTriangles needs at least one positive triangle target");
-        const targets = Array.from(this.rayLodTriangles, (t) => this.rayTarget(t));
+        const targets = Array.from(this.rayLodTriangles, (t) => cutout ? full : this.rayTarget(t));
         const limits = this.rayLodAngles;
         for (let i = 0; i < original - 1; i++) {
             const value = limits[i]!;
