@@ -409,7 +409,7 @@ export class Renderer {
     /** Settings of the real-time path tracer (`mode=pt`): bounces per path and the static accumulation. */
     readonly pt = new PtSettings();
     private readonly ptAccum = new PtAccumulator();
-    /** The radiance cache the path tracer ends its paths in (`mode=pt`): `enabled`, voxel size, capacity… . */
+    /** Hybrid and PT radiance cache. Check {@link GraphicsSnapshot.radianceCache} via {@link ctl.graphics.get}. Settings include voxel size and capacity. */
     readonly radianceCache = new RadianceCache();
     /** The photon map of caustics : automatic, only for scenes that have a caster. */
     readonly caustics = new Caustics();
@@ -417,7 +417,8 @@ export class Renderer {
     private causticEmitters = false;
     private causticKey = "";
     private causticIdle = 0;
-    /** ReSTIR GI: spatiotemporal reuse of the indirect bounce in `mode=hybrid` and `mode=pt` . */
+    /** Reuse indirect bounce samples in PT. Hybrid also needs {@link RestirGi.hybrid} and {@link Renderer.rayTracedGi}.
+     * Inspect {@link GraphicsSnapshot.restirGi} via {@link ctl.graphics.get} for skipped passes and history. */
     readonly restirGi = new RestirGi();
     /**
      * Screen space subsurface scattering of skin materials : the diffuse irradiance of `SkinMaterial` pixels is blurred with the
@@ -892,7 +893,12 @@ export class Renderer {
     private get rayReconstruction(): boolean { return this.hybridLike && this.denoiserName === "rr"; }
     private rtaoActive = false;
     private rtGiActive = false;
-    /** Hybrid mode: one ray traced diffuse bounce per pixel and frame (denoised) instead of the probe grid alone. Default on. */
+    private giRequested = false;
+    private reuseRoute: "disabled" | "outside-mode" | "hybrid-disabled" | "empty" | "gi-disabled" | "no-ray-input" | "ready" = "disabled";
+    private cacheRoute: "disabled" | "outside-mode" | "empty" | "no-rays" | "ready" = "disabled";
+    private cacheRan = false;
+    /** Hybrid mode: one ray traced diffuse bounce per pixel and frame (denoised) instead of the probe grid alone. Default on.
+     * PT forces this bounce. Compare {@link GraphicsSnapshot.rayTracedGiRequested} with {@link GraphicsSnapshot.rayTracedGi}. */
     rayTracedGi = (renderConfig.extra.rtGi as boolean | undefined) ?? true;
     private deformationFrame = 0;
     private readonly restirDI = new RestirDI();
@@ -1644,6 +1650,14 @@ export class Renderer {
             reflectionSampleOverrides: Object.freeze(Array.from(this.reflectionRequests, ([materialId, requested]) =>
                 Object.freeze({ materialId, requested, bound: budgetedReflections ? this.reflectionBindings.get(materialId) ?? null : null }))),
             rayTracedReflections: reference ? null : this.reflectionsActive, rayTracedGi: reference ? null : this.rtGiActive,
+            /** Project switch before PT forces a bounce or the active path excludes it. */
+            rayTracedGiRequested: this.giRequested,
+            /** Indirect bounce reuse. Route explains eligibility. Submitted means commands recorded, not pixel contribution.
+             * History is null without submission, false for current-only input, true for previous reservoir enabled. */
+            restirGi: Object.freeze({ route: this.reuseRoute, submitted: this.restirGi.ran, history: this.restirGi.historyBound }),
+            /** Cache update eligibility and actual dispatch, independent of per-ray hits. */
+            radianceCache: Object.freeze({ route: this.cacheRoute, submitted: this.cacheRan }),
+            /** Direct lighting reuse only. For indirect bounce reuse see {@link GraphicsSnapshot.restirGi}. */
             restir: !reference && this.restirDI.ran, ssr: !reference && this.ssrActive,
             /** Previous exposed image bound for screen-space reflection queries. Zero exposure and missed rays yield no hit. */
             ssrHistoryBound: this.ssrActive && !this.currentSsr && this.ssr.historyBound,
@@ -1862,6 +1876,8 @@ export class Renderer {
         this.lastGraphics = null;
         this.lastDrawables.length = 0;
         if (this.presenting) withdrawFrame(this);
+        this.restirGi.beginFrame();
+        this.cacheRan = false;
         this.ssr.validate();
         this.ssrPasses = this.hazePasses = 0;
         this.autoExposureRequested = this.autoExposure;
@@ -2933,11 +2949,17 @@ export class Renderer {
         const rt = SceneAccel.supported && this.instanceCount > 0 && this.modeName !== "reference";
         this.reflectionsActive = (this.rayTracedReflections || this.modeName === "pt") && rt;
         this.sunRayActive = this.rtSun && rt;
-        this.rtGiActive = this.hybridLike && (this.rayTracedGi || this.modeName === "pt") && rt;
+        this.giRequested = this.rayTracedGi;
+        this.rtGiActive = this.hybridLike && (this.giRequested || this.modeName === "pt") && rt;
         this.rtaoActive = this.hybridLike && this.ao.enabled && rt && !this.rtGiActive;
         this.transmissionActive = rt && this.hybridLike && !!(primary & CAMERA_GLASS);
         this.traceActive = this.reflectionsActive || this.sunRayActive || this.rtaoActive || this.rtGiActive || this.transmissionActive
             || (rt && (this.localShadowCasters || (this.hybridLike && this.restirDI.active)));
+        this.reuseRoute = !this.restirGi.enabled ? "disabled" : !this.hybridLike ? "outside-mode" :
+            this.modeName === "hybrid" && !this.restirGi.hybrid ? "hybrid-disabled" : !this.hasGeometry ? "empty" :
+            this.modeName === "hybrid" && !this.giRequested ? "gi-disabled" : !this.rtGiActive ? "no-ray-input" : "ready";
+        this.cacheRoute = !this.radianceCache.enabled ? "disabled" : !this.hybridLike ? "outside-mode" :
+            !this.hasGeometry ? "empty" : !this.traceActive ? "no-rays" : "ready";
         this.ssrRoute = !screen ? "outside-screen-path" : this.debugView ? "debug" : !this.ssr.enabled ? "disabled" :
             this.reflectionsActive ? "ray-traced" : !this.perspective ? "orthographic" : !this.hasGeometry ? "empty" : "screen";
         const ssr = this.ssrRoute === "screen";
@@ -3093,7 +3115,7 @@ export class Renderer {
     }
 
     /** Whether the radiance cache feeds the path tracer this frame. */
-    private get rcActive(): boolean { return this.hybridLike && this.radianceCache.enabled && this.hasGeometry && this.traceActive; }
+    private get rcActive(): boolean { return this.cacheRoute === "ready"; }
 
     /** Radiance cache: update paths from the camera and the merge with the history, before the resolve pass reads it. */
     private runRcache(): void {
@@ -3107,6 +3129,7 @@ export class Renderer {
             frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer, env: this.envBuffer,
             dfg: this.dfg, linearClamp: this.linearClamp, tlas: this.accel.tlas,
         }, [this.renderWidth, this.renderHeight], this.frameIndex, this.rayDefines);
+        this.cacheRan = true;
     }
 
     private detailDefines(): string[] {
@@ -3230,13 +3253,12 @@ export class Renderer {
 
     /** Whether ReSTIR GI reuses the indirect bounce this frame (the resolve pass then writes its initial samples). */
     private get restirGiActive(): boolean {
-        return this.restirGi.enabled && (this.modeName === "pt" || this.restirGi.hybrid) && this.hybridLike && this.hasGeometry && this.rtGiActive && !!this.hybridTargets && this.traceActive;
+        return this.reuseRoute === "ready" && !!this.hybridTargets;
     }
 
     /** Hybrid and path tracing modes: temporal and spatial reuse of the indirect bounce, correcting the lighting the resolve pass wrote. */
     private runRestirGi(): void {
         if (!this.restirGiActive || !this.hybridTargets) return;
-        if (this.history.reset) this.restirGi.reset();
         this.restirGi.run({
             frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer, env: this.envBuffer,
             linearClamp: this.linearClamp, tlas: this.accel.tlas,
@@ -3266,7 +3288,7 @@ export class Renderer {
 
     /** Hybrid mode: denoises the diffuse and specular signals of the resolve pass and puts the recombined, clean lighting into `hdr`. */
     private runHybrid(): void {
-        if (!this.hybridLike || !this.hasGeometry || !this.hybridTargets) return;
+        if (!this.hybridLike || !this.hasGeometry || !this.hybridTargets) { this.hybridReset = true; return; }
         if (this.ptShowing) { this.hybridReset = true; return; }   // the average of the accumulated frames needs no denoiser
         if (this.rayReconstruction) { this.hybridReset = false; return; }   // the upscale pass denoises
         const w = this.renderWidth, h = this.renderHeight;
@@ -3465,7 +3487,7 @@ export class Renderer {
             nativePass("streamline.frame", [this.hdr, this.depth, this.motion, null, hudless, ui], this.upscalerValues);
         }
         if (!this.needsResolve) {
-            this.history.invalidate("no-resolve");
+            this.history.skipResolve();
             return;
         }
         const out = this.history.output;

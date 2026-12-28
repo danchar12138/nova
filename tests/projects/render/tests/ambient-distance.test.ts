@@ -144,7 +144,48 @@ it("ambient visibility > hybrid GI owns occlusion only while its cache is active
             const frame = r.graphicsSnapshot()!;
             expect(frame.aoRequested).toBe(true);
             expect(frame.aoIntegrated).toBe(gi && cache);
+            expect(frame.radianceCache).toEqual({route:cache ? "ready" : "disabled", submitted:cache});
             expect(frame.ao).toBe(path);
         }
+    } finally { r.dispose(); }
+});
+
+it("ambient visibility > indirect reuse reports its own submission and breaks history across skipped frames", () => {
+    const r = new Renderer({ width: 64, height: 64, present: false, upscaler: "off" });
+    const scene = new Scene(), empty = new Scene(), camera = new PerspectiveCamera(36, 1, .01, 20);
+    camera.position.z = 3;
+    scene.add(new Mesh(new PlaneGeometry(4, 4), new MeshPhysicalMaterial()));
+    r.mode = "hybrid"; r.rayTracedGi = r.restirGi.enabled = true;
+    r.restirGi.hybrid = false;
+    function draw(route: string, history: boolean | null, world = scene) {
+        r.render(world, camera);
+        const frame = r.graphicsSnapshot()!;
+        expect(frame.restirGi).toEqual({route,submitted:history !== null,history});
+        expect(r.restirGi.ran).toBe(history !== null);
+        return frame;
+    }
+    try {
+        draw("hybrid-disabled",null);
+        r.restirGi.hybrid = true;
+        draw("ready",false);
+        const prior = draw("ready",true);
+        r.resetTemporal();
+        draw("ready",false);
+        draw("ready",true);
+        r.restirGi.enabled = false;
+        draw("disabled",null);
+        expect(prior.restirGi.history).toBe(true);
+        r.restirGi.enabled = true;
+        draw("ready",false);
+        draw("empty",null,empty);
+        draw("ready",false);
+        r.rayTracedGi = false;
+        draw("gi-disabled",null);
+        r.mode = "pt";
+        const pt = draw("ready",false);
+        expect(pt.rayTracedGiRequested).toBe(false);
+        expect(pt.rayTracedGi).toBe(true);
+        r.mode = "raster";
+        draw("outside-mode",null);
     } finally { r.dispose(); }
 });

@@ -1155,6 +1155,9 @@ class ApiLookupTests(unittest.TestCase):
         self.assertIn("T extends number | boolean | string", param["signature"])
         point, = self.exact("Point")
         self.assertEqual(point["import"], 'import type { Point } from "nova"')
+        for name in ("RestirGi", "RestirGi.enabled", "RestirGi.hybrid", "RadianceCache.enabled"):
+            contract, = self.exact(name)
+            self.assertEqual(contract["import"], 'import type { ' + name.split('.')[0] + ' } from "nova"')
         option, = self.exact("BodyOptions.shape")
         self.assertEqual(option["import"], 'import type { BodyOptions } from "nova"')
 

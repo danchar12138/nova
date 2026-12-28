@@ -106,9 +106,7 @@ module.exports = function compile(ts, input, rootPath, references) {
     }
     function importFor(name, parent, declaration, symbol) {
         const root = parent || name;
-        const typeOnly = parent
-            ? typeRoots.has(parent.split(".")[0])
-            : (symbol.flags & ts.SymbolFlags.Value) === 0;
+        const typeOnly = typeRoots.has(root.split(".")[0]) || (!parent && (symbol.flags & ts.SymbolFlags.Value) === 0);
         const imported = parent ? parent.split(".")[0] : root;
         return `import ${typeOnly ? "type " : ""}{ ${imported} } from "nova"`;
     }
@@ -182,7 +180,9 @@ module.exports = function compile(ts, input, rootPath, references) {
         const name = exported.getName();
         roots.add(name);
         if (symbol.flags & ts.SymbolFlags.Type) publicTypes.set(symbol, name);
-        if (!(symbol.flags & ts.SymbolFlags.Value)) typeRoots.add(name);
+        // Resolving the alias loses `export type { Class }`: its instance is public, its constructor is not.
+        if (!(symbol.flags & ts.SymbolFlags.Value) || declarationsOf(exported).some(node =>
+            ts.isExportSpecifier(node) && (node.isTypeOnly || node.parent.parent.isTypeOnly))) typeRoots.add(name);
         addRecord(name, symbol, declaration);
         const isClass = (symbol.flags & ts.SymbolFlags.Class) !== 0 || ts.isClassDeclaration(declaration);
         const isInterface = (symbol.flags & ts.SymbolFlags.Interface) !== 0 || ts.isInterfaceDeclaration(declaration);
@@ -190,11 +190,11 @@ module.exports = function compile(ts, input, rootPath, references) {
         const objectValue = ts.isVariableDeclaration(declaration) && ts.isObjectLiteralExpression(declaration.initializer);
         if (isClass || isInterface) {
             addMembers(name, checker.getDeclaredTypeOfSymbol(symbol), "member", isClass);
-            if (isClass) addMembers(name, checker.getTypeOfSymbolAtLocation(symbol, declaration), "static-member");
+            if (isClass && !typeRoots.has(name)) addMembers(name, checker.getTypeOfSymbolAtLocation(symbol, declaration), "static-member");
         } else if (isModule || objectValue) {
             addMembers(name, symbolType(symbol, declaration), "member", true);
         }
-        if (isClass) {
+        if (isClass && !typeRoots.has(name)) {
             const valueType = checker.getTypeOfSymbolAtLocation(symbol, declaration);
             const constructors = valueType.getConstructSignatures();
             const explicit = declaration.members && declaration.members.filter(ts.isConstructorDeclaration);

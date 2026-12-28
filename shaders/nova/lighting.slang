@@ -9,6 +9,23 @@ import nova.lightfn;
 import nova.lightgrid;
 import nova.lightshadow;
 
+// DDGI already includes unobstructed sky in the uncovered part of skyVisibility.
+// Only diffuse irradiance needs that remainder filled in by the caller.
+void probeLighting(EnvData env, float3 position, float3 normal, float3 viewDir, float3 skyIrradiance,
+                   out float3 diffuseIrradiance, out float giOcclusion)
+{
+    diffuseIrradiance = skyIrradiance;
+    giOcclusion = 1.0;
+    StructuredBuffer<DdgiData> ddgiBuffer = DescriptorHandle<StructuredBuffer<DdgiData>>(uint2(env.ddgi, 0));
+    DdgiData dd = ddgiBuffer[0];
+    if (dd.head.x != 0)
+    {
+        DdgiResult gi = ddgiSample(dd, position, normal, viewDir, reflect(-viewDir, normal));
+        diffuseIrradiance = gi.irradiance + skyIrradiance * (1.0 - gi.coverage);
+        giOcclusion = saturate(gi.skyVisibility);
+    }
+}
+
 struct LightingResources
 {
     DescriptorHandle<StructuredBuffer<LightData>> lights;
@@ -148,16 +165,9 @@ float3 shadeSurface(Surface s, float3 viewDir, float3 position, bool receiveShad
     float3 skyIrradiance = ambientRadiance;
     if (env.present != 0)
         skyIrradiance += envIrradiance(env, s.normal);
-    float3 diffuseIrradiance = skyIrradiance;
-    float giOcclusion = 1.0;
-    StructuredBuffer<DdgiData> ddgiBuffer = DescriptorHandle<StructuredBuffer<DdgiData>>(uint2(env.ddgi, 0));   // the probe grid (see nova/ddgidata)
-    DdgiData dd = ddgiBuffer[0];
-    if (dd.head.x != 0)
-    {
-        DdgiResult gi = ddgiSample(dd, position, s.normal, viewDir, reflect(-viewDir, s.normal));
-        diffuseIrradiance = gi.irradiance + skyIrradiance * (1.0 - gi.coverage);
-        giOcclusion = lerp(1.0, saturate(gi.skyVisibility), gi.coverage);
-    }
+    float3 diffuseIrradiance;
+    float giOcclusion;
+    probeLighting(env, position, s.normal, viewDir, skyIrradiance, diffuseIrradiance, giOcclusion);
     color += diffuseIrradiance * (b.diffuse + b.fmsEms) * occlusion;
     float3 specularIbl = ambientRadiance * fssEss * occlusion * giOcclusion;
     if (env.present != 0)
@@ -333,16 +343,9 @@ HybridShading shadeSurfaceHybrid(Surface s, float3 viewDir, float3 position, boo
     float3 skyIrradiance = ambientRadiance;
     if (env.present != 0)
         skyIrradiance += envIrradiance(env, s.normal);
-    float3 diffuseIrradiance = skyIrradiance;
-    float giOcclusion = 1.0;
-    StructuredBuffer<DdgiData> ddgiBuffer = DescriptorHandle<StructuredBuffer<DdgiData>>(uint2(env.ddgi, 0));
-    DdgiData dd = ddgiBuffer[0];
-    if (dd.head.x != 0)
-    {
-        DdgiResult gi = ddgiSample(dd, position, s.normal, viewDir, reflect(-viewDir, s.normal));
-        diffuseIrradiance = gi.irradiance + skyIrradiance * (1.0 - gi.coverage);
-        giOcclusion = lerp(1.0, saturate(gi.skyVisibility), gi.coverage);
-    }
+    float3 diffuseIrradiance;
+    float giOcclusion;
+    probeLighting(env, position, s.normal, viewDir, skyIrradiance, diffuseIrradiance, giOcclusion);
     if (giSample.a > 0.0)
         diffuseIrradiance = giSample.rgb;   // one traced bounce replaces the probes (they still light the surfaces that bounce hits)
     o.diffuse += diffuseIrradiance * (b.diffuse + b.fmsEms) * occlusion;

@@ -15,7 +15,7 @@ import { BufferUsage, ComputePipeline, GpuBuffer, createBuffer, createComputePip
  * renderer.radianceCache.cellSize = 0.1;       // finer voxels (meters) near the camera: sharper indirect light, more entries
  */
 export class RadianceCache {
-    /** Use the cache (`mode=pt` and `mode=hybrid`; nova.json `render.radianceCache`). */
+    /** Use the cache (`mode=pt` and `mode=hybrid`; nova.json `render.radianceCache`). Check {@link GraphicsSnapshot.radianceCache}. */
     enabled = (renderConfig.extra.radianceCache as boolean | undefined) ?? true;
     /** Entries of the hash, rounded up to a power of two (default 1048576). Changing it re-allocates and clears the cache. */
     capacity = (renderConfig.extra.radianceCacheCapacity as number | undefined) ?? (1 << 20);
@@ -119,6 +119,7 @@ export class RadianceCache {
         this.touchPipeline!.dispatch({ keys: this.keys!.uav, data: this.data!.uav }, [1]);
     }
 
+    /** @internal Released by the owning Renderer. */
     dispose(): void {
         for (const b of [this.keys, this.accum, this.data, this.age]) b?.dispose();
         this.keys = this.accum = this.data = this.age = null;

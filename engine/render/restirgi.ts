@@ -7,18 +7,18 @@ import { BufferUsage, ComputePipeline, GpuBuffer, GpuTexture, createBuffer, crea
 /**
  * Settings and resources of ReSTIR GI (`renderer.restirGi`): the reservoirs of the indirect bounce, resampled over time and over neighbouring pixels with the
  * Jacobian of the change of receiver, a visibility ray for every reused sample and an unbiased normalisation. Active in `mode=pt` (the first vertex of
- * the diffuse path is the reused sample) and, with `hybrid`, in `mode=hybrid` (the sample is the hit of the one traced ray), 64 bytes of GPU memory per render pixel.
+ * the diffuse path is the reused sample) and, with `hybrid`, in `mode=hybrid` (the sample is the hit of the one traced ray), 128 bytes per render pixel for two reservoir and two receiver buffers.
  *
  * @example
  * renderer.mode = "hybrid";
- * renderer.restirGi.enabled = true;        // off by default : better Q-GI in mode=pt, but worse B2 city views; false is the plain one-sample estimate
- * renderer.restirGi.hybrid = true;         // also in mode=hybrid (off by default: no measurable gain there)
+ * renderer.restirGi.enabled = true;        // compare with the plain one-sample estimate
+ * renderer.restirGi.hybrid = true;         // opt into reuse in hybrid as well
  * renderer.restirGi.spatialNeighbors = 5;  // neighbouring reservoirs merged per pixel and frame (0: temporal reuse only)
  */
 export class RestirGi {
-    /** Reuse the indirect bounce samples in `mode=pt` (and in `mode=hybrid` when {@link hybrid} is set); ctl `render.restirGi`, nova.json `render.restirGi`. Off by default: it lowers the Q-GI error of `mode=pt` by 24% but raises the B2 city pt error by 35% . */
+    /** Reuse the indirect bounce samples in `mode=pt` (and in `mode=hybrid` when {@link RestirGi.hybrid} is set). Check {@link GraphicsSnapshot.restirGi} via {@link ctl.graphics.get}. Off by default. Compare `render.restirGi` on the same trajectory for noise, bias and cost. */
     enabled = (renderConfig.extra.restirGi as boolean | undefined) ?? false;
-    /** Also reuse in `mode=hybrid` . */
+    /** Allow {@link RestirGi.enabled} in hybrid with {@link Renderer.rayTracedGi}. Check {@link GraphicsSnapshot.restirGi}. */
     hybrid = (renderConfig.extra.restirGiHybrid as boolean | undefined) ?? false;
     /** Temporal reuse: merge with the reservoir of the previous frame (default true). */
     temporal = true;
@@ -36,8 +36,16 @@ export class RestirGi {
     private fresh = true;
     private pipelines: { temporal: ComputePipeline; spatial: ComputePipeline; touch: ComputePipeline } | null = null;
 
-    /** True when the passes ran this frame (after {@link prepare}). */
-    ran = false;
+    /** Both reuse passes submitted this frame. See {@link GraphicsSnapshot.restirGi} for skipped frames. */
+    get ran(): boolean { return this.historyBound !== null; }
+    /** @internal Null before submission, false when starting without a previous reservoir. */
+    historyBound: boolean | null = null;
+
+    /** @internal Only consecutive submissions can share a reservoir. */
+    beginFrame(): void {
+        if (!this.ran) this.reset();
+        this.historyBound = null;
+    }
 
     /**
      * @internal Allocates the reservoirs for a render size and returns the heap indices (reservoir buffer, receiver buffer) of this frame's pair for the
@@ -61,7 +69,6 @@ export class RestirGi {
         const cur = this.parity;
         // The resolve pass reaches the buffers through a table: the GPU layer must see them as read-write before it runs.
         this.pipelines.touch.dispatch({ res: this.res[cur]!.uav, geo: this.geo[cur]!.uav }, [1]);
-        this.ran = false;
         return [this.res[cur]!.uavIndex, this.geo[cur]!.uavIndex];
     }
 
@@ -72,9 +79,10 @@ export class RestirGi {
         if (!pl) return;
         const cur = this.parity, prev = 1 - this.parity;
         const common = { ...inputs, size: [size[0], size[1]] };
+        const reuse = !this.fresh && !cameraCut && this.temporal;
         pl.temporal.dispatchThreads({
             ...common, motion: targets.motion.uav, resCur: this.res[cur]!.uav, resPrev: this.res[prev]!.uav, geoCur: this.geo[cur]!.uav, geoPrev: this.geo[prev]!.uav,
-            fresh: this.fresh || cameraCut || !this.temporal ? 1 : 0, historyCap: Math.max(1, this.historyCap),
+            fresh: reuse ? 0 : 1, historyCap: Math.max(1, this.historyCap),
         }, [size[0], size[1]]);
         pl.spatial.dispatchThreads({
             ...common, resCur: this.res[cur]!.uav, geoCur: this.geo[cur]!.uav, diffuseSignal: targets.diffuseSignal.uav, diffuseFactor: targets.diffuseFactor.uav,
@@ -82,7 +90,7 @@ export class RestirGi {
         }, [size[0], size[1]]);
         this.parity = prev;
         this.fresh = false;
-        this.ran = true;
+        this.historyBound = reuse;
     }
 
     /** @internal Drops the temporal history (the next frame starts from its own samples). */
@@ -93,8 +101,11 @@ export class RestirGi {
         this.res = [null, null];
         this.geo = [null, null];
         this.sizeKey = "";
+        this.historyBound = null;
+        this.reset();
     }
 
+    /** @internal Released by the owning Renderer. */
     dispose(): void {
         this.release();
         this.pipelines?.temporal.dispose();
