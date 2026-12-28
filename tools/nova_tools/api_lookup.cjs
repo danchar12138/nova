@@ -126,12 +126,32 @@ function linkedObserver(doc = "") {
     }
 }
 // Both short discovery cards and full contracts follow the same live declaration edges.
-function declarationLinks(row) {
+function outgoingLinks(row) {
     const links = new Set();
     for (const [, name] of (row.doc || '').matchAll(/\{@link(?:code|plain)?\s+([\w$.]+)(?=[\s|}])/g)) {
         if (name !== row.name && byName.has(name)) links.add(name);
     }
     return [...links];
+}
+// A result often has no outgoing links. Recover the operations that explicitly
+// cite it, without treating a citation as runtime evidence or a type binding.
+let incoming;
+function declarationLinks(row) {
+    const direct = outgoingLinks(row);
+    if (!byName.has(row.name)) return direct;
+    if (!incoming) {
+        incoming = new Map();
+        // The index puts declarations before inherited views of the same site.
+        for (const source of rows) {
+            if (source.name.endsWith('.constructor') && source.doc === byName.get(ownerOf(source.name))?.doc) continue;
+            for (const name of outgoingLinks(source)) {
+                if (!incoming.has(name)) incoming.set(name, new Map());
+                const sites = incoming.get(name), site = `${source.source}:${source.line}:${source.column}`;
+                if (!sites.has(site)) sites.set(site, source.name);
+            }
+        }
+    }
+    return [...new Set([...direct, ...(incoming.get(row.name)?.values() || [])])];
 }
 function detail(row) {
     const related = references(row.signature).filter(n => n !== row.name && (seen.has(n) || (roots.has(n) && /^[A-Z]/.test(n))));
@@ -957,7 +977,7 @@ function query(text, index=0) {
     }));
     if (joint && (input.outcomes || input.targets) && !offset && !direct.length && !base.unresolved &&
         !base.clarify && !scored[0]?.exact && (phrase.length >= 8 || /\p{Script=Han}{4,}/u.test(phrase) || /[，,、]/.test(phrase) || (!scored.length && phrase.length >= 5))) {
-        matchEffects ??= require('./api_effects.cjs').create(publicRows.values(),text=>wordsOf(text).filter(w=>!contextWords.has(w)),locationOf, row=>declarationLinks(row).length > 0);
+        matchEffects ??= require('./api_effects.cjs').create(publicRows.values(),text=>wordsOf(text).filter(w=>!contextWords.has(w)),locationOf, row=>outgoingLinks(row).length > 0);
         // Concept matches below the leading card are internal ranking evidence.
         // They still need an independent effect match before they can claim any words.
         const used = new Set(matches.filter(m => m === matches[0] || (m.via && m.via !== 'concepts')).map(m=>m.name));

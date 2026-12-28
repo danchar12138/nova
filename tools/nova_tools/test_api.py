@@ -1428,6 +1428,28 @@ export function accept(value: Partial<Payload>): void {}
         match, = lookup("Implicit.constructor")["matches"]
         self.assertIn("constructor()", match["signature"])
 
+    def test_output_links_back_to_live_declarations_once_per_source_site(self):
+        path = self.root / 'engine/index.ts'
+        source = """export const direct = 1;
+/** Read with {@link direct}. */
+export const result = 2;
+export class Switch {
+    /** See {@link result} or {@linkcode result}. */
+    enabled = false;
+    /** See {@link result}. */
+    private internal = false;
+}
+export class Another extends Switch {}
+export class Other { enabled = false; }
+"""
+        path.write_text(source, encoding='utf-8')
+        row, = lookup('result')['matches']
+        self.assertEqual(row['related'], ['direct', 'Switch.enabled'])
+        self.assertEqual(row['next']['related'], ['api', 'direct', 'Switch.enabled'])
+        self.assertNotIn('signature_links', row)
+        path.write_text(source.replace('{@link result} or {@linkcode result}', 'result'), encoding='utf-8')
+        self.assertEqual(lookup('result')['matches'][0]['related'], ['direct'])
+
     def test_all_related_batches_are_runnable_across_the_cli_limit(self):
         names = [f'Item{i}' for i in range(2*cmd_api.BATCH_LIMIT+1)]
         links = ' '.join('{@link ' + name + '}' for name in names)
