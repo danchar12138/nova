@@ -140,7 +140,7 @@ void rasterize(uint index, uint gi, bool shade)
                 {
                     float3 n = normalize(c0.normal * persp.x + c1.normal * persp.y + c2.normal * persp.z);
                     float3 world = c0.world * persp.x + c1.world * persp.y + c2.world * persp.z;
-                    float3 faceN = dot(fn, f.cameraPosition.xyz - world) < 0.0 ? -fn : fn;
+                    float3 faceN = dot(fn, cameraViewDirection(f, world)) < 0.0 ? -fn : fn;
                     if (dot(n, faceN) < 0.0)
                         n = -n;   // open shapes (shards) are lit from both sides: the normal faces the camera
                     EnvData e = p.env[0];

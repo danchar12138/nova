@@ -73,7 +73,9 @@ bool sphereOccluded(CullData c, FrameData f, float3 center, float radius)
     if (d <= radius * 1.05)
         return false;
     float4x4 m = p.pass == 0 ? c.prevViewProj : c.viewProj;
-    float4 cn = mul(m, float4(center + toCam * (radius / d), 1.0));
+    // Under parallel projection the depth gradient points toward the near plane, even off axis.
+    float3 nearest = m[3][3] != 0.0 ? center + normalize(m[2].xyz) * radius : center + toCam * (radius / d);
+    float4 cn = mul(m, float4(nearest, 1.0));
     if (cn.w <= 0.0)
         return false;
     float nearDepth = cn.z / cn.w;
@@ -204,7 +206,7 @@ void traverse(uint3 id : SV_DispatchThreadID)
 
     // Screen space error of the producer group: pixels per world unit at the nearest point of its sphere.
     float pixelsPerUnit = f.proj[1][1] * f.screen.y * 0.5;
-    float dist = max(length(groupCenter - f.cameraPosition.xyz) - groupRadius, f.cameraPosition.w);
+    float dist = parallelProjection(f) ? 1.0 : max(length(groupCenter - f.cameraPosition.xyz) - groupRadius, f.cameraPosition.w);
     float errorPx = cl.lodError * scale * pixelsPerUnit / dist;
     uint flags = vgFlags(cl);
     bool refine = cl.childCount > 0 && errorPx > p.errorPixels;

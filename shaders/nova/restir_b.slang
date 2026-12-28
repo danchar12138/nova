@@ -64,7 +64,7 @@ void main(uint3 id : SV_DispatchThreadID)
     sf.coatRoughness = 0.0;
     sf.ior = 1.5;
     sf.opacity = 1.0;
-    float3 viewDir = normalize(f.cameraPosition.xyz - P);
+    float3 viewDir = cameraViewDirection(f, P);
     Texture2D<float4> dfgTable = p.dfg;
     SamplerState dfgSampler = p.linearClamp;
     BsdfInputs b = makeBsdf(sf, viewDir, dfgTable, dfgSampler);

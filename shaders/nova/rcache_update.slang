@@ -64,9 +64,8 @@ void main(uint3 id : SV_DispatchThreadID)
     float2 jitter = float2(nextFloat(rng), nextFloat(rng)) * float(p.stride);
     float2 pixel = min(float2(base) + jitter, float2(p.size) - 0.01);
     float2 pixelNdc = pixel * f.screen.zw * float2(2, -2) + float2(-1, 1);
-    float4 far = mul(f.invViewProj, float4(pixelNdc, 0.001, 1.0));
-    float3 dir = normalize(far.xyz / far.w - f.cameraPosition.xyz);
-    float3 origin = f.cameraPosition.xyz;
+    float3 dir = cameraRayDirection(f, pixelNdc);
+    float3 origin = cameraRayOrigin(f, pixelNdc);
 
     uint slots[6];
     float3 direct[6];

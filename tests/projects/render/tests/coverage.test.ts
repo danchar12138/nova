@@ -637,6 +637,50 @@ it("exact graphics > raster reflection samples reduce variance while preserving 
     } finally { r.dispose(); }
 });
 
+it("exact graphics > parallel rays preserve mirror scale and directional highlights off axis", async () => {
+    if (!SceneAccel.supported) return;
+    const r = view(), scene = new Scene(), camera = new OrthographicCamera(-.75,1.25,1,-1,.01,100);
+    r.resize(97,97); r.antialiasing="none";
+    r.rayTracedGi = r.rayTracedShadows = r.ssr.enabled = false;
+    const metal = new MeshPhysicalMaterial({color:0xffffff,metalness:1,roughness:0});
+    const mirror = new Mesh(new PlaneGeometry(4,4),metal);
+    const panel = new Mesh(new PlaneGeometry(.5,3),new MeshBasicMaterial({side:DoubleSide}));
+    panel.rayOnly=true; panel.position.x=2;
+    mirror.rotation.y = panel.rotation.y = camera.rotation.y = Math.PI/2;
+    scene.add(mirror,panel);
+    const sun = new DirectionalLight(0xffffff,.01); sun.position.set(1,0,0);
+    async function row() {
+        for (let i=0;i<(r.mode==="raster"?1:5);i++) r.render(scene,camera);
+        const {pixels} = await r.sceneColor.readFloats("rgb");
+        return Array.from({length:97},(_,x)=>pixels[3*(48*97+x)]!);
+    }
+    try {
+        for (const mode of ["raster","hybrid"] as const) {
+            r.mode=mode; r.rayTracedReflections=true;
+            for (const x of [1,9]) {
+                camera.position.x=x;
+                const line=await row(), width=line.filter(v=>v>.5).length;
+                expect(line[36]!).toBeGreaterThan(.9);
+                expect(line[55]!).toBeLessThan(.1);
+                expect(Math.abs(width-24)).toBeLessThan(mode==="raster"?1:4);
+            }
+        }
+        r.rayTracedReflections=false; metal.roughness=.24; scene.add(sun);
+        for (const transparent of [false,true]) {
+            metal.transparent=transparent; metal.needsUpdate=true;
+            for (const mode of ["raster","hybrid"] as const) {
+                r.mode=mode;
+                for (const x of [1,9]) {
+                    camera.position.x=x;
+                    const line=await row();
+                    expect(line[36]!).toBeGreaterThan(.2);
+                    expect(line[88]!).toBeCloseTo(line[36]!,2);
+                }
+            }
+        }
+    } finally { r.dispose(); }
+});
+
 it("exact graphics > scene reflections follow independent base and coat lobes in raster, hybrid and PT", async () => {
     if (!SceneAccel.supported) return;
     const r = view(), scene = new Scene(), camera = new PerspectiveCamera(30,1,.01,100);

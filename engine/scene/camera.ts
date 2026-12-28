@@ -49,6 +49,8 @@ export class PerspectiveCamera extends Camera {
 
 /** Orthographic projection (正交投影，远近物体保持相同投影比例，远处与近处等大). `left/right/top/bottom` are view-space extents in meters.
  *
+ * Parallel view rays keep planar mirror scale and directional highlights independent of camera distance.
+ * For scene reflections use {@link Renderer.rayTracedReflections}. Screen-space reflections require perspective.
  * @effect 物体沿视线远离镜头时，在画面中仍保持原来的大小。An object moving away along the viewing direction keeps the same size on screen.
  */
 export class OrthographicCamera extends Camera {

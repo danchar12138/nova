@@ -30,7 +30,7 @@ float4 skyRadiance(uint2 pixel, float4x4 invViewProj)
     float exposure = sceneExposure(f, p.exposureState);
     float2 pixelNdc = (float2(pixel) + 0.5) * f.screen.zw * float2(2, -2) + float2(-1, 1);
     float4 wp = mul(invViewProj, float4(pixelNdc, 0.001, 1.0));
-    float3 V = normalize(wp.xyz / wp.w - f.cameraPosition.xyz);
+    float3 V = -cameraViewDirection(f, wp.xyz / wp.w);
 
     AtmoLuts luts;
     luts.transmittance = p.lutT;

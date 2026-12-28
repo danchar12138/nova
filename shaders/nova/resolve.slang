@@ -368,7 +368,7 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
     radiance = float4(float3(packed) / 255.0, 1.0);
     return;
 #endif
-    float3 viewRay = normalize(mul(f.invViewProj, float4(pixelNdc, 0.001, 1.0)).xyz / mul(f.invViewProj, float4(pixelNdc, 0.001, 1.0)).w - f.cameraPosition.xyz);
+    float3 viewRay = cameraRayDirection(f, pixelNdc);
 
     if (vis.x == 0)
     {
@@ -496,8 +496,7 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
             SamplerState ksSampler = p.linearClamp;
             Rng ksRng = makeRng(id.xy, f.frameIndex * 17u + 13u);
             float ksFirst;
-            float3 ksDir = normalize(position - f.cameraPosition.xyz);
-            float3 ksRadiance = ptClampFireflies(ptPath(ks, f.cameraPosition.xyz, ksDir, ksRng, f, max(p.env[0].ptBounces, kPtSkinMinBounces), true, ksDfg, ksSampler, makeRcView(), ksFirst), f);
+            float3 ksRadiance = ptClampFireflies(ptPath(ks, cameraRayOrigin(f, pixelNdc), -viewDir, ksRng, f, max(p.env[0].ptBounces, kPtSkinMinBounces), true, ksDfg, ksSampler, makeRcView(), ksFirst), f);
             ksColor = hairAccumulate(id.xy, ksRadiance, ksViewZ, motionUv);
         }
         ksColor *= exposure;
@@ -530,7 +529,7 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
         SamplerState tsSampler = p.linearClamp;
         Rng tsRng = makeRng(id.xy, f.frameIndex * 29u + 3u);
         float tsFirst;
-        float3 glassRadiance = ptClampFireflies(ptPath(ts, f.cameraPosition.xyz, -viewDir, tsRng, f, p.env[0].ptBounces + 3u, true, tsDfg, tsSampler, makeRcView(), tsFirst), f);
+        float3 glassRadiance = ptClampFireflies(ptPath(ts, cameraRayOrigin(f, pixelNdc), -viewDir, tsRng, f, p.env[0].ptBounces + 3u, true, tsDfg, tsSampler, makeRcView(), tsFirst), f);
         if (hybridSlot(hy, kHybridGiReservoirs) != kInvalid)
             giWriteEmpty(hy, id.xy);
         float viewZ = mul(f.view, float4(position, 1.0)).z;

@@ -194,7 +194,7 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
     if ((inst.flags & kInstanceMirrored) != 0)
         geometricNormal = -geometricNormal;
     float3 n = all(nObject == 0.0) ? geometricNormal : normalize(mul(normalMatrix, nObject));
-    float3 viewDir = normalize(f.cameraPosition.xyz - position);
+    float3 viewDir = cameraViewDirection(f, position);
     bool twoSided = (inst.flags & (kInstanceDoubleSided | kInstanceBackSide)) != 0;
     if (twoSided && dot(geometricNormal, viewDir) < 0.0)
     {

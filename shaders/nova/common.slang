@@ -31,6 +31,27 @@ struct FrameData
     float4 ambientGround;   // rgb = ambient illuminance arriving from below (the ambient term blends ground -> sky by normal.y); w = texture LOD scale (min(1, render / display width))
 };
 
+// Parallel projections share a direction, pinhole projections share an origin.
+bool parallelProjection(FrameData f) { return f.proj[3][3] != 0.0; }
+
+float3 cameraViewDirection(FrameData f, float3 position)
+{
+    return parallelProjection(f) ? normalize(f.view[2].xyz) : normalize(f.cameraPosition.xyz - position);
+}
+
+float3 cameraRayOrigin(FrameData f, float2 pixelNdc)
+{
+    if (!parallelProjection(f)) return f.cameraPosition.xyz;
+    float4 nearPoint = mul(f.invViewProj, float4(pixelNdc, 1.0, 1.0));
+    return nearPoint.xyz / nearPoint.w;
+}
+
+float3 cameraRayDirection(FrameData f, float2 pixelNdc)
+{
+    float4 point = mul(f.invViewProj, float4(pixelNdc, 0.001, 1.0));
+    return -cameraViewDirection(f, point.xyz / point.w);
+}
+
 float residualPixelVariance(FrameData f)
 {
     return 1.0 - float((f.flags >> 8u) & 65535u) / 65535.0;

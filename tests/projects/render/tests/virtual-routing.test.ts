@@ -1,4 +1,4 @@
-import { BufferAttribute, Color, DirectionalLight, DoubleSide, Matrix4, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, PerspectiveCamera, PlaneGeometry, Renderer, Scene, SlangMaterial, VirtualGeometry, VirtualMesh } from "nova";
+import { BufferAttribute, Color, DirectionalLight, DoubleSide, Matrix4, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, OrthographicCamera, PerspectiveCamera, SphereGeometry, PlaneGeometry, Renderer, Scene, SlangMaterial, VirtualGeometry, VirtualMesh } from "nova";
 import { writeFile } from "nova/fs";
 import { expect, it } from "nova/test";
 import { linearSceneRgb } from "./linear-scene-rgb";
@@ -21,6 +21,33 @@ function page(name: string, size: number, alpha: number) {
     shape.setAttribute("color",new BufferAttribute(data,4));
     return VirtualGeometry.bakeMeshes(`.nova/vg/route130-${name}.nvg`,[shape]);
 }
+
+it("virtual routing > parallel projection preserves detail at fixed screen size", async () => {
+    const {renderer,scene}=setup(), vg=renderer.virtualGeometry;
+    renderer.mode="raster"; renderer.resize(129,129); renderer.rayTracedReflections=false;
+    vg.settings.poolMB=8; vg.settings.occlusionCulling=false;
+    const g=VirtualGeometry.bakeMeshes(".nova/vg/parallel.nvg",[new SphereGeometry(.8,96,64)]);
+    scene.add(new VirtualMesh(g,0,new MeshBasicMaterial()));
+    async function count(camera: OrthographicCamera | PerspectiveCamera, z:number) {
+        camera.position.z=z;
+        for (let i=0;i<12;i++) {
+            renderer.render(scene,camera);
+            await linearSceneRgb(renderer);
+        }
+        expect(vg.stats.blocked).toBe(0);
+        expect(vg.stats.triangles).toBeGreaterThan(0);
+        return vg.stats.triangles;
+    }
+    try {
+        const parallel=new OrthographicCamera(-1,1,1,-1,.01,100), perspective=new PerspectiveCamera(50,1,.01,100);
+        const near=await count(parallel,2);
+        expect(await count(parallel,30)).toBe(near);
+        const close=await count(perspective,2);
+        expect(await count(perspective,30)).toBeLessThan(close);
+        vg.settings.errorPixels=10;
+        expect(await count(parallel,2)).toBeLessThan(near);
+    } finally { renderer.dispose(); g.dispose(); }
+});
 
 it("virtual routing > forward layers use the complete source and restore pages when opaque", async () => {
     const {renderer,camera,scene} = setup();
