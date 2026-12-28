@@ -22,12 +22,13 @@ struct Params
 };
 ConstantBuffer<Params> p : register(b0);
 
-// SIGMA can favor short blockers where several distances overlap. Preserve its local
-// detail, correcting only the mean residual against actual binary visibility. Each
-// 8x8 group loads a four-pixel border, then reduces 9x9 windows in two passes.
+// SIGMA can favor short blockers where several distances overlap. Correct the mean
+// against binary visibility and reuse the same tile for two linear visibility sums.
+// The inner five taps in each dimension give a 5x5 window inside the 9x9 window.
 struct ShadowStats
 {
     float residual;
+    float2 resolved; // outer, inner
     float support;
     float2 depth;  // -min, max. Missing samples force the minimum to zero.
     float2 radius; // -min, max over blockers only
@@ -35,9 +36,10 @@ struct ShadowStats
 groupshared ShadowStats samples[16][16];
 groupshared ShadowStats rows[16][8];
 
-ShadowStats mergeStats(ShadowStats a, ShadowStats b)
+ShadowStats mergeStats(ShadowStats a, ShadowStats b, uint j)
 {
     a.residual += b.residual;
+    a.resolved += b.resolved * float2(1.0, (j >= 2 && j <= 6) ? 1.0 : 0.0);
     a.support += b.support;
     a.depth = max(a.depth, b.depth);
     a.radius = max(a.radius, b.radius);
@@ -59,6 +61,7 @@ float shadowCorrection(int2 pixel, uint2 tid)
             {
                 float v = p.shadow.Load(int3(c, 0)).x;
                 float z = abs(p.viewZ.Load(int3(c, 0)).x);
+                stats.resolved = v * v;
                 stats.residual = (radius < 0.0 ? 1.0 : 0.0) - v * v;
                 stats.support = saturate((radius - 2.0) * 0.25);
                 stats.depth = float2(-z, z);
@@ -71,19 +74,29 @@ float shadowCorrection(int2 pixel, uint2 tid)
     for (uint y = tid.y; y < 16; y += 8)
     {
         ShadowStats row = samples[y][tid.x];
-        for (uint j = 1; j <= 8; j++) row = mergeStats(row, samples[y][tid.x + j]);
+        row.resolved.y = 0;
+        for (uint j = 1; j <= 8; j++) row = mergeStats(row, samples[y][tid.x + j], j);
         rows[y][tid.x] = row;
     }
     GroupMemoryBarrierWithGroupSync();
     ShadowStats total = rows[tid.y][tid.x];
-    for (uint j = 1; j <= 8; j++) total = mergeStats(total, rows[tid.y + j][tid.x]);
+    total.resolved.y = 0;
+    for (uint j = 1; j <= 8; j++) total = mergeStats(total, rows[tid.y + j][tid.x], j);
     if (total.depth.x >= 0.0) return 0.0;
-    // A single blocker depth needs no correction. Reject depth changes between
-    // receivers (fade from 2 to 4 percent), narrow contacts and undersampled windows.
+    // Only mixed depths need a bias correction. Both terms fade across receiver gaps.
     float2 r = total.radius;
     float mixed = smoothstep(0.2, 0.6, (r.y + r.x) / max(r.y, 1.0));
     float continuous = saturate(2.0 - 50.0 * (total.depth.y + total.depth.x) / total.depth.y);
-    return mixed * continuous * saturate(total.support / 16.0) * total.residual * (0.55 / 81.0);
+    float center = samples[tid.y + 4][tid.x + 4].resolved.x;
+    // Guide stores half the projected radius. The nearest hit bounds the filter;
+    // r.y is zero for all-sky tiles. Preserve high contrast and limit relative
+    // changes in the dark and bright tails before adding the mixed-depth term.
+    float broad = smoothstep(2.0, 4.0, min(-r.x, r.y));
+    float mean = lerp(total.resolved.y / 25.0, total.resolved.x / 81.0, smoothstep(4.0, 9.0, -r.x));
+    float adjust = (mean - center) * broad;
+    adjust *= 1.0 - smoothstep(0.06, 0.18, abs(adjust));
+    adjust = clamp(adjust, -0.25 * (1.0 - center), 0.25 * center);
+    return continuous * (adjust + mixed * saturate(total.support / 16.0) * total.residual * (0.55 / 81.0));
 }
 
 [shader("compute")]

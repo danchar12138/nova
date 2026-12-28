@@ -1544,6 +1544,50 @@ it("exact graphics > hybrid sun preserves overlapping penumbrae when the dominan
     } finally { r.dispose(); }
 });
 
+it("exact graphics > hybrid sun keeps a thin moving shadow stable across a broad disc", async () => {
+    if (!SceneAccel.supported) return;
+    const r = view(), scene = new Scene(), camera = new PerspectiveCamera(8,1,.01,20);
+    r.mode = "hybrid"; r.resize(99,99); r.antialiasing = "none";
+    r.rayTracedReflections = r.rayTracedGi = r.ssr.enabled = false;
+    r.rayTracedShadows = true;
+    const receiver = new Mesh(new PlaneGeometry(2,2),new MeshPhysicalMaterial({roughness:1,specularIntensity:0}));
+    const strip = new Mesh(new PlaneGeometry(.027,2),new MeshBasicMaterial({side:DoubleSide}));
+    const sun = new DirectionalLight(0xffffff,Math.PI);
+    receiver.receiveShadow = strip.castShadow = strip.rayOnly = sun.castShadow = true;
+    sun.position.z = 2; camera.position.z = 3; sun.angularSize = .12;
+    strip.position.z = 1.2; scene.add(receiver,strip,sun);
+    const step = 6*Math.tan(4*Math.PI/180)/99, radius = strip.position.z*Math.tan(sun.angularSize/2);
+    const segment = (distance: number) => {
+        const u = Math.max(-1,Math.min(1,distance/radius));
+        return (Math.acos(-u)+u*Math.sqrt(1-u*u))/Math.PI;
+    };
+    const previous = new Float32Array(99*99);
+    let error = 0, variation = 0, count = 0;
+    try {
+        for (let frame=0;frame<40;frame++) {
+            strip.position.x = frame<20 ? .09*Math.cos(frame*.31) : .04;
+            r.render(scene,camera);
+            const rgb = (await r.sceneColor.readFloats("rgb")).pixels;
+            for (let x=18;x<81;x++) {
+                const d = strip.position.x-(x-49)*step;
+                const expected = 1-(segment(d+.0135)-segment(d-.0135));
+                for (let y=18;y<81;y++) {
+                    const i = y*99+x, delta = rgb[3*i]!-expected;
+                    if (frame>0) {
+                        error += Math.abs(delta);
+                        variation += Math.abs(delta-previous[i]!);
+                        count++;
+                    }
+                    previous[i] = delta;
+                }
+            }
+        }
+        console.log(JSON.stringify({error:error/count,variation:variation/count}));
+        expect(error/count).toBeLessThan(.02);
+        expect(variation/count).toBeLessThan(.016);
+    } finally { r.dispose(); }
+});
+
 it("exact graphics > hybrid sun reconstructs a disc edge, releases moving blockers and resets history", async () => {
     if (!SceneAccel.supported) return;
     const r = view(), scene = new Scene(), camera = new PerspectiveCamera(8,1,.01,20);
