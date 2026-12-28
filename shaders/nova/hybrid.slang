@@ -21,6 +21,8 @@ static const uint kHybridGuideNormal = 12;      // uav rgba16f: world normal and
 static const uint kHybridGiReservoirs = 13;     // uav StructuredBuffer<uint4>: ReSTIR GI reservoirs of this frame (nova/restirgi), kInvalid: off
 static const uint kHybridGiReceivers = 14;      // uav StructuredBuffer<uint4>: ReSTIR GI receivers (surface point, normal, initial estimate, factors)
 
+static const uint kHybridReflectionGuide = 15; // 1 when rough reflection distances are reconstructed before NRD
+
 uint hybridSlot(uint table, uint slot)
 {
     StructuredBuffer<uint> t = DescriptorHandle<StructuredBuffer<uint>>(uint2(table, 0));

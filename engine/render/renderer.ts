@@ -530,6 +530,7 @@ export class Renderer {
     private contactShadows = false;
     private sunRayActive = false;
     private sigmaSun = false;
+    private reflectionGuide = false;
     private traceActive = false;
     /** The fog traces rays this frame (sun and local light visibility, per-pixel fog diagnostic): the acceleration structure is kept up to date for it. */
     private fogRayActive = false;
@@ -543,6 +544,8 @@ export class Renderer {
      * Raster fades each layer to environment lighting from roughness 0.5 to 0.65. Hybrid traces rough layers too.
      * Equal normal and roughness share paths. Distinct base and coat can each spend {@link Renderer.reflectionSamples}.
      * Hybrid and realtime PT use one specular reconstruction guide, chosen by integrated reflectance.
+     * Hybrid NRD varies rough directions across pixels and frames. Nearby hits on similar receivers guide
+     * reconstruction. Inspect {@link GraphicsSnapshot.reflectionDistanceReconstruction} for the submitted pass.
      * NRD leaves mirror radiance unfiltered when all traced layers use fixed directions and consume no random draws.
      * Partially covered surfaces guide reconstruction even when the ray passes through. Visibility remains stochastic.
      * Without traced reflections the coat uses ambient and environment lighting. SSR covers the base only.
@@ -1596,6 +1599,8 @@ export class Renderer {
             rayTracedShadows: reference ? null : this.sunRayActive,
             /** Dedicated solar reconstruction for eligible hybrid receivers. Excludes traced hair and screen SSS. Null for raw rays, maps, debug and external reconstruction. */
             sunShadowReconstruction: this.sigmaSun ? "sigma" : null,
+            /** Submitted hybrid rough reflection guide. The 5x5 pass changes tracking distances only, never radiance or ray count. */
+            reflectionDistanceReconstruction: this.reflectionGuide ? "nearest5x5" : null,
             /** Uploaded half-angle of the directional light, in radians. Null without a sun. See {@link DirectionalLight.angularSize}. */
             sunAngularRadius: this.frameFloats[99] ? this.frameFloats[95]! : null,
             /** Directional depth sets retained for the full scene, untraced casters or one idle render. Logical depthBytes exclude driver padding.
@@ -2596,6 +2601,7 @@ export class Renderer {
                 this.mirrorTable.writeTextureIndices([this.mirrorGuide, this.mirrorLayerGuide],"storage");
             }
         } else this.releaseMirrorLayer();
+        this.reflectionGuide = this.modeName === "hybrid" && this.hasGeometry && this.reflectionsActive && !this.rayReconstruction && !this.debugView && !this.lookData;
         this.sigmaSun = this.modeName === "hybrid" && this.hasGeometry && this.sunRayActive && !this.rayReconstruction && f[95]! > 0 && !this.debugView && !this.lookData;
         new Uint32Array(this.envData.buffer)[20] = this.hybridLike && this.hasGeometry ? (this.hybridTargets ??= new HybridTargets()).ensure(
             this.renderWidth, this.renderHeight, this.sigmaSun ? f.subarray(92, 95) : null) : 0xffffffff;
@@ -3160,7 +3166,7 @@ export class Renderer {
         if (this.hybridLike && this.hasGeometry) {
             this.hybridTargets?.publishLights(this.restirDI.ran ? this.restirDI.outputs : null);
             this.hybridTargets?.publishGi(this.restirGiActive ? this.restirGi.prepare(this.renderWidth, this.renderHeight) : null);
-            this.hybridTargets?.touch();
+            this.hybridTargets?.touch(this.reflectionGuide);
         }
         const sss = this.sssOn;
         if (sss) this.subsurface.clear(this.renderWidth, this.renderHeight);

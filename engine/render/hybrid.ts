@@ -44,6 +44,7 @@ export class HybridTargets {
     private specularOut: GpuTexture | null = null;
     private table: GpuBuffer | null = null;
     private touchUav: ComputePipeline | null = null;
+    private distance: ComputePipeline | null = null;
     private composite: ComputePipeline | null = null;
     private values = new Array<number>(73).fill(0);
     private tableData = new Uint32Array(16).fill(0xffffffff);
@@ -115,7 +116,11 @@ export class HybridTargets {
     }
 
     /** Puts the signal targets in the read-write state the resolve pass needs (it reaches them through the table). Call right before it. */
-    touch(): void {
+    touch(reflectionGuide = false): void {
+        if (this.tableData[15] !== Number(reflectionGuide)) {
+            this.tableData[15] = Number(reflectionGuide);
+            this.table!.write(this.tableData);
+        }
         this.touchUav ??= createComputePipeline({ file: "nova/hybrid_touch.slang", entry: "main", name: "nova hybrid touch" });
         this.touchUav.dispatch({
             t0: this.diffuseSignal!.uav, t1: this.specularSignal!.uav, t2: this.normalRoughness!.uav, t3: this.viewZ!.uav,
@@ -127,7 +132,7 @@ export class HybridTargets {
     /** Borrowed R16F SIGMA input. See {@link Renderer.sunPenumbra}. */
     get sunPenumbra(): GpuTexture | null { return this.penumbra; }
 
-    /** The guides DLSS ray reconstruction takes besides the noisy color: diffuse and specular albedo, world normal with roughness in w. */
+    /** DLSS RR only. The normal target is reused as scratch by the mutually exclusive NRD reflection pass. */
     get guides(): [GpuTexture, GpuTexture, GpuTexture] {
         return [this.diffuseFactor!, this.specularFactor!, this.guideNormals!];
     }
@@ -144,7 +149,15 @@ export class HybridTargets {
             v[57 + i] = cam.viewToClipPrev[i]!;
         }
         v.length = this.sunDirection ? 76 : 73;
-        const textures = [motion, this.normalRoughness, this.viewZ, this.diffuseSignal, this.specularSignal, this.diffuseOut, this.specularOut];
+        let signal = this.specularSignal;
+        if (this.tableData[15] === 1) {
+            this.distance ??= createComputePipeline({ file: "nova/hybrid_distance.slang", entry: "main", name: "nova reflection distance" });
+            this.distance.dispatchThreads({
+                signal, normals: this.normalRoughness, depth: this.viewZ, output: this.guideNormals!.uav, size: [width, height],
+            }, [width, height]);
+            signal = this.guideNormals;
+        }
+        const textures = [motion, this.normalRoughness, this.viewZ, this.diffuseSignal, signal, this.diffuseOut, this.specularOut];
         if (this.sunDirection) {
             textures.push(this.penumbra, this.shadow);
             for (let i = 0; i < 3; i++) v[73 + i] = this.sunDirection[i]!;
@@ -178,6 +191,8 @@ export class HybridTargets {
         this.table = null;
         this.touchUav?.dispose();
         this.touchUav = null;
+        this.distance?.dispose();
+        this.distance = null;
         this.composite?.dispose();
         this.composite = null;
     }

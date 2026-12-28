@@ -217,6 +217,13 @@ Result<void> Nrd::denoise(nvrhi::ICommandList* cmd, const NrdFrame& in) {
         return makeError(err::RENDER_4, std::format("nrd::SetCommonSettings failed ({})", static_cast<int>(r)));
     }
     nrd::ReblurSettings reblur{};
+    // REBLUR measures spatial kernels in render pixels. Bound their share of the
+    // shorter axis on small targets without increasing the default on large views.
+    const float scale = std::min(1.0f, static_cast<float>(std::min(in.width, in.height)) / 720.0f);
+    reblur.specularPrepassBlurRadius *= scale;
+    reblur.maxBlurRadius = std::max(reblur.minBlurRadius, reblur.maxBlurRadius * scale);
+    reblur.historyFixBasePixelStride =
+        std::max(1u, static_cast<uint32_t>(reblur.historyFixBasePixelStride * scale + 0.5f));
     if (nrd::Result r = nrd::SetDenoiserSettings(*d.instance, kReblur, &reblur); r != nrd::Result::SUCCESS) {
         return makeError(err::RENDER_4, std::format("nrd::SetDenoiserSettings failed ({})", static_cast<int>(r)));
     }

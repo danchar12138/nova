@@ -1442,6 +1442,51 @@ it("exact graphics > screen reflections follow fixed and automatic exposure and 
     }
 });
 
+it("exact graphics > rough reflections follow a finite strip without flickering at the sky boundary", async () => {
+    if (!SceneAccel.supported) return;
+    const r = view(), scene = new Scene(), camera = new OrthographicCamera(-1,1,1,-1,.01,100);
+    r.mode = "hybrid"; r.antialiasing = "none"; r.resize(97,97); camera.position.z = 3;
+    r.rayTracedShadows = r.rayTracedGi = r.ssr.enabled = false; r.rayTracedReflections = true;
+    const roughness = .18, distance = 2, width = .21;
+    const metal = new MeshPhysicalMaterial({metalness:1,roughness});
+    const strip = new Mesh(new PlaneGeometry(width,32),new MeshBasicMaterial({side:DoubleSide}));
+    strip.rayOnly = true; strip.position.z = distance;
+    scene.add(new Mesh(new PlaneGeometry(4,4),metal),strip);
+    // At normal incidence the GGX slope radius is alpha*sqrt(u/(1-u)). Reflect
+    // through twice its angle and count the rays inside the finite emitter.
+    const samples = 32768, hits = new Float64Array(97);
+    for (let i=0; i<samples; i++) {
+        const u = (i+.5)/samples, slope = roughness*roughness*Math.sqrt(u/(1-u));
+        if (slope>=1) continue;
+        const offset = distance*2*slope/(1-slope*slope), phi = i*Math.PI*(3-Math.sqrt(5));
+        if (Math.abs(offset*Math.sin(phi))>16) continue;
+        const dx = offset*Math.cos(phi);
+        for (let x=20; x<77; x++) if (Math.abs(dx+2*(x-48)/97)<width/2) hits[x]! += 1/samples;
+    }
+    try {
+        let error=0, variation=0, count=0, prior: Float32Array | undefined;
+        for (let t=0; t<32; t++) {
+            r.render(scene,camera);
+            if (t<15) continue;
+            const rgb = (await r.sceneColor.readFloats("rgb")).pixels;
+            if (prior) for (let y=20; y<77; y++) for (let x=20; x<77; x++) {
+                const i = 3*(97*y+x);
+                error += Math.abs(rgb[i]!-hits[x]!);
+                variation += Math.abs(rgb[i]!-prior[i]!);
+                count++;
+            }
+            prior = rgb;
+        }
+        expect(r.graphicsSnapshot()!.reflectionDistanceReconstruction).toBe("nearest5x5");
+        expect(error/count).toBeLessThan(.045);
+        expect(variation/count).toBeLessThan(.03);
+        r.rayTracedReflections = false; r.render(scene,camera);
+        expect(r.graphicsSnapshot()!.reflectionDistanceReconstruction).toBe(null);
+        r.rayTracedReflections = true; r.mode = "raster"; r.render(scene,camera);
+        expect(r.graphicsSnapshot()!.reflectionDistanceReconstruction).toBe(null);
+    } finally { r.dispose(); }
+});
+
 it("exact graphics > denoising isolates alternating views and retains very bright diffuse and specular energy", async () => {
     const camera = new PerspectiveCamera(10,1,.01,100); camera.position.z = 2;
     const views = [0xff0000,0x00ff00].map(color => {

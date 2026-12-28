@@ -192,7 +192,7 @@ float2 mirrorOffset(uint index, uint count)
 // keep exactly their share of the environment in the split-sum lighting pass.
 float4 traceReflectionEx(RtScene sc, float3 position, float3 geometricNormal, float3 normal, float3 viewDir, float roughness, float importance, uint2 pixel, FrameData f,
                          DdgiData dd, RcView rc, Texture2D<float4> dfg, SamplerState samp, out float hitDistance, out bool exactMirror, out HitInfo primary, out uint samples, bool centerPixel, uint2 projection = uint2(0, 1), uint materialFlags = 0u,
-                         float3 dpdx = float3(0), float3 dpdy = float3(0))
+                         float3 dpdx = float3(0), float3 dpdy = float3(0), bool spatialGuide = false)
 {
     // Keep raster reflection strata stable in screen space. The temporal resolve can
     // then accumulate a moving surface without turning every frame into a new
@@ -206,7 +206,16 @@ float4 traceReflectionEx(RtScene sc, float3 position, float3 geometricNormal, fl
     if (roughness > 0.04)
         shift = float2(nextFloat(rng), nextFloat(rng));
 #ifndef NOVA_RASTER
-    // The denoiser reprojects the virtual distance of one path (1e4 for a miss).
+    // Stratify the visible-normal disk across nearby pixels. Slow fixed-point
+    // rotation avoids replacing the entire rough lobe between adjacent frames.
+    // Only advance when the matching distance reconstruction will run.
+    if (spatialGuide && roughness > 0.04)
+    {
+        uint2 phase = pixel.x * uint2(0x88a7ec04u, 0xc2339c51u)
+                    + pixel.y * uint2(0x593bc48bu, 0x74489babu)
+                    + f.frameIndex * uint2(0x049b11bbu, 0x01976e5fu);
+        shift = frac(float2(phase >> 8u) / 16777216.0 + shift * 0.08);
+    }
     uint initial = rng.state;
     float4 reflected = traceReflectionSample(sc, position, geometricNormal, normal, viewDir, roughness, importance, shift, rng, f, dd, rc, dfg, samp, hitDistance, primary);
     // Rough directions, stochastic opacity, secondary scattering and sampled lights need reconstruction.

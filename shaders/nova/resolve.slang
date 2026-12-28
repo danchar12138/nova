@@ -346,8 +346,13 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
 #endif
     uint hy = hybridTableOf();
     bool sigma = false;
+    bool spatialGuide = false;
 #ifndef NOVA_RASTER
-    if (hy != kInvalid) sigma = hybridSlot(hy, kHybridPenumbra) != kInvalid;
+    if (hy != kInvalid)
+    {
+        sigma = hybridSlot(hy, kHybridPenumbra) != kInvalid;
+        spatialGuide = hybridSlot(hy, kHybridReflectionGuide) == 1u;
+    }
     if (sigma)
     {
         // Early returns (sky, unlit, custom shading) must not inherit a prior receiver.
@@ -669,7 +674,7 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
                     incoming = ptSpecular(sc, position, geometricNormal, normal, viewDir, roughness, id.xy, f, rtDfg, rtSampler, p.env[0].ptBounces - 1u, makeRcView(), distance, exactMirror, primary);
                 else
 #endif
-                    incoming = traceReflectionEx(sc, position, geometricNormal, normal, viewDir, roughness, importance, id.xy, f, rtDdgi[0], makeRcView(), rtDfg, rtSampler, distance, exactMirror, primary, samples, centered, projection, ss.materialFlags, ss.dpdx, ss.dpdy);
+                    incoming = traceReflectionEx(sc, position, geometricNormal, normal, viewDir, roughness, importance, id.xy, f, rtDdgi[0], makeRcView(), rtDfg, rtSampler, distance, exactMirror, primary, samples, centered, projection, ss.materialFlags, ss.dpdx, ss.dpdy, spatialGuide);
 #ifdef NOVA_MIRROR_MOTION
 #ifdef NOVA_MIRROR_LAYER
                 if (samples > 0 && incoming.a > 0)
