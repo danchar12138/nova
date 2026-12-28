@@ -337,9 +337,10 @@ ForwardOutput forwardPixel<M : IMaterial>(ForwardParams fp, M material, VsOut v,
     MaterialInput mi;
     mi.position = v.world;
     mi.viewDir = normalize(f.cameraPosition.xyz - v.world);
-    float3 n = v.normal;
-    if (all(n == 0.0))
-        n = normalize(cross(ddy(v.world), ddx(v.world)));
+    // Perspective interpolation shortens vertex normals. GGX expects unit vectors even
+    // when there is no normal texture to trigger a later normalization.
+    float n2 = dot(v.normal, v.normal);
+    float3 n = n2 > 1e-16 ? v.normal * rsqrt(n2) : normalize(cross(ddy(v.world), ddx(v.world)));
     if (dot(n, mi.viewDir) < 0.0 && doubleSided)
         n = -n;
     mi.normal = n;

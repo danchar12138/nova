@@ -284,5 +284,10 @@ it("standalone stages > moving glossy curvature retains energy against an integr
         const spatial=await energy(1,true);
         expect(spatial.peak).toBeGreaterThan(filtered.peak*.7);
         expect(error(spatial.sums)).toBeLessThan(.25);
+        // Opacity one must preserve the curved highlight, including without a tangent map.
+        m.transparent=true;
+        const forward=await energy(1,true);
+        expect(error(forward.sums)).toBeLessThan(.25);
+        expect(Math.abs(forward.peak/spatial.peak-1)).toBeLessThan(.05);
     } finally { r.dispose(); }
 });
