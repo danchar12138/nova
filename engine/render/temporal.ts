@@ -74,9 +74,9 @@ export interface TemporalInputs {
  * Whole-pixel motion fetches the exact history texel. Matching colors pass through unless depth rejects history. History is clipped
  * along the segment from the measured color in YCoCg and mixed in linear RGB to preserve isolated HDR detail.
  * Foreground depth guides edge motion. Up to four extra bilinear history reads compare the local mean
- * and first moments to the current 3x3 neighbourhood. On continuous depth, a shift along the color
- * residual with nearly unchanged mean can indicate a moving transparent layer or glint. This can
- * also reject jittered fine detail. Integrated inputs additionally test neighbourhood disagreement
+ * and first moments to the current 3x3 neighbourhood. For point samples, motion of an untracked
+ * layer needs local contrast and consistent depth. A missed subpixel run can look like a flat patch,
+ * so history clipping still applies. Slow translucent detail may trail. Integrated inputs also test disagreement
  * across depth breaks. Their fractional motion raises current weight up to 0.6 before rejection to
  * limit repeated interpolation blur. Whole-pixel reprojection skips this adjustment. Slow detail
  * may shimmer more. For jittered points,

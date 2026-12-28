@@ -128,3 +128,46 @@ it("standalone stages > temporal motion > stationary HDR amplitude noise still a
         }
     } finally { set.dispose(); }
 });
+
+it("standalone stages > temporal motion > jitter distinguishes stationary slats from an untracked moving layer", async () => {
+    const width = 96, height = 16, set = targets(width, height), view = new RenderSurface();
+    const { current, depth, motion } = set, data = new Uint16Array(width * height * 4);
+    try {
+        for (const dark of [false, true]) for (const moving of [false, true]) {
+            view.resetHistory();
+            const previous = new Float32Array(width);
+            let variation = 0, energy = 0, measured = 0;
+            for (let frame = 0; frame < 64; frame++) {
+                const jitter = TemporalResolve.jitter(frame);
+                const center = 48 + (moving ? frame % 24 - 12 : 0);
+                for (let x = 0; x < width; x++) {
+                    const dx = x - center - jitter[0];
+                    const inside = Math.abs(moving ? dx : dx - 3.7 * Math.round(dx / 3.7)) < .5;
+                    const value = dark ? (inside ? 0x3b00 : 0x3c00) : (inside ? 0x3c00 : 0x3400);
+                    for (let y = 0; y < height; y++) {
+                        const i = 4 * (y * width + x);
+                        data.fill(value, i, i + 3); data[i + 3] = 0x3c00;
+                    }
+                }
+                current.write(data);
+                const rgb = (await view.reproject({ current, depth, motion, jitter }, width, height).readFloats("rgb")).pixels;
+                if (frame < 32) continue;
+                for (let x = 16; x < 80; x++) {
+                    const c = rgb[3 * (8 * width + x)]!;
+                    const signal = dark ? (1 - c) / .125 : (c - .25) / .75;
+                    if (frame > 32) variation += Math.abs(signal - previous[x]!);
+                    previous[x] = signal;
+                    energy += signal;
+                    if (Math.abs(x - center) <= 1) measured += signal;
+                }
+            }
+            if (moving) {
+                expect(measured / 32).toBeGreaterThan(.6);
+                expect(energy / 32).toBeLessThan(1.25);
+            } else {
+                expect(variation / (31 * 64)).toBeLessThan(.035);
+                expect(Math.abs(energy * 3.7 / (32 * 64) - 1)).toBeLessThan(.18);
+            }
+        }
+    } finally { view.dispose(); set.dispose(); }
+});

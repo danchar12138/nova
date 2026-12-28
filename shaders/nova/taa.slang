@@ -90,11 +90,24 @@ float layerRejection(float2 uv, float3 delta, float3 mean, float3 variance, floa
     // Keep accumulating small fluctuations and avoid interpreting a depth edge as layer motion.
     float contrast = change / max(max(dot(mean, mean), dot(variance, float3(1))), 1e-14);
     transfer *= continuous ? smoothstep(0.0025, 0.01, contrast) : 0.0;
-    if ((p.guides & 8u) == 0) return transfer;
-    // Bound sensitivity in low-contrast regions by a quarter of the local mean amplitude.
-    float power = max(dot(variance, float3(1)), max(dot(mean, mean) / 16.0, 1e-14));
+    // A point sample can see a low-opacity layer that barely changes the patch mean.
+    // Bound the normalized response to noise in both paths, more strongly for integrated color.
+    float power = max(dot(variance, float3(1)), max(dot(mean, mean) / ((p.guides & 8u) == 0 ? 512.0 : 16.0), 1e-14));
     float drift = (dot(gx, gx) + dot(gy, gy)) / power;
     float disagreement = sqrt((dot(dm, dm) / power + drift) * (dot(delta, delta) / power));
+    if ((p.guides & 8u) == 0)
+    {
+        // Dividing by the center delta alone can turn a small jitter residual into
+        // apparent transport. Require both local contrast and a first-moment shift
+        // along the residual. Mean disagreement also catches a layer entering the patch.
+        float energy = max(dot(variance, float3(1)), 1e-14);
+        float relative = change / energy;
+        float transport = dot(displacement, displacement) * relative;
+        float evidence = smoothstep(0.04, 0.11, transport) * smoothstep(1.0, 3.0, relative);
+        // A flat patch can be a missed subpixel run. Let clipping bound its history.
+        float entry = smoothstep(0.65, 1.6, disagreement) * smoothstep(0.0025, 0.04, energy / change);
+        return continuous ? max(transfer * evidence, entry) : 0.0;
+    }
     // A thin moving layer can be absent from the representative depth. Give a stationary
     // guide less authority when the local first moments shift despite that guide.
     float stationary = 1.0 - smoothstep(0.0, 0.125, speed);
@@ -248,6 +261,7 @@ void main(uint3 id : SV_DispatchThreadID)
     }
     float3 extent = 1.5 * sqrt(variance);
 
+    bool stableDepth = true;
     float2 mv = p.motion.Load(int3(motionPixel, 0));
     if ((p.guides & 1u) != 0)
     {
@@ -262,6 +276,7 @@ void main(uint3 id : SV_DispatchThreadID)
             int2 hi = int2(p.renderSize) - 1;
             int2 r = clamp(int2(floor(prev * float2(p.renderSize) + p.historyJitter)), int2(0, 0), hi);
             float old = p.historyDepth.Load(int3(r, 0));
+            stableDepth = abs(old - centerDepth) <= 0.025 * centerDepth;
             if ((old > limit || distinct) && supportedPatch(p.depth, base, centerDepth, 1))
             {
                 // Adjacent support catches a two-texel solid even over sky or with the same
@@ -362,12 +377,14 @@ void main(uint3 id : SV_DispatchThreadID)
         float alpha = saturate(p.blend + speed * 0.05);
         alpha = lerp(alpha, max(alpha, 0.5), 1.0 - t);   // history was far outside: trust the current frame
         // Preserve jittered coverage across silhouettes. Only test point samples on a
-        // continuous guide, using the original 3x3 statistics before axial widening.
+        // continuous guide, using the original 3x3 color statistics before axial widening.
         float rejection = 0.0;
         if ((p.guides & 8u) != 0 || (continuous && t > 0.0))
         {
             float2 center = (float2(base) + 0.5 - p.jitter) / float2(p.renderSize) + mv;
-            rejection = layerRejection(center, dir, mean, localVariance, dx, dy, speed, scale, continuous);
+            // Missing jittered geometry can move the apparent layer even on a flat 3x3 patch.
+            bool sameSurface = continuous && stableDepth && closest - farthest <= 0.025 * closest;
+            rejection = layerRejection(center, dir, mean, localVariance, dx, dy, speed, scale, sameSurface);
         }
         if ((p.guides & 8u) != 0)
         {
