@@ -166,7 +166,7 @@ float4 previousClip(SurfaceTriangle t, FrameData f, float3 position)
 
 /// Rebuilds the surface of pixel `id` from its visibility value `vis` (non-zero). `decalTable` is EnvData.decals (kInvalid: none).
 SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, StructuredBuffer<InstanceData> instances, StructuredBuffer<MaterialData> materials,
-                          uint virtualGeometryTable, uint decalTable)
+                          uint virtualGeometryTable, uint decalTable, float pixelVariance = 1.0)
 {
     SurfaceSample o;
     SurfaceTriangle tri = surfaceTriangle(vis, f, pixelNdc, instances, virtualGeometryTable);
@@ -276,6 +276,7 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
     }
 
     float3 frameNormal = n;
+    float2 normalRms = 0.0;
     float3 normalT = t, normalB = bt;
     if (matUsesUv1(m, kTexNormal))
         matUvFrame(n, dpdx, dpdy, dxPair.zw, dyPair.zw, normalT, normalB);
@@ -284,7 +285,9 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
         float3 tn = float3(0, 0, 1);
         if (m.tex[kTexNormal] != kInvalid)
         {
-            tn = matNormalFromSample(m, sampleSlot(m, kTexNormal, uvPair, dxPair, dyPair, float4(0.5, 0.5, 1, 1)).xyz);
+            float4 normalSample = sampleSlot(m, kTexNormal, uvPair, dxPair, dyPair, float4(0.5, 0.5, 1, 1));
+            normalRms.x = normalSample.w;
+            tn = matNormalFromSample(m, normalSample.xyz);
             tn.xy *= matNormalScale(m);
         }
         tn = normalize(tn);
@@ -309,6 +312,7 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
         base.rgb = ds.baseColor; n = ds.normal; roughness = ds.roughness; metalness = ds.metalness; emission = ds.emission;
     }
 
+    float curvature = 0.0;
     if ((m.flags & kMatSpecularAA) != 0u)
     {
         // Analytic normal derivatives on this triangle only. Project the derivative
@@ -320,7 +324,7 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
             float invLength = rsqrt(norm2);
             float3 dx = mul(normalMatrix, interp3(v0.normal, v1.normal, v2.normal, bary.ddx)) * invLength;
             float3 dy = mul(normalMatrix, interp3(v0.normal, v1.normal, v2.normal, bary.ddy)) * invLength;
-            roughness = filteredRoughness(roughness, dx - frameNormal * dot(frameNormal, dx), dy - frameNormal * dot(frameNormal, dy));
+            curvature = normalFootprintVariance(dx - frameNormal * dot(frameNormal, dx), dy - frameNormal * dot(frameNormal, dy));
         }
     }
     o.s = surfaceDefaults();
@@ -330,11 +334,12 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
     o.s.normal = n;
     if (matHasCoatNormal(m))
     {
-        float3 texel = sampleSlot(matCoatNormalData(m), kTexNormal, uvPair, dxPair, dyPair, float4(0.5, 0.5, 1, 1)).xyz;
+        float4 texel = sampleSlot(matCoatNormalData(m), kTexNormal, uvPair, dxPair, dyPair, float4(0.5, 0.5, 1, 1));
+        normalRms.y = texel.w;
         float3 coatT = t, coatB = bt;
         if (matUsesUv1(matCoatNormalData(m), kTexNormal))
             matUvFrame(frameNormal, dpdx, dpdy, dxPair.zw, dyPair.zw, coatT, coatB);
-        o.s.coatNormal = coatFrameNormal(m, texel, coatT, coatB, frameNormal);
+        o.s.coatNormal = coatFrameNormal(m, texel.xyz, coatT, coatB, frameNormal);
     }
     o.s.geometricNormal = geometricNormal;
     o.s.occlusion = occlusion;
@@ -358,6 +363,7 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
     if (isHairModel(m.model))
         o.s.modelParams.w = interp2(v0.uv1, v1.uv1, v2.uv1, bary.lambda).x;   // the fibre radius (HairStrands writes it into uv1.x)
     float layerTransmission = applyMaterialLayerTextures(m, uvPair, dxPair, dyPair, o.s);
+    filterPrimaryLobes(m, curvature * pixelVariance, normalRms, o.s);
     o.s.transmission = layerTransmission;
     o.position = position;
     o.viewDir = viewDir;

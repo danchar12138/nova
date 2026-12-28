@@ -26,10 +26,15 @@ struct FrameData
     float4 background;      // rgb = radiance shown where nothing is drawn, a = 1 when set (else black)
     uint lightCount;
     uint frameIndex;
-    uint flags;
+    uint flags;             // low 6: data view, bits 8..23: fraction of pixel variance covered by spatial shifts
     uint pad0;
     float4 ambientGround;   // rgb = ambient illuminance arriving from below (the ambient term blends ground -> sky by normal.y); w = texture LOD scale (min(1, render / display width))
 };
+
+float residualPixelVariance(FrameData f)
+{
+    return 1.0 - float((f.flags >> 8u) & 65535u) / 65535.0;
+}
 
 // Linear scene radiance to exposed RGB. Before histogram metering x is the automatic
 // factor of this frame. After metering x targets the next frame and w retains this one.
@@ -126,7 +131,7 @@ struct MaterialData
     float4 modelParams;      // shading model specific (hair: x shift, y azimuthal roughness; eye: x iris depth, y iris radius, z cornea ior)
     float4 uvRot[3];         // last zw: coat view + 1 (uint bits), scale; KHR_texture_transform rotation (radians) of slot s in uvRot[s / 4][s % 4]; 0 = none
     uint4 layerViews;        // one-based texture views: coat roughness, iridescence, specular weight, sheen roughness
-    uint4 extensionViews;    // one-based texture views: volume thickness, specular color, iridescence thickness, reserved
+    uint4 extensionViews;    // one-based texture views: volume thickness, specular color, iridescence thickness, then base/coat normal filter modes (2 bits each)
 };
 // Compile-time selection preserves declared scalar behavior in existing playable variants.
 float2 matNormalScale(MaterialData m)

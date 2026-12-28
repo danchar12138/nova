@@ -71,6 +71,11 @@ it("texture mip energy > public generation supports nonzero offsets, normals and
     const normals = new Uint8Array([255, 128, 128, 255, 255, 128, 128, 255, 128, 255, 128, 255]);
     const last = buildMipChainRgba8(normals, 3, 1, "normal").slice(-4);
     expect(Array.from(last)).toEqual([241, 185, 128, 255]);
+    const rms = buildMipChainRgba8(normals, 3, 1, "normal-rms");
+    expect(Array.from(rms.slice(-4))).toEqual([241, 185, 128, 169]);
+    expect(rms[3]).toBe(0); expect(normals[3]).toBe(255);
+    const stripes = new Uint8Array([0,128,128,77,255,128,128,77,0,128,128,77,255,128,128,77]);
+    expect(buildMipChainRgba8(stripes, 4, 1, "linear-rms").slice(-1)[0]).toBe(255);
     for (const width of [0, 1.5, 3]) {
         let code = "";
         try { buildMipChainRgba8(pixels, width, 1, "linear"); } catch (e) { code = (e as { code: string }).code; }

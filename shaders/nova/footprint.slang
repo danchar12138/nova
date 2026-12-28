@@ -41,14 +41,24 @@ uint cellSeed(int2 cell, uint instanceID)
     return v.x + v.y * v.z;
 }
 
-// Approximate a normal footprint by its mean squared angular variation over one pixel.
+// A unit pixel box contributes 1/12 per axis. Match a separable tent reconstruction
+// (two boxes convolved) to reduce sensitivity to where a peak falls between samples.
 // Inputs are perceptual GGX roughness and differences of unit normals over one pixel.
 // This broadens the lobe, it does not filter discrete light selection or replace shadow filtering.
-float filteredRoughness(float roughness, float3 normalDx, float3 normalDy)
+float normalFootprintVariance(float3 normalDx, float3 normalDy)
+{
+    return (dot(normalDx, normalDx) + dot(normalDy, normalDy)) / 6.0;
+}
+
+float roughnessFromVariance(float roughness, float variance)
 {
     float alpha = roughness * roughness;
-    float variance = (dot(normalDx, normalDx) + dot(normalDy, normalDy)) / 12.0;
     return sqrt(sqrt(saturate(alpha * alpha + variance)));
+}
+
+float filteredRoughness(float roughness, float3 normalDx, float3 normalDy)
+{
+    return roughnessFromVariance(roughness, normalFootprintVariance(normalDx, normalDy));
 }
 
 // Share seed and weight across camera, shadow and reflection. Use complementary tests on

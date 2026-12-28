@@ -96,6 +96,7 @@ struct MaterialInput
     float2 duvdx;          // screen-space derivatives of uv0
     float2 duvdy;
     float time;            // seconds since the application started
+    float pixelVariance;   // remaining pixel footprint after spatial projection shifts
     MaterialData data;     // the engine's material record (base color, texture slots...)
 };
 
@@ -194,6 +195,7 @@ struct StandardMaterial : IMaterial
         float4 base = m.baseColor * baseSample;
         float4 mr = sampleSlotPs(m, kTexMetalRough, uvPair, dxPair, dyPair, float4(1, 1, 1, 1));
         float3 n = i.normal;
+        float2 normalRms = 0.0;
         if (m.tex[kTexNormal] != kInvalid || matHasCoatNormal(m))
         {
             float3 t, b;
@@ -215,17 +217,20 @@ struct StandardMaterial : IMaterial
             }
             if (matHasCoatNormal(m))
             {
-                float3 texel = sampleSlotPs(matCoatNormalData(m), kTexNormal, uvPair, dxPair, dyPair, float4(0.5, 0.5, 1, 1)).xyz;
+                float4 texel = sampleSlotPs(matCoatNormalData(m), kTexNormal, uvPair, dxPair, dyPair, float4(0.5, 0.5, 1, 1));
+                normalRms.y = texel.w;
                 float3 coatT = t, coatB = b;
                 if (matUsesUv1(matCoatNormalData(m), kTexNormal)) {
                     coatT = normalize(i.tangent1.xyz - n * dot(n, i.tangent1.xyz));
                     coatB = cross(n, coatT) * i.tangent1.w;
                 }
-                s.coatNormal = coatFrameNormal(m, texel, coatT, coatB, n);
+                s.coatNormal = coatFrameNormal(m, texel.xyz, coatT, coatB, n);
             }
             if (m.tex[kTexNormal] != kInvalid)
             {
-                float3 tn = matNormalFromSample(m, sampleSlotPs(m, kTexNormal, uvPair, dxPair, dyPair, float4(0.5, 0.5, 1, 1)).xyz);
+                float4 normalSample = sampleSlotPs(m, kTexNormal, uvPair, dxPair, dyPair, float4(0.5, 0.5, 1, 1));
+                normalRms.x = normalSample.w;
+                float3 tn = matNormalFromSample(m, normalSample.xyz);
                 tn.xy *= matNormalScale(m);
                 float3 normalT = t, normalB = b;
                 if (matUsesUv1(m, kTexNormal)) {
@@ -238,8 +243,6 @@ struct StandardMaterial : IMaterial
         s.baseColor = base.rgb;
         s.metalness = saturate(m.metalness * mr.b);
         s.roughness = saturate(m.roughness * mr.g);
-        if ((m.flags & kMatSpecularAA) != 0u)
-            s.roughness = filteredRoughness(s.roughness, ddx(i.normal), ddy(i.normal));
         s.normal = n;
         s.occlusion = lerp(1.0, sampleSlotPs(m, kTexOcclusion, uvPair, dxPair, dyPair, float4(1, 1, 1, 1)).r, m.occlusionStrength);
         s.emission = m.emission.rgb * sampleSlotPs(m, kTexEmissive, uvPair, dxPair, dyPair, float4(1, 1, 1, 1)).rgb;
@@ -278,6 +281,7 @@ struct StandardMaterial : IMaterial
         }
 #endif
         s.transmission = applyMaterialLayerTextures(m, uvPair, dxPair, dyPair, s);
+        filterPrimaryLobes(m, i.pixelVariance * normalFootprintVariance(ddx(i.normal), ddy(i.normal)), normalRms, s);
         return s;
     }
 };
@@ -347,6 +351,7 @@ ForwardOutput forwardPixel<M : IMaterial>(ForwardParams fp, M material, VsOut v,
     mi.duvdx = ddx(v.uv0);
     mi.duvdy = ddy(v.uv0);
     mi.time = asfloat(f.pad0);
+    mi.pixelVariance = residualPixelVariance(f);
     mi.data = md;
 
     Surface s = material.evaluate(mi);

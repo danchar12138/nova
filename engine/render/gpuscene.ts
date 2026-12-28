@@ -739,6 +739,13 @@ export interface DepthDraws {
     visibleFirst?: number;
 }
 
+// Two bits per normal slot in extensionViews.w. Authored mips, GPU and compressed sources retain their own data.
+function normalFootprintMode(t: Texture | null | undefined): number {
+    if (!t?.data || t.gpuSource || isVirtualTexture(t) || t.format !== "rgba8" || t.colorSpace !== "linear" ||
+        !t.generateMipmaps || t.mipLevels !== 1 || Math.max(t.width, t.height) <= 1 || typeof t.mipContent !== "string") return 0;
+    return t.magFilter === "linear" ? 2 : 1;
+}
+
 /**
  * Per-frame cache of GPU geometry, textures, samplers and materials.
  *
@@ -752,6 +759,10 @@ export class GpuSceneResources extends GpuGeometryCache {
     hasVirtualSlots = false;
     /** Current material buffer contains a repeated albedo eligible for stochastic resampling. */
     hasAntiTile = false;
+    /** Entries with primary specular filtering requested in the uploaded table. */
+    specularAAMaterials = 0;
+    /** Entries binding a normal variance mip chain on the base or coat. */
+    normalVarianceMaterials = 0;
     private readonly textures = new Map<number, { gpu: GpuTexture; version: number }>();
     private readonly samplers = new Map<string, GpuSampler>();
     private readonly materialIndex = new Map<number, number>();
@@ -772,12 +783,15 @@ export class GpuSceneResources extends GpuGeometryCache {
         const programs = rayPrograms(list);
         const data = new Float32Array(Math.max(1, list.length) * MATERIAL_FLOATS);
         const words = new Uint32Array(data.buffer), packedFlags = new Uint32Array(list.length);
+        this.specularAAMaterials = this.normalVarianceMaterials = 0;
         this.materialImages.clear();
         this.hasVirtualSlots = this.hasAntiTile = false;
         list.forEach((m, i) => {
             this.packMaterial(m, data, words, i, m instanceof SlangMaterial && m.raySurface ? programs.tags.get(m.raySurface.entry) : 0);
             const word = i * MATERIAL_FLOATS + MATERIAL_FLAGS;
             packedFlags[i] = words[word] = flags ? flags(m, words[word]!) : words[word]!;
+            if (packedFlags[i]! & (1 << 13)) ++this.specularAAMaterials;
+            if (words[i * MATERIAL_FLOATS + 135]) ++this.normalVarianceMaterials;
         });
         this.table = growBuffer(this.table, data.byteLength, "nova materials", MATERIAL_FLOATS * 4);
         this.table.sampledTextures = [...this.materialImages];
@@ -848,13 +862,17 @@ export class GpuSceneResources extends GpuGeometryCache {
     }
 
     /** Borrows a GPU image or uploads (or refreshes) a CPU Texture. Returns the GPU texture, or null when the texture has no data yet. */
-    getTexture(t: Texture): GpuTexture | null {
+    getTexture(t: Texture): GpuTexture | null { return this.uploadTexture(t, false); }
+
+    private uploadTexture(t: Texture, normalVariance: boolean): GpuTexture | null {
         if (t.gpuSource) {
             t.sampledIndex(t.gpuSource);
             return t.gpuSource;
         }
         if (!t.data) return null;
-        const existing = this.textures.get(t.id);
+        // Texture IDs are positive. Keep normal-only alpha private when other slots use this image.
+        const key = normalVariance ? ~t.id : t.id;
+        const existing = this.textures.get(key);
         if (existing && existing.version === t.version) return existing.gpu;
         const maxLevels = Math.floor(Math.log2(Math.max(t.width, t.height))) + 1;
         if (!Number.isInteger(t.width) || !Number.isInteger(t.height) || t.width < 1 || t.height < 1 ||
@@ -873,7 +891,8 @@ export class GpuSceneResources extends GpuGeometryCache {
             throw new NovaError("NV-ASSET-0001", `texture ${t.name || t.source || t.id}: normal mip generation requires linear colorSpace`);
         }
         const filter = t.mipContent === "normal" ? "normal" : t.colorSpace;
-        const bytes = generate ? buildMipChainRgba8(source, t.width, t.height, filter, cutoutOptions(t)) : source;
+        const bytes = normalVariance ? buildMipChainRgba8(source, t.width, t.height, filter === "normal" ? "normal-rms" : "linear-rms") :
+            generate ? buildMipChainRgba8(source, t.width, t.height, filter, cutoutOptions(t)) : source;
         // Validate all levels before replacing a live texture, including partial 4x4 BC blocks.
         const offsets = [0];
         let w = t.width, h = t.height, total = 0;
@@ -895,7 +914,7 @@ export class GpuSceneResources extends GpuGeometryCache {
             throw error;
         }
         existing?.gpu.dispose();
-        this.textures.set(t.id, { gpu, version: t.version });
+        this.textures.set(key, { gpu, version: t.version });
         return gpu;
     }
 
@@ -905,19 +924,20 @@ export class GpuSceneResources extends GpuGeometryCache {
     }
 
     // One 32-byte bindless view per extra texture, shared across materials and layer uses.
-    private textureView(texture: Texture): number {
+    private textureView(texture: Texture, variance = false): number {
         this.validateUvChannel(texture);
         const virt = isVirtualTexture(texture) ? VirtualTextureSystem.of(texture).slotWord(texture) : null;
-        const gpu = virt === null ? this.materialImage(texture) : null;
+        const gpu = virt === null ? (variance ? this.uploadTexture(texture, true) : this.materialImage(texture)) : null;
         if (virt !== null) this.hasVirtualSlots = true;
         const words = new Uint32Array(8), floats = new Float32Array(words.buffer);
         words[0] = virt !== null ? virt : gpu ? texture.sampledIndex(gpu) : INVALID;
         words[1] = virt !== null ? VirtualTextureSystem.of(texture as VirtualTexture).tableIndex : gpu ? this.getSampler(texture).index : 0;
         floats.set([...texture.repeat, ...texture.offset], 2); floats[6] = texture.rotation; words[7] = texture.channel;
-        let entry = this.textureViews.get(texture.id);
+        const key = variance ? ~texture.id : texture.id;
+        let entry = this.textureViews.get(key);
         if (!entry) {
             entry = { gpu: createBuffer({ size: 32, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: `material view ${texture.id}` }), words: new Uint32Array(0) };
-            this.textureViews.set(texture.id, entry);
+            this.textureViews.set(key, entry);
         }
         if (entry.words.length !== 8 || words.some((value, index) => value !== entry!.words[index])) {
             entry.gpu.write(new Uint8Array(words.buffer)); entry.words = words;
@@ -1052,6 +1072,9 @@ export class GpuSceneResources extends GpuGeometryCache {
         if (material.transparent) flags |= 1;
         if (material.vertexColors) flags |= 4;
         if ((material instanceof MeshStandardMaterial || material instanceof OpenPBRMaterial) && material.specularAA) flags |= 1 << 13;
+        const baseFilter = flags & (1 << 13) ? normalFootprintMode(slots[TEX_NORMAL]) : 0;
+        const coatFilter = (flags & (1 << 13)) && material instanceof MeshPhysicalMaterial ? normalFootprintMode(material.clearcoatNormalMap) : 0;
+        outU[f + 135] = baseFilter | (coatFilter << 2);
         if (material.vertexAlpha) flags |= 512;   // kMatVertexAlpha
         if (material instanceof MeshPhysicalMaterial) {
             const coat = material.clearcoatNormalMap;
@@ -1083,7 +1106,8 @@ export class GpuSceneResources extends GpuGeometryCache {
             // A virtual texture puts its slot word (0xC0000000 | id) where the srv index goes and the heap index of the virtual texture table where the sampler goes.
             const virt = slot <= TEX_EMISSIVE && !(material.alphaTest > 0) && isVirtualTexture(tex) ? VirtualTextureSystem.of(tex).slotWord(tex) : null;
             if (virt !== null) this.hasVirtualSlots = true;
-            const gpu = tex && virt === null ? this.materialImage(tex) : null;
+            const gpu = tex && virt === null ? (slot === TEX_NORMAL && baseFilter ?
+                this.uploadTexture(tex, true) : this.materialImage(tex)) : null;
             outU[f + 20 + slot] = virt !== null ? virt : tex && gpu ? tex.sampledIndex(gpu) : INVALID;
             outU[f + 30 + slot] = virt !== null ? VirtualTextureSystem.of(tex as VirtualTexture).tableIndex : tex && gpu ? this.getSampler(tex).index : 0;
             const o = f + 40 + slot * 4;
@@ -1096,7 +1120,7 @@ export class GpuSceneResources extends GpuGeometryCache {
         }
         // Only ten slots use uvRot. Keep the last two words for a one-based view and the glTF normal scale.
         if (material instanceof MeshPhysicalMaterial && material.clearcoatNormalMap) {
-            outU[f + 126] = this.textureView(material.clearcoatNormalMap) + 1;
+            outU[f + 126] = this.textureView(material.clearcoatNormalMap, !!coatFilter) + 1;
             out[f + 127] = material.clearcoatNormalScale;
         }
         // Independent extension views retain their own sampler, transform, UV channel and color space.

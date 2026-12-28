@@ -1427,6 +1427,9 @@ export class Renderer {
             rayCutoutUpdatedTriangles: this.cutouts.triangles,
             /** Interval metadata for geometry and motion, additional to geometryUploadBytes. */
             geometryRangeUploadBytes,
+            // Counts of material table entries, including culled/ray-only entries. No claim of pixel coverage.
+            specularAAMaterials: this.resources.specularAAMaterials,
+            normalVarianceMaterials: this.resources.normalVarianceMaterials,
             /** GPU positions written for CPU mesh motion, including initialization. */
             positionHistoryVertices,
             trackVertexMotion: this.trackVertexMotion,
@@ -2066,6 +2069,10 @@ export class Renderer {
         }
         this.hasReferenceDispersion = reference && materials.some((m) => m instanceof MeshPhysicalMaterial && m.transmission > 0 && m.dispersion > 0 && m.ior > 1);
         for (const m of materials) {
+            if ((m instanceof MeshStandardMaterial || m instanceof OpenPBRMaterial) && m.normalMap)
+                signature += `normal:${m.normalMap.id}.${m.normalMap.version},`;
+            if (m instanceof MeshPhysicalMaterial && m.clearcoatNormalMap)
+                signature += `coat:${m.clearcoatNormalMap.id}.${m.clearcoatNormalMap.version},`;
             if (m.alphaTest > 0 && (m instanceof MeshStandardMaterial || m instanceof MeshBasicMaterial) && m.map)
                 signature += `cutout:${m.map.id}.${m.map.version}.${m.map.channel}.${m.map.rotation}.${m.map.offset}.${m.map.repeat},`;
         }
@@ -2543,6 +2550,16 @@ export class Renderer {
         u[112] = lightCount;
         u[113] = this.frameIndex;
         u[114] = this.lookData || Math.max(0, DEBUG_VIEWS.indexOf(this.debugView));
+        if (this.shifts && this.shifts.length > 1) {
+            // Subtract the variance already covered by the projection centers. Repeated shifts
+            // give no extra spatial coverage. Never assume better than a uniform grid.
+            let x = 0, y = 0, r2 = 0;
+            for (const [dx, dy] of this.shifts) { x += dx; y += dy; r2 += dx * dx + dy * dy; }
+            const n = this.shifts.length;
+            const spread = Math.max(0, r2 / n - (x * x + y * y) / (n * n));
+            // A square pixel has total central second moment 2/12.
+            u[114] |= Math.round(65535 * Math.min(1 - 1 / n, 6 * spread)) << 8;
+        }
         f[115] = time.elapsed;
         this.frameBuffer = growBuffer(this.frameBuffer, f.byteLength, "nova frame", FRAME_DATA_FLOATS * 4);
         this.frameBuffer.write(f);

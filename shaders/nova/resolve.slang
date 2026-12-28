@@ -392,7 +392,7 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
         return;
     }
 
-    SurfaceSample ss = evalSurface(vis, id.xy, f, pixelNdc, p.instances, p.materials, p.env[0].virtualGeometry, p.env[0].decals);
+    SurfaceSample ss = evalSurface(vis, id.xy, f, pixelNdc, p.instances, p.materials, p.env[0].virtualGeometry, p.env[0].decals, projection.y > 1u ? residualPixelVariance(f) : 1.0);
     float3 position = ss.position;
     axialDepth = -mul(f.view, float4(position, 1.0)).z;
     float3 viewDir = ss.viewDir;

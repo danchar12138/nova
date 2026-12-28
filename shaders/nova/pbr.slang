@@ -3,6 +3,7 @@
 // compensation from a precomputed DFG table, and a hair model (shading model 2). The path tracers add transmission and the random walk subsurface
 // scattering on top (nova/ptcore). All quantities are linear, photometric units are lux, candela and nit.
 import nova.common;
+import nova.footprint;
 
 static const float kPi = 3.14159265358979;
 static const float kMinRoughness = 0.045;
@@ -40,6 +41,7 @@ float3 volumeTransmittance(float3 sigma, float distance)
 
 struct Surface
 {
+    float2 footprintWeight;
     float3 baseColor;
     float metalness;
     float roughness;      // perceptual
@@ -76,11 +78,35 @@ struct Surface
     float4 eyeInfo;       // eye: xy planar uv offset from the iris center (before the iris parallax), z handedness of the tangent frame
 };
 
+// Integrated squared bilinear weights for uncorrelated texels are (2/3)^2.
+float normalMapVariance(uint mode, float rms)
+{
+    return mode == 0u ? 0.0 : rms * rms * (mode == 2u ? 4.0 / 9.0 : 1.0);
+}
+
+// Apply once, after layer textures. An independent coat normal must not inherit base-map variation.
+void filterPrimaryLobes(MaterialData m, float curvature, float2 rms, inout Surface s)
+{
+    if ((m.flags & kMatSpecularAA) == 0u) return;
+    float2 scale = matNormalScale(m);
+    float variation = normalMapVariance(m.extensionViews.w & 3u, rms.x) * 0.5 * dot(scale, scale);
+    float coatScale = m.uvRot[2].w;
+    float coat = matHasCoatNormal(m) ? normalMapVariance(m.extensionViews.w >> 2u, rms.y) * coatScale * coatScale : variation;
+    float2 variance = curvature + float2(variation, coat);
+    float2 alpha = float2(s.roughness, s.coatRoughness);
+    alpha *= alpha;
+    s.footprintWeight = variance / max(alpha * alpha + variance, 1e-8);
+    s.roughness = roughnessFromVariance(s.roughness, variance.x);
+    if (s.coatWeight > 0.0)
+        s.coatRoughness = roughnessFromVariance(s.coatRoughness, variance.y);
+}
+
 Surface surfaceDefaults()
 {
     Surface s;
     s.baseColor = float3(0.8, 0.8, 0.8);
     s.metalness = 0.0;
+    s.footprintWeight = 0;
     s.roughness = 0.5;
     s.normal = float3(0, 1, 0);
     s.geometricNormal = float3(0, 1, 0);
@@ -120,6 +146,7 @@ static const float kHairSpecAlbedo = 0.05;
 
 struct BsdfInputs
 {
+    float2 footprintWeight;
     float3 n;
     float3 v;
     float nov;
@@ -174,6 +201,18 @@ float D_GGX(float noh, float alpha)
     float a2 = alpha * alpha;
     float d = noh * noh * (a2 - 1.0) + 1.0;
     return a2 / (kPi * d * d);
+}
+
+// Approximate the finite footprint with a normalized Gaussian slope lobe. Pure GGX
+// broadening would add long tails even when the underlying surface is a mirror.
+float D_filtered(float noh, float alpha, float weight)
+{
+    float ggx = D_GGX(noh, alpha);
+    if (weight <= 0.0) return ggx;
+    float cos2 = max(noh * noh, 1e-6);
+    float a2 = alpha * alpha;
+    float beckmann = exp((cos2 - 1.0) / (cos2 * a2)) / (kPi * a2 * cos2 * cos2);
+    return lerp(ggx, beckmann, weight);
 }
 
 float D_GGX_Aniso(float noh, float toh, float boh, float ax, float ay)
@@ -294,6 +333,7 @@ float sampleSheenAlbedo(Texture2D<float4> dfgTable, SamplerState s, float nov, f
 BsdfInputs makeBsdf(Surface s, float3 v, Texture2D<float4> dfgTable, SamplerState dfgSampler)
 {
     BsdfInputs b;
+    b.footprintWeight = s.footprintWeight;
     b.n = s.normal;
     b.v = v;
     b.model = s.model;
@@ -723,7 +763,7 @@ void evalLobes(BsdfInputs b, float3 l, out float3 diffuse, out float3 specular)
         }
         else
         {
-            d = D_GGX(noh, b.alpha);
+            d = D_filtered(noh, b.alpha, b.footprintWeight.x);
             vis = V_SmithGGXCorrelated(b.nov, nol, b.alpha);
         }
         specular = d * vis * f * b.energy * lightScale * nol;
@@ -732,7 +772,7 @@ void evalLobes(BsdfInputs b, float3 l, out float3 diffuse, out float3 specular)
     }
     if (coatNol > 0.0)
     {
-        float dc = D_GGX(saturate(dot(b.coatN, h)), b.coatAlpha);
+        float dc = D_filtered(saturate(dot(b.coatN, h)), b.coatAlpha, b.footprintWeight.y);
         float vc = V_SmithGGXCorrelated(b.coatNov, coatNol, b.coatAlpha);
         specular += b.coat * dc * vc * (b.coatF0 + (1.0 - b.coatF0) * pow(1.0 - voh, 5.0)) * coatNol;
     }

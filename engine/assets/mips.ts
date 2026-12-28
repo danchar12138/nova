@@ -27,6 +27,9 @@ export function cutoutLevels(source: Uint8Array, width: number, height: number, 
  * Each level halves each axis (round down, minimum 1). The source view is not modified.
  * "srgb" averages RGB in linear light, alpha stays linear. "normal" filters tangent-space
  * XYZ vectors and normalizes them. Only normal filtering makes generated levels opaque.
+ * For custom specular filtering, "normal-rms" and "linear-rms" keep their respective RGB rules
+ * and replace alpha with RMS tangent XY deviation (unit scale, 0 at mip zero, clamped to 1).
+ * Built-in materials derive this from raw input automatically. Do not use RMS as opacity.
  * Optional `{alphaTest, minFilter?, wrapS?, wrapT?}` targets mip 0 cutout area at integer levels
  * (threshold in (0,1], default linear/repeat). Adjusts generated alpha only, subject to quantization.
  * For automatic normal mips on upload use `texture.mipContent = "normal"`. No block compression.
@@ -36,7 +39,7 @@ export function cutoutLevels(source: Uint8Array, width: number, height: number, 
  * const texture = new DataTexture(bytes, 2, 1);
  * texture.colorSpace = "srgb"; texture.mipLevels = 2;
  */
-export function buildMipChainRgba8(source: Uint8Array, width: number, height: number, filter: "linear" | "srgb" | "normal", cutout?: Cutout): Uint8Array {
+export function buildMipChainRgba8(source: Uint8Array, width: number, height: number, filter: "linear" | "srgb" | "normal" | "linear-rms" | "normal-rms", cutout?: Cutout): Uint8Array {
     if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 || width * height * 4 > source.byteLength) {
         throw new NovaError("NV-ASSET-0001", "buildMipChainRgba8 needs positive integer dimensions and a complete RGBA8 level");
     }

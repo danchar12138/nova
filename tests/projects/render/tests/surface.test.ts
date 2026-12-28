@@ -1,4 +1,4 @@
-import { Bloom, Mesh, SphereGeometry, MeshStandardMaterial, Renderer, Scene, createComputePipeline, TextureUsage, RenderSurface, SpatialResolve, display, viewRelative, Vector3, PerspectiveCamera, Group, WorldPages, MeshBasicMaterial, WorldPartition } from "nova";
+import { DataTexture, PlaneGeometry, MeshPhysicalMaterial, DirectionalLight, Bloom, Mesh, SphereGeometry, MeshStandardMaterial, Renderer, Scene, createComputePipeline, TextureUsage, RenderSurface, SpatialResolve, display, viewRelative, Vector3, PerspectiveCamera, Group, WorldPages, MeshBasicMaterial, WorldPartition } from "nova";
 import { expect, it } from "nova/test";
 
 it("standalone stages > custom path > per-view spatial, temporal, resize, fit and invalid input", async () => {
@@ -187,5 +187,102 @@ it("standalone stages > custom path > specular footprint tracks projected scale 
         console.log(JSON.stringify({specularAA:{raw,near,far}}));
         expect(raw).toBeCloseTo(.035,3); expect(far).toBeGreaterThan(near); expect(near).toBeGreaterThan(raw);
         expect(m.roughness).toBe(.035);
+    } finally { r.dispose(); }
+});
+
+it("standalone stages > specular footprint follows normal edits and keeps shared opacity", async () => {
+    const r = new Renderer({width:64,height:64,present:false,upscaler:"off"});
+    const scene = new Scene(), camera = new PerspectiveCamera(50,1,.1,50);
+    const pixels = new Uint8Array(129*65*4);
+    for (let i=0;i<pixels.length;i+=4) pixels.set([(i&4) ? 155 : 100,128,252,255],i);
+    const tex = new DataTexture(pixels,129,65);
+    tex.mipContent="normal";
+    const m = new MeshPhysicalMaterial({roughness:.06,normalMap:tex,map:tex,alphaTest:.5});
+    camera.position.z=6; scene.add(new Mesh(new PlaneGeometry(2,2),m));
+    r.mode="raster"; r.debugView="roughness"; r.autoExposure=false;
+    async function sample() {
+        r.render(scene,camera);
+        return (await r.sceneColor.readFloats("rgb")).pixels[3*(32*64+32)]!;
+    }
+    try {
+        const broad = await sample();
+        expect(broad).toBeGreaterThan(.2);
+        expect(r.graphicsSnapshot()!.normalVarianceMaterials).toBe(1);
+        expect(r.graphicsSnapshot()!.specularAAMaterials).toBe(1);
+        m.normalScale.set(0,0); m.needsUpdate=true;
+        expect(await sample()).toBeCloseTo(.06,3);
+        m.normalScale.set(1,1); m.needsUpdate=true;
+        expect(await sample()).toBeCloseTo(broad,3);
+        for (let i=0;i<pixels.length;i+=4) pixels.set([128,128,255,255],i);
+        tex.needsUpdate=true;
+        expect(await sample()).toBeCloseTo(.06,3);
+        tex.generateMipmaps=false; tex.needsUpdate=true;
+        expect(await sample()).toBeCloseTo(.06,3);
+        expect(r.graphicsSnapshot()!.normalVarianceMaterials).toBe(0);
+    } finally { r.dispose(); }
+});
+
+it("standalone stages > specular footprint filters independent coat normals in visibility and forward", async () => {
+    const r = new Renderer({width:65,height:65,present:false,upscaler:"off"});
+    const scene = new Scene(), camera = new PerspectiveCamera(50,1,.1,50);
+    const pixels = new Uint8Array(128*128*4);
+    for (let i=0;i<pixels.length;i+=4) pixels.set([(i&4) ? 146 : 109,128,254,0],i);
+    const coat = new DataTexture(pixels,128,128);
+    const m = new MeshPhysicalMaterial({roughness:.8,clearcoat:1,clearcoatRoughness:.09,clearcoatNormalMap:coat});
+    camera.position.z=6; scene.add(new Mesh(new PlaneGeometry(2,2),m));
+    const sun = new DirectionalLight(0xffffff,.1); sun.position.set(0,0,1); scene.add(sun);
+    r.mode="raster"; r.antialiasing="none"; r.autoExposure=false;
+    async function peak(aa:boolean) {
+        m.specularAA=aa; m.needsUpdate=true; r.render(scene,camera);
+        expect(r.graphicsSnapshot()!.normalVarianceMaterials).toBe(aa ? 1 : 0);
+        return (await r.sceneColor.readFloats("rgb")).pixels[3*(32*65+32)]!;
+    }
+    try {
+        for (const transparent of [false,true]) {
+            m.transparent=transparent;
+            const raw=await peak(false), filtered=await peak(true);
+            expect(filtered).toBeGreaterThan(0); expect(raw).toBeGreaterThan(filtered*2);
+        }
+    } finally { r.dispose(); }
+});
+
+it("standalone stages > moving glossy curvature retains energy against an integrated reference", async () => {
+    const r = new Renderer({width:80,height:80,present:false,upscaler:"off"});
+    const scene = new Scene(), camera = new PerspectiveCamera(30,1,.01,100);
+    const m = new MeshStandardMaterial({roughness:.08,metalness:1});
+    const sphere = new Mesh(new SphereGeometry(1,128,64),m);
+    const sun = new DirectionalLight(0xffffff,.1); sun.position.set(.2,.12,1);
+    scene.add(sun); scene.add(sphere); camera.position.z=6;
+    r.mode="raster"; r.antialiasing="none"; r.autoExposure=false;
+    r.gi.enabled=r.ao.enabled=r.caustics.enabled=r.rayTracedReflections=r.rayTracedGi=r.ssr.enabled=false;
+    async function energy(scale:number, aa:boolean) {
+        const n=80*scale, sums:number[]=[];
+        let peak=0;
+        r.resize(n,n); m.specularAA=aa; m.needsUpdate=true;
+        for(let frame=0;frame<8;++frame) {
+            sphere.position.x=(frame-4)*.007; r.render(scene,camera);
+            const rgb=(await r.sceneColor.readFloats("rgb")).pixels;
+            let sum=0;
+            for(let y=26*scale;y<54*scale;++y) for(let x=26*scale;x<54*scale;++x) {
+                const v=rgb[3*(y*n+x)]!;
+                sum+=v; peak=Math.max(peak,v);
+            }
+            sums.push(sum/(scale*scale));
+        }
+        return {sums,peak};
+    }
+    try {
+        expect(m.specularAA).toBe(true);
+        const filtered=await energy(1,true), raw=await energy(1,false), reference=await energy(8,false);
+        const error=(s:number[])=>s.reduce((total,x,i)=>total+Math.abs(x/reference.sums[i]!-1),0)/s.length;
+        expect(error(filtered.sums)).toBeLessThan(.2);
+        expect(error(filtered.sums)).toBeLessThan(error(raw.sums)*.4);
+        r.antialiasing=[[0,0],[0,0]];
+        const repeated=await energy(1,true);
+        expect(repeated.peak).toBeCloseTo(filtered.peak,2);
+        r.antialiasing=SpatialResolve.rotated4();
+        const spatial=await energy(1,true);
+        expect(spatial.peak).toBeGreaterThan(filtered.peak*.7);
+        expect(error(spatial.sums)).toBeLessThan(.25);
     } finally { r.dispose(); }
 });

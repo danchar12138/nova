@@ -88,7 +88,7 @@ Footprint footprint(uint32_t n, uint32_t i) {
     return {3, {m - i, m, i + 1}};
 }
 
-template <bool Normal, bool Srgb>
+template <bool Normal, bool Srgb, bool Variance = false>
 void reduceLevel(const uint8_t* src, uint32_t sw, uint32_t sh, uint8_t* dst, uint32_t dw, uint32_t dh) {
     const auto& table = srgbTable();
     const double total = double(sw % 2 ? sw : 2) * (sh % 2 ? sh : 2);
@@ -103,10 +103,20 @@ void reduceLevel(const uint8_t* src, uint32_t sw, uint32_t sh, uint8_t* dst, uin
                     const uint8_t* p = row + i * 4;
                     const double w = double(fx.weight[i]) * fy.weight[j];
                     for (int c = 0; c < 3; ++c) sum[c] += w * (Srgb ? double(table[p[c]]) : double(p[c]));
-                    if constexpr (!Normal) sum[3] += w * p[3];
+                    if constexpr (Variance) {
+                        // E[x²+y²] includes the variance inside every contributing child.
+                        const double u = 2.0 * p[0] - 255.0, v = 2.0 * p[1] - 255.0;
+                        sum[3] += w * (u * u + v * v + p[3] * p[3]);
+                    } else if constexpr (!Normal)
+                        sum[3] += w * p[3];
                 }
             }
             uint8_t* d = dst + (size_t(y) * dw + x) * 4;
+            if constexpr (Variance) {
+                const double u = 2 * sum[0] / total - 255, v = 2 * sum[1] / total - 255;
+                d[3] = static_cast<uint8_t>(
+                    std::lround(std::sqrt(std::clamp(sum[3] / total - u * u - v * v, 0.0, 65025.0))));
+            }
             if constexpr (Normal) {
                 for (int c = 0; c < 3; ++c) sum[c] = sum[c] / (127.5 * total) - 1.0;
                 const double length = std::sqrt(sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]);
@@ -114,9 +124,10 @@ void reduceLevel(const uint8_t* src, uint32_t sw, uint32_t sh, uint8_t* dst, uin
                     const double v = length > 1e-6 ? sum[c] / length : (c == 2 ? 1.0 : 0.0);
                     d[c] = static_cast<uint8_t>(std::lround((v + 1.0) * 127.5));
                 }
-                d[3] = 255;
+                if constexpr (!Variance)
+                    d[3] = 255;
             } else {
-                for (int c = 0; c < 4; ++c) {
+                for (int c = 0; c < (Variance ? 3 : 4); ++c) {
                     const double avg = sum[c] / total;
                     d[c] = Srgb && c < 3 ? linearToSrgb8(static_cast<float>(avg)) : static_cast<uint8_t>(avg + 0.5);
                 }
@@ -125,18 +136,26 @@ void reduceLevel(const uint8_t* src, uint32_t sw, uint32_t sh, uint8_t* dst, uin
     }
 }
 
-std::vector<uint8_t> buildChain(const uint8_t* rgba, uint32_t width, uint32_t height, bool srgb, bool normal, uint32_t* levelCount) {
+std::vector<uint8_t> buildChain(const uint8_t* rgba, uint32_t width, uint32_t height, bool srgb, bool normal,
+                                uint32_t* levelCount, bool variance = false) {
     const uint32_t levels = mipLevelCount(width, height);
     if (levelCount) *levelCount = levels;
     size_t total = 0;
     for (uint32_t w = width, h = height, i = 0; i < levels; ++i, w = std::max(1u, w >> 1), h = std::max(1u, h >> 1)) total += size_t(w) * h * 4;
     std::vector<uint8_t> out(total);
     std::copy_n(rgba, size_t(width) * height * 4, out.begin());
+    if (variance)
+        for (size_t i = 3; i < size_t(width) * height * 4; i += 4) out[i] = 0;
     uint8_t* src = out.data();
     for (uint32_t level = 1; level < levels; ++level) {
         uint8_t* dst = src + size_t(width) * height * 4;
         const uint32_t dw = std::max(1u, width >> 1), dh = std::max(1u, height >> 1);
-        if (normal) reduceLevel<true, false>(src, width, height, dst, dw, dh);
+        if (variance && normal)
+            reduceLevel<true, false, true>(src, width, height, dst, dw, dh);
+        else if (variance)
+            reduceLevel<false, false, true>(src, width, height, dst, dw, dh);
+        else if (normal)
+            reduceLevel<true, false>(src, width, height, dst, dw, dh);
         else if (srgb) reduceLevel<false, true>(src, width, height, dst, dw, dh);
         else reduceLevel<false, false>(src, width, height, dst, dw, dh);
         src = dst;
@@ -279,6 +298,10 @@ std::vector<uint8_t> buildCutoutMipChainRgba8(const uint8_t* rgba, uint32_t widt
 
 std::vector<uint8_t> buildMipChainRgba8(const uint8_t* rgba, uint32_t width, uint32_t height, bool srgb, uint32_t* levelCount) {
     return buildChain(rgba, width, height, srgb, false, levelCount);
+}
+
+std::vector<uint8_t> buildNormalFootprint(const uint8_t* rgba, uint32_t width, uint32_t height, bool normalize) {
+    return buildChain(rgba, width, height, false, normalize, nullptr, true);
 }
 
 std::vector<uint8_t> buildMipChainNormalRgba8(const uint8_t* rgba, uint32_t width, uint32_t height, uint32_t* levelCount) {
