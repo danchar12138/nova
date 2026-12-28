@@ -600,6 +600,7 @@ export class Renderer {
      * 65504 means sky or no guide, zero includes back-facing receivers. Excludes cascaded map occluders.
      * @example
      * const radii = await renderer.sunPenumbra?.readFloats();
+     * @effect 读取太阳阴影降噪前的半影半径，检查最近遮挡距离如何影响软阴影过渡。Inspect the sun shadow penumbra radius from the nearest occluder before SIGMA reconstruction.
      */
     get sunPenumbra(): GpuTexture | null { return this.sigmaSun ? this.hybridTargets?.sunPenumbra ?? null : null; }
     /**

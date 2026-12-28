@@ -54,6 +54,7 @@ export function buildMipChainRgba8(source: Uint8Array, width: number, height: nu
  * `directions` contains tightly packed RG8 levels starting at mip 1 (empty for 1x1).
  * Decode (byte-128)/127 as (varX-varY, 2*covXY) divided by total variance. Neutral is (128,128).
  * `normalize` renormalizes each RGB mip, as in the normal filter. Source bytes stay untouched.
+ * @effect 从切线空间法线贴图逐级计算起伏强度和方向协方差，供自定义着色器重建高光。Compute tangent normal mip covariance and RMS variation for directional highlights in custom shaders.
  * @example
  * const {rgba,directions} = buildNormalFootprint(new Uint8Array([96,128,251,255,160,128,251,255]),2,1);
  */
