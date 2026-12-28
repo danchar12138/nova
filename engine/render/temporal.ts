@@ -47,8 +47,9 @@ export interface TemporalInputs {
      */
     mirrorLayer?: GpuTexture;
     /** Projection shift in current pixels (+right,+down), each in [-0.5,0.5]. A texel samples its center minus this shift.
-     * Point samples use a smooth transition across the central half of each texel interval at native size,
-     * widening to bilinear by 2x enlargement. Use "integrated" for a pixel average (已合成的空间采样),
+     * At native size, nonzero shifts reconstruct smooth gradients at the projected position (four texels and
+     * four bilinear reads). The enclosing colors bound curvature correction. Isolated edges use a compact
+     * transition. Upscaling widens to bilinear by 2x. Use "integrated" for a pixel average (已合成的空间采样),
      * bilinear at all scales. Depth and motion still describe one surface. */
     jitter: readonly [number, number] | "integrated";
     /** Previous sampled rgba16float output. Requires depth and motion. Omit on first frame, discontinuity, camera cut or output resize. */

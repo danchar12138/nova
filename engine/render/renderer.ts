@@ -299,6 +299,8 @@ export class Renderer {
     /** Anti-aliasing (抗锯齿、远景细线、几何覆盖). "taa" uses history, "none" disables it. In raster supply shifts in render
      * pixels (+right,+down, each axis in [-0.5,0.5]) to average linear RGBA before effects and UI.
      * For single-point TAA use {jitter: "halton"} or pass your own [x,y] each frame (自定义时域采样).
+     * To isolate projection shimmer keep history and compare jitter [0,0] against {@link TemporalResolve.jitter}.
+     * Check {@link GraphicsSnapshot.jitterXPx}, {@link GraphicsSnapshot.jitterYPx} and {@link GraphicsSnapshot.taaHistoryBound}.
      * Optional temporalBlend sets the current weight at rest (default 0.1). Lower weights can reduce static
      * shimmer but delay changes and dim sparse details. See {@link TemporalResolve}. Custom TAA needs the built-in
      * resolve, without reference mode, look data, vendor upscaling or frame generation.

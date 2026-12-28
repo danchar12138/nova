@@ -133,13 +133,16 @@ it("standalone stages > temporal motion > jitter distinguishes stationary slats 
     const width = 96, height = 16, set = targets(width, height), view = new RenderSurface();
     const { current, depth, motion } = set, data = new Uint16Array(width * height * 4);
     try {
-        for (const dark of [false, true]) for (const moving of [false, true]) {
+        // A quiet static fence can hide a loss of energy on a moving one-pixel
+        // layer. Check both contrast polarities and fractional velocities.
+        for (const dark of [false, true]) for (const speed of [0, .65, 1, 1.43, 1.95]) {
+            const moving = speed !== 0;
             view.resetHistory();
             const previous = new Float32Array(width);
             let variation = 0, energy = 0, measured = 0;
             for (let frame = 0; frame < 64; frame++) {
                 const jitter = TemporalResolve.jitter(frame);
-                const center = 48 + (moving ? frame % 24 - 12 : 0);
+                const center = 48 + (frame % 24 - 12) * speed;
                 for (let x = 0; x < width; x++) {
                     const dx = x - center - jitter[0];
                     const inside = Math.abs(moving ? dx : dx - 3.7 * Math.round(dx / 3.7)) < .5;
@@ -164,6 +167,7 @@ it("standalone stages > temporal motion > jitter distinguishes stationary slats 
             if (moving) {
                 expect(measured / 32).toBeGreaterThan(.6);
                 expect(energy / 32).toBeLessThan(1.25);
+                expect(energy / 32).toBeGreaterThan(.8);
             } else {
                 expect(variation / (31 * 64)).toBeLessThan(.035);
                 expect(Math.abs(energy * 3.7 / (32 * 64) - 1)).toBeLessThan(.18);

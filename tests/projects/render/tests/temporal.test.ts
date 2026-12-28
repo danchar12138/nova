@@ -163,6 +163,31 @@ it("exact graphics > stationary and translated HDR extrema survive repeated temp
     } finally {taa.dispose();for (const t of [current,a,b,motion,depth]) t.dispose();}
 });
 
+it("exact graphics > fractional projection preserves a linear radiance ramp without ringing into black", async () => {
+    const taa = new TemporalResolve(), width = 24, height = 16;
+    const image = () => createTexture({width,height,format:"rgba16float",usage:TextureUsage.Sampled | TextureUsage.Storage});
+    const current = image(), output = image(), data = new Uint16Array(width*height*4);
+    try {
+        for (let y=0; y<height; y++) for (let x=0; x<width; x++) {
+            const i = 4*(y*width+x);
+            data[i] = 0x3c00 + 32*x; data[i+1] = 0x4000 + 32*y;
+            data[i+2] = x === 12 ? 0x5800 : 0;
+        }
+        current.write(data);
+        for (const jitter of [[.25,-.125],[-.375,.25],[.125,.375],[-.25,-.25]] as const) {
+            taa.dispatch({current,output,jitter});
+            const {pixels} = await output.readFloats("rgb");
+            for (let y=3; y<height-3; y++) for (let x=3; x<width-3; x++) {
+                const i = 3*(y*width+x);
+                if (Math.abs(x-12)>1) expect(pixels[i+2]).toBe(0);
+                if (Math.abs(x-12)<=2) continue;
+                expect(Math.abs(pixels[i]! - (1+(x+jitter[0])/32))).toBeLessThan(.001);
+                expect(Math.abs(pixels[i+1]! - (2+(y+jitter[1])/16))).toBeLessThan(.002);
+            }
+        }
+    } finally { taa.dispose(); current.dispose(); output.dispose(); }
+});
+
 it("exact graphics > current-only reconstruction preserves texels, phase, HDR and image borders without guides", async () => {
     const taa = new TemporalResolve(), width = 13, height = 7;
     const image = (w = width, h = height) => createTexture({ width: w, height: h, format: "rgba16float", usage: TextureUsage.Sampled | TextureUsage.Storage });

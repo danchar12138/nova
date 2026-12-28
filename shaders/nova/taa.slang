@@ -24,6 +24,46 @@ ConstantBuffer<Params> p : register(b0);
 
 float3 toYCoCg(float3 c) { return float3(0.25 * c.r + 0.5 * c.g + 0.25 * c.b, 0.5 * c.r - 0.5 * c.b, -0.25 * c.r + 0.5 * c.g - 0.25 * c.b); }
 
+// At native resolution, snapping the interpolation phase to a texel moves
+// even a linear ramp as the projection jitters. Reconstruct at the true phase
+// with a curvature correction along each axis. Bound it to the four enclosing
+// colors so a negative lobe cannot spread HDR energy into a flat neighbour.
+float3 reconstructNative(Texture2D<float4> image, int2 at, float2 uv)
+{
+    int2 hi = int2(p.size) - 1;
+    int2 sx = int2(sign(p.jitter.x), 0), sy = int2(0, sign(p.jitter.y));
+    float2 f = abs(p.jitter);
+    float3 a = image.Load(int3(at, 0)).rgb;
+    float3 b = image.Load(int3(clamp(at + sx, 0, hi), 0)).rgb;
+    float3 c = image.Load(int3(clamp(at + sy, 0, hi), 0)).rgb;
+    float3 d = image.Load(int3(clamp(at + sx + sy, 0, hi), 0)).rgb;
+    float3 x0 = lerp(a, c, f.y), x1 = lerp(b, d, f.y);
+    float3 y0 = lerp(a, b, f.x), y1 = lerp(c, d, f.x);
+    float2 ox = float2(sx) / float2(p.size), oy = float2(sy) / float2(p.size);
+    float3 xm = image.SampleLevel(p.linearClamp, uv - ox + oy * f.y, 0).rgb;
+    float3 xp = image.SampleLevel(p.linearClamp, uv + 2*ox + oy * f.y, 0).rgb;
+    float3 ym = image.SampleLevel(p.linearClamp, uv - oy + ox * f.x, 0).rgb;
+    float3 yp = image.SampleLevel(p.linearClamp, uv + 2*oy + ox * f.x, 0).rgb;
+    float3 dx = lerp(2*x0 - xm - x1, 2*x1 - x0 - xp, f.x);
+    float3 dy = lerp(2*y0 - ym - y1, 2*y1 - y0 - yp, f.y);
+    float2 k = 0.75 * f * (1.0 - f);
+    // No curvature estimate across the image boundary. Preserve equal
+    // weights at a half-pixel crossing even next to a clamped texel.
+    if (at.x < 2 || at.x >= hi.x-1) k.x = 0;
+    if (at.y < 2 || at.y >= hi.y-1) k.y = 0;
+    float3 value = lerp(x0, x1, f.x) + k.x * dx + k.y * dy;
+    float3 lo = min(min(a,b), min(c,d)), high = max(max(a,b), max(c,d));
+    // An isolated line has equal outer samples. Preserve its compact support
+    // until the wider span carries at least twice the inner contrast (3x on a ramp).
+    float3 innerX = x1 - x0, innerY = y1 - y0;
+    float3 outerX = xp - xm, outerY = yp - ym;
+    float inner = dot(innerX,innerX) + dot(innerY,innerY);
+    float outer = dot(outerX,outerX) + dot(outerY,outerY);
+    float2 edge = smoothstep(0.25, 0.75, f);
+    float3 compact = lerp(lerp(a,b,edge.x), lerp(c,d,edge.x), edge.y);
+    return lerp(compact, clamp(value, lo, high), smoothstep(0.0, 4.0, outer / max(inner, 1e-12)));
+}
+
 // Catmull-Rom filtered history (5 bilinear taps, Jimenez 2016).
 float3 sampleHistory(float2 uv)
 {
@@ -158,18 +198,19 @@ void main(uint3 id : SV_DispatchThreadID)
     float2 uv = (float2(id.xy) + 0.5) / float2(p.size);
     float2 q = uv * float2(p.renderSize) + p.jitter;
     int2 base = clamp(int2(floor(q)), int2(0, 0), int2(p.renderSize) - 1);
-    // Reconstruct point samples with a compact separable kernel. Keep aligned texels exact,
-    // soften the half-pixel crossing and widen to bilinear at 2x to avoid magnifying steps.
-    float2 sampleUV = uv;
-    if ((p.guides & 8u) == 0)
+    float3 current;
+    if (all(p.size == p.renderSize))
+        current = all(p.jitter == 0.0) ? cur.Load(int3(id.xy, 0)).rgb : reconstructNative(cur, int2(id.xy), uv);
+    else
     {
+        // Widen to bilinear at 2x to avoid magnifying steps. Integrated frames
+        // are already centered and need only a change of resolution.
         float2 origin = floor(q - 0.5) + 0.5;
         float2 f = q - origin;
         float2 native = saturate(2.0 * float2(p.renderSize) / float2(p.size) - 1.0);
-        sampleUV = (origin + lerp(f, smoothstep(0.25, 0.75, f), native)) / float2(p.renderSize);
+        float2 sampleUV = (origin + lerp(f, smoothstep(0.25, 0.75, f), native)) / float2(p.renderSize);
+        current = cur.SampleLevel(p.linearClamp, (p.guides & 8u) != 0 ? uv : sampleUV, 0).rgb;
     }
-    float3 current = all(p.size == p.renderSize) && all(p.jitter == 0.0)
-        ? cur.Load(int3(id.xy, 0)).rgb : cur.SampleLevel(p.linearClamp, sampleUV, 0).rgb;
     float trust = 0.0;
     if ((p.guides & 4u) != 0)
     {
