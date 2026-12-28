@@ -345,7 +345,8 @@ export class Renderer {
      * @example renderer.taaDepthRejection = true;
      */
     taaDepthRejection = true;
-    /** Track moving reflections independently of the receiving surface (镜面倒影、运动拖影).
+    /** Track moving reflections independently of the receiving surface.
+     * @effect 减少镜面反射中移动物体的拖影，允许关闭倒影重投影。Track moving reflections on polished metals to reduce ghosting.
      * Native point TAA with ray traced reflections automatically projects the first opaque hit
      * across both mirror planes. Flat metal only (metalness > .95, roughness <= .04, no separate coat).
      * Layered effects and subpixel edges can still shimmer. Disable to compare or supply custom motion
@@ -441,10 +442,11 @@ export class Renderer {
     private hasEye = false;
     private hasGlass = false;
     private mirrorGuide: GpuTexture | null = null;
-    /** Borrowed reflected motion relative to the visible receiver, in previous minus current UV.
-     * @effect 镜面倒影运动重投影。Native point TAA adds this to surface motion for flat smooth metals.
+    /** Read reflected motion relative to the visible receiver in UV units (previous minus current).
+     * @effect 读取镜面倒影相对接收面的运动矢量纹理。Inspect mirror motion separately from surface velocity in native point TAA.
      * Borrow until the next render or resize. RG16F, 4 bytes/render pixel when active, null otherwise.
      * Zero for unsupported hits including blended layers. See {@link TemporalInputs.mirrorMotion}.
+     * See {@link Renderer.taaMirrorMotion} to compare with receiver-only reprojection.
      * @example const guide = renderer.mirrorMotion;
      */
     get mirrorMotion(): GpuTexture | null { return this.mirrorGuide; }

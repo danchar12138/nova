@@ -34,7 +34,9 @@ export interface TemporalInputs {
     /** Sampled rg16float or rg32float at current size. Unjittered previous UV = current UV + motion. Required with history. */
     motion?: GpuTexture;
     /** Optional rg16float or rg32float reflected UV displacement relative to motion for point samples.
-     * Zero outside mirrors. See {@link Renderer.mirrorMotion}. */
+     * @effect 自定义时域抗锯齿叠加反射运动矢量。Add reflected displacement to surface motion during temporal reconstruction.
+     * Zero outside mirrors. See {@link Renderer.mirrorMotion}. Use only with point samples and motion.
+     * @example taa.dispatch({ current, output, jitter, history, depth, motion, mirrorMotion }); */
     mirrorMotion?: GpuTexture;
     /** Projection shift in current pixels (+right,+down), each in [-0.5,0.5]. A texel samples its center minus this shift.
      * Point samples use a smooth transition across the central half of each texel interval at native size,
