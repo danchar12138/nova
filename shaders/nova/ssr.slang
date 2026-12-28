@@ -151,7 +151,9 @@ SsrResult sampleSsr(ByteAddressBuffer table, float2 size, SsrHit hit, float4 pc,
     }
     if (sum.a <= 1e-4) return r;
     float2 edge = saturate((0.5 - abs(puv - 0.5)) * 8.0);
-    r.color = float4(sum.rgb / (sum.a * exposure), edge.x * edge.y * hit.weight * saturate(sum.a));
+    // A valid majority carries the full reconstruction even on steep moving surfaces.
+    // Suppress isolated low-weight taps near disocclusions.
+    r.color = float4(sum.rgb / (sum.a * exposure), edge.x * edge.y * hit.weight * smoothstep(0.0, 0.5, sum.a));
     return r;
 }
 

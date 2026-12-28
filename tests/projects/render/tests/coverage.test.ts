@@ -595,7 +595,19 @@ it("exact graphics > raster reflection samples reduce variance while preserving 
                 const mean = sum[j]! / 12;
                 energy += mean; variance += square[j]! / 12 - mean*mean;
             }
-            return {energy:energy / sum.length, variance:variance / sum.length};
+            // Raster rays have a fixed pixel seed. Check temporal stability separately, then
+            // measure spatial noise along columns parallel to the reflected edge.
+            expect(variance / sum.length).toBeLessThan(1e-7);
+            let spatial = 0;
+            for (let x=0; x<32; x++) {
+                let col = 0, colSquare = 0;
+                for (let y=0; y<32; y++) {
+                    const value = sum[y*32+x]! / 12;
+                    col += value; colSquare += value*value;
+                }
+                spatial += colSquare / 32 - (col / 32)**2;
+            }
+            return {energy:energy / sum.length, variance:spatial / 32};
         }
         const full = await measure(8);
         source.position.x = 1000;

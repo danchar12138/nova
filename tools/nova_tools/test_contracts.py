@@ -376,7 +376,7 @@ print(json.dumps(list(root['commands'])))
         render = self.invoke('api', 'nova.json.render')
         self.assertTrue({'ao', 'ssr', 'gi', 'reference', 'restir', 'virtualTextures', 'virtualGeometry'} <= set(render['script_fields']))
         section = self.invoke('api', prefix + 'ssr')
-        self.assertEqual(set(section['script_fields']), {'source', 'enabled', 'maxDistance', 'maxSteps'})
+        self.assertEqual(set(section['script_fields']), {'source', 'enabled', 'maxDistance', 'maxSteps', 'samples'})
         names = ['ssr.source', 'ao.radius', 'gi.counts', 'reference.maxRadiance', 'virtualTextures.lodBias',
                  'rtShadows', 'restir.candidates', 'virtualGeometry.errorPixels', 'quality']
         paths = [prefix + name for name in names]
