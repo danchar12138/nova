@@ -103,6 +103,13 @@ it("skin field > cold packed meshes enter each modeling operation without a mate
     check(displaceGeometry(source(),{height:{data:Uint8Array.of(255),width:1,height:1},scale:0.1,maxEdge:0.5}));
 });
 
+it("skin field > oblique fillets preserve affine influences under a shared radius", () => {
+    const shape = EditableMesh.extrude([[-1,-1],[1,-1],[.6,1],[-1.3,1]],2);
+    const solid = EditableMesh.fromGeometry(bind(shape.toGeometry()),{polygons:true});
+    solid.bevelEdges("all",{radius:.1},6,"round");
+    check(solid.toGeometry({requireUvArea:true}));
+});
+
 it("skin field > spherical junctions preserve affine weights across strip seams", () => {
     const solid = EditableMesh.fromGeometry(bind(new BoxGeometry(2,2,2)),{polygons:true});
     solid.bevelEdges("all",.3,6,"round");

@@ -52,6 +52,52 @@ describe("selected edge bevel",()=>{
         expect(measure(other)).toBe(before);
     });
 
+    it("keeps a common radius, continuous normals and oriented UVs on oblique corners",()=>{
+        for (const n of [2,3,7]) for (const i of [8,21,27]) {
+            const g = new BoxGeometry(4,4,4), p = g.attributes.position;
+            const a=1.4*Math.sin(i), b=1.4*Math.cos(i*2.1), c=1.4*Math.cos(i*.9);
+            for (let k=0;k<g.vertexCount;k++) {
+                const x=p.getX(k), y=p.getY(k), z=p.getZ(k);
+                p.setXYZ(k,x+y*a+z*b,y+z*c,z);
+            }
+            delete g.attributes.normal;
+            delete g.attributes.tangent;
+            const m = EditableMesh.fromGeometry(g,{polygons:true}), radius=.06;
+            const ids = m.bevelEdges("all",{radius},n,"round");
+            const mesh = m.toGeometry({requireUvArea:true}), {uv,position,normal,vertexId,faceId}=mesh.attributes;
+            const index=mesh.index!.array, normals=new Map<number,Vector3>();
+            for (let j=0;j<mesh.vertexCount;j++) {
+                const id = vertexId.getX(j), d = new Vector3().fromBufferAttribute(normal,j);
+                if (normals.has(id)) expect(d.distanceTo(normals.get(id)!)<2e-5).toBe(true);
+                normals.set(id,d);
+                // The inverse shear gives plane equations independent of the strip solver.
+                const v = new Vector3().fromBufferAttribute(position,j).addScaledVector(d,-radius);
+                expect(Math.abs(v.z)+radius).toBeCloseTo(2,5);
+                expect(Math.abs(v.y-c*v.z)+radius*Math.hypot(1,c)).toBeCloseTo(2,5);
+                expect(Math.abs(v.x-a*v.y+(a*c-b)*v.z)+radius*Math.hypot(1,a,a*c-b)).toBeCloseTo(2,5);
+            }
+            for (let t=0;t<index.length;t+=3) {
+                const x=index[t], y=index[t+1], z=index[t+2];
+                if (faceId.getX(x)<ids[12*n]) continue;
+                const area=(uv.getX(y)-uv.getX(x))*(uv.getY(z)-uv.getY(x))-(uv.getX(z)-uv.getX(x))*(uv.getY(y)-uv.getY(x));
+                const v=(k:number)=>new Vector3().fromBufferAttribute(position,k);
+                const ratio=area/v(y).sub(v(x)).cross(v(z).sub(v(x))).length();
+                expect(ratio>.6 && ratio<1.8).toBe(true);
+            }
+            expect(measure(m)>60).toBe(true);
+        }
+    });
+
+    it("checks radius clearance atomically and supports local three-edge selection",()=>{
+        const m=prism(), before=measure(m);
+        for (const radius of [0,Infinity,-1,NaN]) expect(()=>m.bevelEdges("all",{radius},4,"round")).toThrow("radius");
+        expect(()=>m.bevelEdges("all",{radius:1.1},4,"round")).toThrow();
+        expect(measure(m)).toBe(before);
+        const ids=m.bevelEdges([[0,1],[1,2],[1,5]],{radius:.12},4,"round");
+        expect(ids.length).toBe(28);
+        expect(measure(m)<before).toBe(true);
+    });
+
     it("accepts rotated float32 controls and keeps the spherical UV chart regular",()=>{
         for (const i of [1,7,13]) {
             const g = new BoxGeometry(1,2,3).rotateX(.11*i).rotateY(.53*i);
@@ -66,7 +112,7 @@ describe("selected edge bevel",()=>{
                     (uv.getX(c)-uv.getX(a))*(uv.getY(b)-uv.getY(a)));
                 const p = (v:number)=>new Vector3().fromBufferAttribute(position,v);
                 const ratio = area/p(b).sub(p(a)).cross(p(c).sub(p(a))).length();
-                expect(ratio>.55 && ratio<1.001).toBe(true);
+                expect(Math.abs(ratio-1)<.05).toBe(true);
             }
             expect(measure(m)>5.8).toBe(true);
         }
