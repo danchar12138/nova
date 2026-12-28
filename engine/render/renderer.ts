@@ -343,8 +343,10 @@ export class Renderer {
      * Depth comparisons can increase shimmer on foliage, angled surfaces or rapid
      * camera motion. The default is enabled for point TAA so moving occluders do not
      * smear old coverage into the current frame. Does not apply to spatial averages, vendor upscalers or reference tracing.
-     * Inspect taaDepthBound and taaDepthBytes in {@link Renderer.graphicsSnapshot}. Compare live via
-     * `render.taaDepthRejection`. See {@link TemporalInputs.depthHistory} for custom resolves.
+     * Compare `render.taaDepthRejection` on/off along the same camera path after history warms up.
+     * Read {@link ctl.graphics.get} or {@link Renderer.graphicsSnapshot} for {@link GraphicsSnapshot.taaDepthRequested},
+     * {@link GraphicsSnapshot.taaDepthBound} and {@link GraphicsSnapshot.taaDepthBytes}. Binding alone does not
+     * prove pixel rejection. See {@link TemporalInputs.depthHistory} for custom resolves.
      * @example renderer.taaDepthRejection = true;
      */
     taaDepthRejection = true;
@@ -1577,6 +1579,7 @@ export class Renderer {
             taaHistoryBound: this.history.bound,
             /** Previous depth supplied to point TAA for disocclusion detection. */
             taaDepthBound: this.history.depthBound,
+            /** Requested setting even when the active path cannot consume previous depth. */
             taaDepthRequested: this.depthRequested,
             /** Extra depth payload in bytes, excluding resource alignment and driver metadata. */
             taaDepthBytes: this.history.depthBytes,

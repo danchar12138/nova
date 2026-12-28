@@ -298,7 +298,7 @@ def graph_observations(graphs, words):
                 scope='Presence means the graph declared the pass. timing_status=measured is GPU timestamp evidence. Neither proves pixels changed or reached the display.')
 
 
-def live_graphics(project, words, groups, query):
+def live_graphics(project, words, groups, query, declared=()):
     data = dict(method='graphics.get + graph.get', status='unavailable')
     paths = {}
     for kind in ('shader', 'project'):
@@ -324,7 +324,8 @@ def live_graphics(project, words, groups, query):
         return dict(data, reason=str(exc))
     if not isinstance(graphics, dict):
         return dict(data, reason='no presented renderer')
-    fields = {k: v for k, v in graphics.items() if k.lower() in words or any(
+    # Direct declaration links are exact field names, never graph or source search terms.
+    fields = {k: v for k, v in graphics.items() if k in declared or k.lower() in words or any(
         len(w) >= 3 and k.lower().startswith(w) for w in words)}
     execution = data.get('execution', {})
     state = ('observed' if fields or execution.get('measured_passes', 0) > 0 else
@@ -474,5 +475,6 @@ def evidence(query, result, project, live):
     if 'references' in result:
         report['references'] = result.pop('references')
     if live:
-        report['live'] = live_graphics(project, words, groups, query)
+        declared = result['matches'][0].get('graphics_fields', ()) if result['matches'] else ()
+        report['live'] = live_graphics(project, words, groups, query, declared)
     return report

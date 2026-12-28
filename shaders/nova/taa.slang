@@ -188,6 +188,23 @@ bool supportedPatch(Texture2D<float> depth, int2 center, float z, int radius)
            (columns & 73u) == 73u || (columns & 146u) == 146u;
 }
 
+// A static silhouette can cross a texel center solely because the two
+// projection samples straddle it. Verify both sides along that displacement:
+// the old blocker must still be present and the background already visible.
+bool sharedDepthEdge(int2 at, int2 oldAt, float nearZ, float farZ, float2 motion)
+{
+    float2 phase = p.jitter - p.historyJitter;
+    float2 shift = float2(oldAt - at) + phase - motion * float2(p.renderSize);
+    int2 offset = int2(sign(shift) * step(1e-4, shift * phase));
+    if (all(offset == 0)) return false;
+    int2 hi = int2(p.renderSize) - 1;
+    int2 blocker = clamp(at + offset, int2(0), hi);
+    float current = p.depth.Load(int3(blocker, 0));
+    float previous = p.historyDepth.Load(int3(clamp(oldAt - offset, int2(0), hi), 0));
+    float2 relative = (p.motion.Load(int3(blocker, 0)) - motion) * float2(p.renderSize);
+    return all(abs(relative) <= 1.0 / 64.0) && abs(current - nearZ) <= 0.025 * nearZ && abs(previous - farZ) <= 0.025 * farZ;
+}
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
@@ -322,7 +339,8 @@ void main(uint3 id : SV_DispatchThreadID)
             {
                 // Adjacent support catches a two-texel solid even over sky or with the same
                 // motion as its background. A single isolated depth run cannot prove coverage.
-                if (old > limit && supportedPatch(p.historyDepth, r, old, 1))
+                if (old > limit && supportedPatch(p.historyDepth, r, old, 1) &&
+                    (distinct || !sharedDepthEdge(base, r, old, centerDepth, own)))
                 {
                     // Avoid filtering the occluder back into a newly uncovered native texel.
                     float3 fresh = distinct && all(p.size == p.renderSize) ? cur.Load(int3(base, 0)).rgb : current;

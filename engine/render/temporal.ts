@@ -85,7 +85,10 @@ export interface TemporalInputs {
  * color reads look for isolated nearer samples on opposite sides (3–8 render pixels). They only bound history.
  * Optional depthHistory compares the previous reversed depth at the center's own motion. A nearer
  * patch (>12.5% depth increase, including geometry over sky) can reject history when both frames
- * support adjacent rows or columns of similar depth. At a moving edge with a coherent foreground
+ * support adjacent rows or columns of similar depth. If projection jitter alone can cross the edge,
+ * check for the foreground now and background previously along the sample shift. Relative motion
+ * up to 1/64 render pixel per axis can be indistinguishable from a stationary edge.
+ * At a moving edge with a coherent foreground
  * the center can keep its own motion. This assumes comparable projections and modest axial motion.
  * Sparse lines may still vanish. For same-frame coverage see {@link SpatialResolve}. Transparent layers,
  * sky and thin surfaces can retain history. See {@link Renderer.taaDepthRejection} for the tradeoff.

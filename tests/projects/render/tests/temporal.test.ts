@@ -408,6 +408,7 @@ it("exact graphics > temporal reconstruction matches independent dispatch across
             const snapshot = r.graphicsSnapshot()!;
             expect(snapshot.taaHistoryBound).toBe(useHistory);
             const bound = useHistory && snapshot.pointTemporalBlend !== null;
+            expect(snapshot.taaDepthRequested).toBe(r.taaDepthRejection);
             expect(snapshot.taaDepthBound).toBe(bound);
             expect(snapshot.taaDepthBytes).toBe(bound ? 4 * snapshot.renderWidth * snapshot.renderHeight : 0);
             if (frame >= 19) {
@@ -476,6 +477,7 @@ it("exact graphics > depth rejection recovers newly visible stripes without blur
         r.render(scene, camera); expect(r.graphicsSnapshot()!.taaDepthBound).toBe(true);
         r.taaDepthRejection = false;
         r.render(scene, camera); expect(r.graphicsSnapshot()!.taaDepthBytes).toBe(0);
+        expect(r.graphicsSnapshot()!.taaDepthRequested).toBe(false);
         r.taaDepthRejection = 1 as unknown as boolean;
         expect(() => r.render(scene, camera)).toThrow("taaDepthRejection");
     } finally { r.dispose(); }

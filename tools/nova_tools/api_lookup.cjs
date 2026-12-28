@@ -1041,6 +1041,10 @@ function query(text, index=0) {
     if (matches.length && matches[0].name === phrase && byName.has(phrase)) {
         const types = references(byName.get(phrase).signature).filter(name => name !== phrase && /^[A-Z]/.test(name) && roots.has(name));
         if (types.length) matches[0].related_types = types.slice(0,3);
+        if (input.project) {
+            const fields = outgoingLinks(byName.get(phrase)).filter(name => name.startsWith("GraphicsSnapshot."));
+            if (fields.length) matches[0].graphics_fields = fields.map(name => name.slice("GraphicsSnapshot.".length));
+        }
     }
     if (next_offset !== null) next.page = ["api", ...(input.module ? ["--module", input.module] : []),
         ...(input.members ? ["--members", input.members] : []), ...(raw ? [raw] : []),

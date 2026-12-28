@@ -309,6 +309,23 @@ class SourceEvidenceTests(unittest.TestCase):
             self.assertEqual(live['frame'], 15)
             client.call.assert_any_call('graph.get')
 
+    def test_source_follows_declared_snapshot_fields_only_for_exact_contract(self):
+        from .api_sources import CtlClient
+        with tempfile.TemporaryDirectory() as folder, patch.object(CtlClient, 'connect_project') as connect, patch.dict(os.environ, NOVA_API_MODEL='off'):
+            (Path(folder) / 'nova.json').write_text('{}')
+            client = connect.return_value.__enter__.return_value
+            client.pipe = 'test'
+            snapshot = dict(taaDepthRequested=True, taaDepthBound=False, taaDepthBytes=0)
+            client.call.side_effect = lambda method, *args: {
+                'graph.get': [{'passes': [{'name': 'taaDepthBytes'}]}],
+                'graphics.get': dict(snapshot, taaDepthBytesExtra=123), 'perf.get': {}}[method]
+            with redirect_stdout(io.StringIO()) as out:
+                code = main(SimpleNamespace(rest=['Renderer.taaDepthRejection', '--source', '--project', folder]))
+            self.assertEqual(code, 0, out.getvalue())
+            live = json.loads(out.getvalue())['evidence']['live']
+            self.assertEqual(live['fields'], snapshot)
+            self.assertEqual(live['execution']['status'], 'no-name-match')
+
     def test_missing_graph_method_does_not_hide_graphics(self):
         from .api_sources import CtlClient, CtlError, live_graphics
         with patch.object(CtlClient, 'connect_project') as connect:

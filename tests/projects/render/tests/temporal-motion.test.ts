@@ -48,6 +48,54 @@ it("standalone stages > temporal motion > revealed texture behind narrow solids 
     } finally { previous.dispose(); set.dispose(); }
 });
 
+it("standalone stages > temporal motion > projection jitter straddles a stationary silhouette without exposing a new surface", async () => {
+    const size = 16, n = size*size, set = targets(size,size);
+    const {current,history,output,depth,motion,pass} = set;
+    const previous = createTexture({width:size,height:size,format:"r32float",usage:TextureUsage.Sampled});
+    history.clear([.5,.5,.5,1]);
+    try {
+        for (const vertical of [false,true]) for (const direction of [-1,1]) {
+            const axis = (v: number) => vertical ? [0,v*direction] as const : [v*direction,0] as const;
+            const color = new Uint16Array(n*4), old = new Float32Array(n), now = new Float32Array(n);
+            const velocity = new Float32Array(n*2);
+            for (let i=0; i<n; i++) {
+                const offset = direction*((vertical ? Math.floor(i/size) : i%size)-8);
+                old[i] = offset >= 0 ? .75 : .25;
+                now[i] = offset > 0 ? .75 : .25;
+                if (offset>0) {
+                    color.fill(0x3c00,4*i,4*i+3);
+                    velocity.set(axis(-1/size),2*i);
+                }
+            }
+            current.write(color); depth.write(now); previous.write(old);
+            const center = async () => (await output.readFloats("rgb")).pixels[3*(8*size+8)]!;
+            // A jittered current-only reconstruction can include neighboring colors.
+            const fresh = async (shift: number) => {
+                pass.dispatch({current,depth,motion,output,jitter:axis(shift)});
+                return center();
+            };
+            for (const speed of [0,1/16,1]) for (const shift of [.125,0,-.125]) {
+                motion.write(velocity.map(v => v*speed));
+                pass.dispatch({current,history,depth,motion,output,jitter:axis(shift),depthHistory:{depth:previous,jitter:axis(-shift)}});
+                const value = await center();
+                // Only positive phase can explain the change. A moving blocker
+                // or an incompatible displacement requires fresh background.
+                if (!speed && shift>0) expect(value).toBeGreaterThan(.4);
+                else expect(value).toBe(speed === 1 ? 0 : await fresh(shift));
+            }
+            motion.write(new Float32Array(n*2));
+            // Removing the entire blocker or revealing a previously hidden background
+            // cannot be explained by a change of sampling position.
+            for (const removed of [true,false]) {
+                depth.write(removed ? new Float32Array(n).fill(.25) : now);
+                previous.write(removed ? old : new Float32Array(n).fill(.75));
+                pass.dispatch({current,history,depth,motion,output,jitter:axis(.125),depthHistory:{depth:previous,jitter:axis(-.125)}});
+                expect(await center()).toBe(await fresh(.125));
+            }
+        }
+    } finally { previous.dispose(); set.dispose(); }
+});
+
 it("standalone stages > temporal motion > moving translucent lines and HDR glints without layer velocity preserve energy", async () => {
     const width = 32, height = 32, n = width * height;
     const set = targets(width, height), { current, depth, motion } = set, view = new RenderSurface();
