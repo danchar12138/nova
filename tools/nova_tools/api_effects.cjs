@@ -37,6 +37,7 @@ function create(rows, wordsOf, locationOf, linked) {
         const results = [], spans = query.slice(0,512).split(/[，、,。;；!?！？\n]+/).map(s=>s.trim()).filter(Boolean).slice(0,16);
         const candidates = [];
         let member;
+        const alternatives = [];
         // Alongside each clause, consider the containing sentence. This keeps
         // evidence split across punctuation available for one coherent effect.
         if (spans.length > 1 && spans.length <= 6 && query.length <= 256) spans.push(query);
@@ -77,6 +78,12 @@ function create(rows, wordsOf, locationOf, linked) {
                         (chinese && Math.abs(span.indexOf(p.word)-span.indexOf(pair.word)) < 2))) continue;
                     links.push(pair);
                     if (links.length === 4) break;
+                }
+                // Rank declared outcomes independently of name matching. Keep both
+                // the language-specific description and its full bilingual context.
+                if (row.effect && similarity && spans.length === 1 && (chinese ? span.length >= 8 : tokens.length >= 4)) {
+                    const joint = similarity(span,row.effect);
+                    alternatives.push({row,span,desc,links,context:(joint + context) * 0.5});
                 }
                 if (!links.length || (spans.length > 1 && span === query && links.length < 2)) continue;
                 // A field may be the actual control, input or output of a broader effect.
@@ -127,7 +134,24 @@ function create(rows, wordsOf, locationOf, linked) {
         }
         const related = member && !used.has(member.row.name) && !tied(member)
             ? {row:member.row, ...evidence(member), context:member.context} : null;
-        return {results, primary, related};
+        // Shared nouns can make an unrelated operation look convincing. Mask
+        // aligned terms and check whether the remaining intent still agrees.
+        alternatives.sort((a,b)=>b.context-a.context);
+        let suggestion;
+        const leaderTerms = new Set(alternatives[0]?.links.map(l=>l.word));
+        for (const c of alternatives.slice(0,2)) {
+            // A weaker interpretation must explain something the leader missed.
+            if (c.context < alternatives[0].context - 0.04) break;
+            if (c !== alternatives[0] && c.links.every(l=>leaderTerms.has(l.word))) continue;
+            if (c.context < 0.56 || used.has(c.row.name) || !c.links.length || tied(c)) continue;
+            const focus = parts(c.span,wordsOf).filter(t=>!c.links.some(l=>l.word.includes(t)));
+            if (focus.length < 2) continue;
+            const residual = similarity(focus.join(' '),c.row.effect);
+            if (residual < 0.43) continue;
+            const score = residual + c.context;
+            if (!suggestion || score > suggestion.score) suggestion = {row:c.row,...evidence(c),score};
+        }
+        return {results, primary, related, suggestion};
     };
 }
 module.exports = {create};

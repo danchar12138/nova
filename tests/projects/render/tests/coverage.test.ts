@@ -656,10 +656,11 @@ it("exact graphics > mirror motion preserves stationary receiver detail under mo
     } finally { r.dispose(); }
 });
 
-it("exact graphics > integrated mirror rays keep moving coverage through point TAA and respect forward occlusion", async () => {
+for (const mode of ["raster", "hybrid"] as const)
+it(`exact graphics > integrated mirror rays keep moving coverage through point TAA and respect forward occlusion (${mode})`, async () => {
     if (!SceneAccel.supported) return;
     const r = view(), scene = new Scene(), camera = new OrthographicCamera(-1,1,1,-1,.01,100);
-    r.resize(97,97); camera.position.z = 3; r.antialiasing = "taa";
+    r.mode = mode; r.resize(97,97); camera.position.z = 3; r.antialiasing = "taa";
     r.rayTracedGi = r.rayTracedShadows = r.ssr.enabled = false; r.rayTracedReflections = true;
     const metal = new MeshPhysicalMaterial({color:0xffffff,metalness:1,roughness:0});
     const strip = new Mesh(new PlaneGeometry(1.5/97,3),new MeshBasicMaterial({side:DoubleSide}));
@@ -685,6 +686,10 @@ it("exact graphics > integrated mirror rays keep moving coverage through point T
         }
         expect(r.graphicsSnapshot()!.mirrorLayerBytes).toBe(97*97*8);
         mask.write(new Uint8Array([0,128])); r.reflectionSampleMask = mask; r.render(scene,camera);
+        const budget = r.graphicsSnapshot()!;
+        expect(budget.reflectionSamples).toBe(1);
+        expect(budget.reflectionSampleMask?.bound).toBe(true);
+        expect(budget.reflectionSampleOverrides[0]!.bound).toBe(8);
         const guide = r.mirrorLayer!, {pixels} = await guide.readFloats();
         expect(pixels[4*(48*97+10)+3]).toBe(0);
         expect(pixels[4*(48*97+80)+3]).toBe(5);
@@ -1463,7 +1468,8 @@ it("exact graphics > rough reflections follow a finite strip without flickering 
         const dx = offset*Math.cos(phi);
         for (let x=20; x<77; x++) if (Math.abs(dx+2*(x-48)/97)<width/2) hits[x]! += 1/samples;
     }
-    try {
+    const measure = async (budget: number) => {
+        r.reflectionSamples = budget; r.resetTemporal();
         let error=0, variation=0, count=0, prior: Float32Array | undefined;
         for (let t=0; t<32; t++) {
             r.render(scene,camera);
@@ -1477,9 +1483,16 @@ it("exact graphics > rough reflections follow a finite strip without flickering 
             }
             prior = rgb;
         }
+        expect(r.graphicsSnapshot()!.reflectionSamples).toBe(budget);
         expect(r.graphicsSnapshot()!.reflectionDistanceReconstruction).toBe("nearest5x5");
-        expect(error/count).toBeLessThan(.045);
-        expect(variation/count).toBeLessThan(.03);
+        return {error:error/count,variation:variation/count};
+    };
+    try {
+        const single = await measure(1), multi = await measure(8);
+        expect(single.error).toBeLessThan(.045);
+        expect(single.variation).toBeLessThan(.03);
+        expect(multi.error).toBeLessThan(single.error);
+        expect(multi.variation).toBeLessThan(single.variation);
         r.rayTracedReflections = false; r.render(scene,camera);
         expect(r.graphicsSnapshot()!.reflectionDistanceReconstruction).toBe(null);
         r.rayTracedReflections = true; r.mode = "raster"; r.render(scene,camera);

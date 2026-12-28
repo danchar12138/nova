@@ -353,7 +353,7 @@ export class Renderer {
      * History comparison includes nearby receiver edges in the clipping footprint when reflected hits move together.
      * Layered effects and subpixel edges can still shimmer. Disable to compare or supply custom motion
      * to {@link TemporalResolve}. Inspect {@link Renderer.mirrorMotion} after rendering (4 bytes/render pixel).
-     * Multisampled raster mirrors also expose {@link Renderer.mirrorLayer} (8 additional bytes/render pixel).
+     * Multisampled raster or hybrid mirrors also expose {@link Renderer.mirrorLayer} (8 additional bytes/render pixel).
      * @example renderer.taaMirrorMotion = false;
      */
     taaMirrorMotion = true;
@@ -447,8 +447,8 @@ export class Renderer {
     private mirrorTable: GpuBuffer | null = null;
     private mirrorLayerGuide: GpuTexture | null = null;
     /** Borrowed pixel-centered incoming radiance and ray count before material response, fog and transparency.
-     * @effect 查看光栅镜面倒影的积分结果与逐像素射线预算。Inspect supersampled mirror radiance and ray counts before temporal filtering.
-     * RGBA16F, 8 bytes/render pixel. Null without eligible multisampled raster mirrors and {@link Renderer.mirrorMotion}.
+     * @effect 查看光栅或混合模式下镜面倒影的积分结果与逐像素射线预算。Inspect supersampled mirror radiance and ray counts before temporal filtering.
+     * RGBA16F, 8 bytes/render pixel. Null without eligible multisampled raster or hybrid mirrors and {@link Renderer.mirrorMotion}.
      * Alpha zero outside valid footprints. Borrow until next render or resize. See {@link TemporalInputs.mirrorLayer}.
      * @example const radiance = await renderer.mirrorLayer?.readFloats();
      */
@@ -582,7 +582,7 @@ export class Renderer {
         this.sampleLimit = value;
     }
     private reflectionCount = 1;
-    /** Raster specular reflection samples (光追反射采样) per distinct eligible opaque lobe at a shading point, integer 1..64, default 1.
+    /** Raster and hybrid specular reflection samples (光追反射采样) per distinct eligible opaque lobe at a shading point, integer 1..64, default 1.
      * Smooth mirrors (roughness <= 0.04) distribute extra rays across the local receiver plane to resolve
      * subpixel reflections (镜面细线、倒影锯齿). The shading normal and material stay fixed at the center.
      * Native point TAA with {@link Renderer.taaMirrorMotion} centers multisampled flat metal reflections
@@ -590,11 +590,12 @@ export class Renderer {
      * Use {@link SpatialResolve.rotated4} when the receiver silhouette or its material also needs separate samples.
      * Rougher lobes share one shifted Hammersley set across full spatial samples and perSample projections
      * (空间采样、反射降噪). Shared coverage shades a centroid once. Cost scales with count, spatial shading and
-     * {@link Renderer.reflectionBounces}. Hybrid, PT, hair paths and screen-space reflections are unaffected.
+     * {@link Renderer.reflectionBounces}. Hybrid traces rough surfaces too, so global increases can be costly.
+     * PT, hair paths and screen-space reflections are unaffected.
      * Override per material with {@link Renderer.reflectionSamplesByMaterial}, then scale extra paths with
      * {@link Renderer.reflectionSampleMask}. See {@link GraphicsSnapshot.reflectionSamples}
      * for the submitted default budget. No per-pixel hit guarantee.
-     * @effect 在光栅模式中增加反射射线，减少镜面倒影中细线的闪烁和锯齿。Supersample ray-traced reflections to reduce aliasing and flicker of thin lines in smooth mirrors.
+     * @effect 在光栅或混合模式中增加反射射线，减少镜面倒影中细线的闪烁和锯齿。Supersample ray-traced reflections to reduce aliasing and flicker of thin lines in smooth mirrors.
      * @example renderer.reflectionSamples = 4;
      */
     get reflectionSamples(): number { return this.reflectionCount; }
@@ -603,7 +604,7 @@ export class Renderer {
         if (error) throw new NovaError("NV-RENDER-0001", `render.reflectionSamples ${error}. See nova api nova.json.render.reflectionSamples`);
         this.reflectionCount = count;
     }
-    /** Per-view raster reflection budgets (按材质分配反射采样、湿面降噪). Each entry replaces
+    /** Per-view raster and hybrid reflection budgets (按材质分配反射采样、湿面降噪). Each entry replaces
      * {@link Renderer.reflectionSamples} with 1..64 paths per distinct eligible base or coat lobe at each shading point.
      * Changes apply on render without editing materials. Delete an entry to use the view default again.
      * No savings are guaranteed when one material dominates or neighboring pixels have different budgets.
@@ -614,7 +615,7 @@ export class Renderer {
      * renderer.reflectionSamplesByMaterial.delete(mesh.material);
      */
     readonly reflectionSamplesByMaterial = new Map<Material, number>();
-    /** Screen-space raster reflection sampling mask (局部光追反射采样、重点区域降噪). Borrowed sampled 2D r8unorm,
+    /** Screen-space raster and hybrid reflection sampling mask (局部光追反射采样、重点区域降噪). Borrowed sampled 2D r8unorm,
      * any resolution, nearest mip-0 texel at each render pixel center from top left. A byte w selects
      * 1 + round(w / 255 * (budget - 1)) paths after {@link Renderer.reflectionSamplesByMaterial} or the view default.
      * Black keeps one path, white keeps the full budget. The mask scales sample count only.
@@ -1021,7 +1022,7 @@ export class Renderer {
             { name: "render.raySampleLimit", get: () => this.raySampleLimit, set: (v: number) => { this.raySampleLimit = v; },
                 options: { min: raySampleLimitRule.min, description: "biased realtime ray luminance limit before exposure (cd/m²), 0 disables" } },
             { name: "render.reflectionSamples", get: () => this.reflectionSamples, set: (v: number) => { this.reflectionSamples = v; },
-                options: { min: reflectionSampleRule.min, max: reflectionSampleRule.max, step: 1, description: "raster reflection paths per eligible opaque shading point" } },
+                options: { min: reflectionSampleRule.min, max: reflectionSampleRule.max, step: 1, description: "raster and hybrid reflection paths per eligible opaque lobe" } },
             { name: "render.reflectionBounces", get: () => this.reflectionBounces, set: (v: number) => { this.reflectionBounces = Math.round(v); }, options: { min: 0, max: 16, step: 1, description: "segments of a traced reflection ray through smooth surfaces (mirror on mirror depth)" } },
             { name: "render.pt.bounces", get: () => this.pt.bounces, set: (v: number) => { this.pt.bounces = Math.round(v); }, options: { min: 1, max: 16, step: 1, description: "path tracer bounces after the first surface" } },
             { name: "render.lightCulling", get: () => this.lightCulling, set: (v: string) => {
@@ -1043,7 +1044,7 @@ export class Renderer {
             flag("render.radianceCache", () => this.radianceCache.enabled, (v) => { this.radianceCache.enabled = v; }, "path tracer radiance cache (paths end in a world-space cache instead of being cut off)"),
             flag("render.pt.accumulate", () => this.pt.accumulate, (v) => { this.pt.accumulate = v; }, "path tracer static accumulation"),
             flag("render.frustumCulling", () => this.frustumCulling, (v) => { this.frustumCulling = v; }, "camera frustum culling for visibility and forward draws"),
-            flag("render.taaMirrorMotion", () => this.taaMirrorMotion, (v) => { this.taaMirrorMotion = v; }, "reproject moving mirror reflections, 4 bytes/pixel plus 8 for multisampled raster mirrors"),
+            flag("render.taaMirrorMotion", () => this.taaMirrorMotion, (v) => { this.taaMirrorMotion = v; }, "reproject moving mirror reflections, 4 bytes/pixel plus 8 for multisampled raster or hybrid mirrors"),
             flag("render.taaDepthRejection", () => this.taaDepthRejection, (v) => { this.taaDepthRejection = v; }, "point TAA disocclusion test, 4 extra bytes per render pixel"),
             flag("render.taa", () => this.antialiasing === "taa" || (typeof this.antialiasing === "object" && "jitter" in this.antialiasing), (v) => { this.antialiasing = v ? "taa" : "none"; }, "standalone TAA, setting replaces spatial sampling. See Renderer.antialiasing to combine them"),
         ];
@@ -1483,14 +1484,18 @@ export class Renderer {
             { kind:"mesh", objectId:range.meshId, geometryId:range.geometryId, ...hit };
     }
 
-    private get rasterReflections(): boolean {
-        return this.modeName === "raster" && !this.lookData && this.reflectionsActive && this.hasGeometry;
+    private get supportsReflectionBudget(): boolean {
+        return (this.modeName === "raster" || this.modeName === "hybrid") && !this.lookData;
+    }
+
+    private get budgetedReflections(): boolean {
+        return this.supportsReflectionBudget && this.reflectionsActive && this.hasGeometry;
     }
 
     private collectGraphics(geometryUploadBytes: number, positionHistoryVertices: number, geometryRangeUploadBytes: number) {
         const reference = this.modeName === "reference";
         const vendor = this.upscalerName === "dlss" || this.upscalerName === "fsr";
-        const rasterReflections = this.rasterReflections;
+        const budgetedReflections = this.budgetedReflections;
         const reflectionBudget = new Uint32Array(this.envData.buffer)[23]!;
         const mask = this.reflectionMaskRequest;
         const ao = reference ? null : this.rtaoActive ? "ray" : this.aoActive ? "screen" : null;
@@ -1614,25 +1619,25 @@ export class Renderer {
             rayTracedTransmission: reference ? null : this.transmissionActive,
             /** Project budget, independent of the active rendering path. */
             reflectionSamplesRequested: this.reflectionSamples,
-            /** Requested scene-linear cap per realtime ray sample. Zero disables it. */
             taaMirrorMotion: this.taaMirrorMotion,
             mirrorMotion: this.mirrorGuide !== null,
             mirrorLayerBytes: this.mirrorLayer ? this.renderWidth * this.renderHeight * 8 : 0,
             mirrorMotionBytes: this.mirrorGuide ? this.renderWidth * this.renderHeight * 4 : 0,
+            /** Requested scene-linear cap per realtime ray sample. Zero disables it. */
             raySampleLimitRequested: this.raySampleLimit,
             /** Float32 submitted to realtime shaders, null in reference mode. Does not prove any ray exceeded it. */
             raySampleLimit: reference ? null : this.frameFloats[105]!,
-            /** Default raster paths per distinct eligible opaque reflection lobe, null when inapplicable. */
-            reflectionSamples: rasterReflections ? reflectionBudget & 255 : null,
+            /** Default raster or hybrid paths per distinct eligible opaque reflection lobe, null when inapplicable. */
+            reflectionSamples: budgetedReflections ? reflectionBudget & 255 : null,
             /** {@link Renderer.reflectionSampleMask} resource ID and mip-0 dimensions. Bound reports a submitted
              * descriptor, not sampled values, surviving pixels or paths actually traced. */
             reflectionSampleMask: mask && Object.freeze({texture: String(mask.id), width: mask.width, height: mask.height,
-                bound: rasterReflections && (reflectionBudget >>> 8) === mask.srvIndex + 1}),
+                bound: budgetedReflections && (reflectionBudget >>> 8) === mask.srvIndex + 1}),
             /** {@link Renderer.reflectionSamplesByMaterial} by Material.id. Bound is the submitted budget before culling,
-             * null outside the active raster reflection path or for absent, forward, unlit or ray-only inputs.
+             * null outside active raster or hybrid reflections or for absent, forward, unlit or ray-only inputs.
              * A binding cannot prove a pixel passed roughness, visibility or shader tests. */
             reflectionSampleOverrides: Object.freeze(Array.from(this.reflectionRequests, ([materialId, requested]) =>
-                Object.freeze({ materialId, requested, bound: rasterReflections ? this.reflectionBindings.get(materialId) ?? null : null }))),
+                Object.freeze({ materialId, requested, bound: budgetedReflections ? this.reflectionBindings.get(materialId) ?? null : null }))),
             rayTracedReflections: reference ? null : this.reflectionsActive, rayTracedGi: reference ? null : this.rtGiActive,
             restir: !reference && this.restirDI.ran, ssr: !reference && this.ssrActive,
             /** Previous exposed image bound for screen-space reflection queries. Zero exposure and missed rays yield no hit. */
@@ -2140,7 +2145,7 @@ export class Renderer {
         const hadOverrides = this.sampleMaterialIds.size > 0 || this.reflectionBindings.size > 0;
         this.sampleMaterialIds.clear();
         this.reflectionBindings.clear();
-        const localReflections = this.reflectionRequests.size && this.modeName === "raster" && !this.lookData && this.rayTracedReflections && SceneAccel.supported;
+        const localReflections = this.reflectionRequests.size && this.supportsReflectionBudget && this.rayTracedReflections && SceneAccel.supported;
         const bindReflections = (m: Material) => {
             const samples = this.reflectionRequests.get(m.id);
             if (samples !== undefined && !(m instanceof MeshBasicMaterial)) this.reflectionBindings.set(m.id, samples);
@@ -2593,7 +2598,7 @@ export class Renderer {
         } else {
             this.mirrorGuide?.dispose(); this.mirrorGuide = null;
         }
-        if (this.mirrorGuide && this.rasterReflections && (primary & CAMERA_MIRROR_LAYER)) {
+        if (this.mirrorGuide && this.budgetedReflections && (primary & CAMERA_MIRROR_LAYER)) {
             if (!this.mirrorTable) {
                 this.mirrorLayerGuide ??= createTexture({width:this.renderWidth,height:this.renderHeight,format:"rgba16float",
                     usage:TextureUsage.Sampled | TextureUsage.Storage,name:"nova mirror layer"});
@@ -2606,7 +2611,7 @@ export class Renderer {
         new Uint32Array(this.envData.buffer)[20] = this.hybridLike && this.hasGeometry ? (this.hybridTargets ??= new HybridTargets()).ensure(
             this.renderWidth, this.renderHeight, this.sigmaSun ? f.subarray(92, 95) : null) : 0xffffffff;
         // EnvData.reflectionSamples carries the count and an optional SRV index plus one.
-        const mask = this.rasterReflections ? this.reflectionMaskRequest : null;
+        const mask = this.budgetedReflections ? this.reflectionMaskRequest : null;
         new Uint32Array(this.envData.buffer)[23] = this.reflectionSamples | (mask ? (mask.srvIndex + 1) << 8 : 0);
         if ((this.envBuffer!.sampledTextures[0] ?? null) !== mask) this.envBuffer!.sampledTextures = mask ? [mask] : [];
         new Uint32Array(this.envData.buffer)[18] = this.ssrActive ? this.ssr.reserve() : 0xffffffff;

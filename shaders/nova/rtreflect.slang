@@ -216,12 +216,8 @@ float4 traceReflectionEx(RtScene sc, float3 position, float3 geometricNormal, fl
                     + f.frameIndex * uint2(0x049b11bbu, 0x01976e5fu);
         shift = frac(float2(phase >> 8u) / 16777216.0 + shift * 0.08);
     }
-    uint initial = rng.state;
-    float4 reflected = traceReflectionSample(sc, position, geometricNormal, normal, viewDir, roughness, importance, shift, rng, f, dd, rc, dfg, samp, hitDistance, primary);
-    // Rough directions, stochastic opacity, secondary scattering and sampled lights need reconstruction.
-    exactMirror = roughness <= 0.04 && reflected.a > 0.0 && initial == rng.state;
-    return reflected;
-#else
+#endif
+    exactMirror = roughness <= 0.04;
     // MaterialData.flags: bit 12 selects a view-local count minus one above the UV bits (16..25).
     uint budget = sc.env[0].reflectionSamples;
     uint count = (materialFlags & (1u << 12)) != 0 ? 1u + (materialFlags >> 26) : clamp(budget & 255u, 1u, 64u);
@@ -277,13 +273,16 @@ float4 traceReflectionEx(RtScene sc, float3 position, float3 geometricNormal, fl
             }
         }
         HitInfo candidate;
+        uint initial = rng.state;
         float4 ray = traceReflectionSample(sc, origin, geometricNormal, normal, eye, roughness, importance, u, rng, f, dd, rc, dfg, samp, distance, candidate);
-        if (i == 0) hitDistance = distance;
+        // Bypass denoising only when every path is deterministic. A single
+        // transparent or indirect sample can make a smooth mirror stochastic.
+        exactMirror = exactMirror && ray.a > 0.0 && initial == rng.state;
+        hitDistance = min(hitDistance, distance);
         if (i == count / 2u) primary = candidate;
         sum += ray;
     }
     return float4(sum.rgb / max(1.0, sum.a), sum.a / float(count));
-#endif
 }
 
 float4 traceReflection(RtScene sc, float3 position, float3 geometricNormal, float3 normal, float3 viewDir, float roughness, uint2 pixel, FrameData f,

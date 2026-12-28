@@ -1010,7 +1010,7 @@ function query(text, index=0) {
         // matches cannot claim vocabulary and suppress a better supported effect.
         const visible = matches.filter(m => used.has(m.name));
         const leader = !base.intents && !base.insufficient_evidence && !matches.some(m=>m.via) ? matches[0] : null;
-        const {results, primary, related} = matchEffects(phrase, vectors?.similarity, used, visible.flatMap(m=>m.matched || []), leader?.name);
+        const {results, primary, related, suggestion} = matchEffects(phrase, vectors?.similarity, used, visible.flatMap(m=>m.matched || []), leader?.name);
         const effects = results
             .filter(e=>!base.insufficient_evidence || e.alignment.filter(([x,y])=>x===y).length>=3);
         // Distinct declarations can describe adjacent stages using the same language.
@@ -1023,6 +1023,9 @@ function query(text, index=0) {
                     base.alternatives = [{...card(related.row),via:'effect',alignment:related.alignment,effect:related.effect}];
                 else effects.push({row:related.row,span:related.span,effect:related.effect,alignment:related.alignment});
             }
+        }
+        if (suggestion && !effects.length && !primary && !base.intents && !base.alternatives && !actionWord(phrase) && !matches.some(m=>m.via==='identifier')) {
+            base.alternatives = [{...card(suggestion.row), via:'effect', alignment:suggestion.alignment, effect:suggestion.effect}];
         }
         if (base.alternatives && base.match_type === 'no-match') base.match_type = 'approximate';
         if (effects.length) {

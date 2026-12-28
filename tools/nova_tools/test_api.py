@@ -638,6 +638,19 @@ class TaskDiscoveryTests(unittest.TestCase):
                         self.assertTrue(hit['alignment'])
                         self.assertTrue(all(x in text.lower() and y in hit['effect'].lower() for x,y in hit['alignment']))
 
+    def test_partial_effect_requires_support_beyond_shared_terms(self):
+        from .api_discovery import discover_content
+        result = discover_content(b'bring a group of sound sources up gradually', '<inline>', cmd_api.typescript_lookup)
+        self.assertIn('AudioBus.fade', result['next']['expand'])
+        item, = result['items']
+        self.assertEqual(item['status'], 'approximate')
+        self.assertFalse(item['implementation'])
+        self.assertTrue(item['suggestions'][0]['alignment'])
+        for text, unrelated in [('stop sound playback', 'reloadAsset'),
+                                ('声音分组在一段时间内渐渐安静下来', 'AudioSystem.reverbZone')]:
+            result = discover_content(text.encode(), '<inline>', cmd_api.typescript_lookup)
+            self.assertNotIn(unrelated, result['next'].get('expand', []))
+
     def test_discovery_keeps_actionable_members_and_resolved_inline_links(self):
         from .api_discovery import discover_content
         result = discover_content(b'can I reuse the variance data behind specular antialiasing', '<inline>', cmd_api.typescript_lookup)
