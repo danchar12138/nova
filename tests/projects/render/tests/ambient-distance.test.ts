@@ -130,3 +130,21 @@ it("ambient visibility > bent normals match the surface under lens shift and tem
         expect(Math.max(...rows)).toBeLessThan(0.001);
     } finally { renderer.dispose(); }
 });
+
+it("ambient visibility > hybrid GI owns occlusion only while its cache is active", () => {
+    const r = new Renderer({ width: 64, height: 64, present: false, upscaler: "off" });
+    const scene = new Scene(), camera = new PerspectiveCamera(36, 1, .01, 20);
+    camera.position.z = 3;
+    scene.add(new Mesh(new PlaneGeometry(4, 4), new MeshPhysicalMaterial()));
+    r.mode = "hybrid"; r.ao.enabled = true;
+    try {
+        for (const [gi, cache, path] of [[true,true,null], [true,false,"screen"], [false,true,"ray"], [true,true,null]] as const) {
+            r.rayTracedGi = gi; r.radianceCache.enabled = cache;
+            r.render(scene, camera);
+            const frame = r.graphicsSnapshot()!;
+            expect(frame.aoRequested).toBe(true);
+            expect(frame.aoIntegrated).toBe(gi && cache);
+            expect(frame.ao).toBe(path);
+        }
+    } finally { r.dispose(); }
+});

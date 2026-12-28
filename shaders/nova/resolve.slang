@@ -191,11 +191,6 @@ float ambientVisibility(uint2 pixel, uint frameIndex, float3 position, float3 no
         aoValue = blocked ? 0.0 : 1.0;
     }
 #endif
-#ifdef NOVA_RT
-    // With the radiance cache the indirect light of the ray traced GI already carries its own occlusion; screen space AO on top would count it twice.
-    if (rtGiOn() && !pathTracingOn() && makeRcView().capacity != 0u)
-        aoValue = 2.0;
-#endif
     return aoValue;
 }
 
@@ -334,6 +329,16 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
     axialDepth = 0;
     velocity = 0;
     uint hy = hybridTableOf();
+    bool sigma = false;
+#ifndef NOVA_RASTER
+    if (hy != kInvalid) sigma = hybridSlot(hy, kHybridPenumbra) != kInvalid;
+    if (sigma)
+    {
+        // Early returns (sky, unlit, custom shading) must not inherit a prior receiver.
+        hybridUav(hy, kHybridPenumbra)[id.xy] = float4(65504, 0, 0, 0);
+        hybridUav(hy, kHybridSun)[id.xy] = 0;
+    }
+#endif
 #ifdef NOVA_TRACE_ACCUM
     if (hairTraceOn() || skinTraceOn())
         hairHistoryTexture()[uint2(((p.flags & 1024u) != 0 ? renderSize().x : 0u) + id.x, id.y)] = float4(0, 0, 0, 0);   // pixels that are not hair leave no history
@@ -554,7 +559,7 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
     }
     float4 reflection = float4(0, 0, 0, 0);
     LocalShadowSet lightShadow = emptyShadowSet();
-    float sunRay = -1.0;
+    float sunRay = -1.0, penumbra = 65504.0, mapVisibility = 1.0;
     float reflectionDistance = 1e4;
 #ifdef NOVA_RT
     if ((p.flags & 12u) != 0)
@@ -574,15 +579,16 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
             {
                 // A fibre does not shadow itself: the ray starts outside its cylinder (nova/rtscene hairRayOrigin).
                 float3 hairOrigin = hairRayOrigin(position, s.tangent, s.modelParams.w, f.sunDirection.xyz);
-                sunRay = traceSunShadow(shadowScene, hairOrigin, normalize(hairOrigin - position), id.xy, f, projection.x);
+                sunRay = traceSunShadowSample(shadowScene, hairOrigin, normalize(hairOrigin - position), id.xy, f, penumbra, projection.x);
             }
             else
-                sunRay = traceSunShadow(shadowScene, position, sunOffsetNormal(s, f.sunDirection.xyz), id.xy, f, projection.x);
+                sunRay = traceSunShadowSample(shadowScene, position, sunOffsetNormal(s, f.sunDirection.xyz), id.xy, f, penumbra, projection.x);
             // Casters outside the acceleration structure (Mesh.traced = false: vegetation) are only in the cascaded shadow maps, which then
             // hold nothing else (ShadowData is empty when the maps are off): the sun is visible when both agree.
             ShadowData sd = p.shadow[0];
-            if (sunRay > 0.0 && sd.count != 0)
-                sunRay *= sunShadowLite(p.shadow, position, sunOffsetNormal(s, f.sunDirection.xyz), -mul(f.view, float4(position, 1.0)).z, float2(id.xy), f.frameIndex);
+            if ((sigma || sunRay > 0.0) && sd.count != 0)
+                mapVisibility = sunShadowLite(p.shadow, position, sunOffsetNormal(s, f.sunDirection.xyz), -mul(f.view, float4(position, 1.0)).z, float2(id.xy), f.frameIndex);
+            sunRay *= mapVisibility;
         }
     }
 #ifndef NOVA_NO_RT_REFLECTIONS
@@ -716,8 +722,14 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
             }
         }
 #endif
+        bool separateSun = sigma && sunRay >= 0.0 && !sssSkin && !hairTraced;
         HybridShading hs = shadeSurfaceHybrid(s, viewDir, position, (ss.instanceFlags & kInstanceReceiveShadow) != 0, id.xy, f, res, reflection, lightShadow,
-                                              sunRay, true, restirDiffuse, restirSpecular, giSample);
+                                              sunRay, true, restirDiffuse, restirSpecular, giSample, separateSun);
+        if (separateSun)
+        {
+            hybridUav(hy, kHybridPenumbra)[id.xy] = float4(penumbra, 0, 0, 0);
+            hybridUav(hy, kHybridSun)[id.xy] = float4(hs.sun * mapVisibility, 0);
+        }
         if (causticMapPossible() && hs.diffuseAlbedo.x + hs.diffuseAlbedo.y + hs.diffuseAlbedo.z > 1e-4)
         {
             // Caustics (nova/caustic): light that mirrors and glass bring to this surface; crisp, like the traced sun (the map is averaged over frames already).
@@ -794,7 +806,7 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
         hybridUav(hy, kHybridSpecularFactor)[id.xy] = float4(specularFactor, 0);
         hybridUav(hy, kHybridEmission)[id.xy] = float4((hs.emission + nrdExcess(specular, specularFactor)) * exposure, 0);
         hybridUav(hy, kHybridGuideNormal)[id.xy] = float4(s.normal, guideRoughness);
-        radiance = float4((diffuse + specular + hs.emission) * exposure, 1.0);
+        radiance = float4((diffuse + specular + hs.emission + hs.sun * sunRay) * exposure, 1.0);
         return;
     }
 #endif

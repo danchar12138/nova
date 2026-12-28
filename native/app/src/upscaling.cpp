@@ -269,10 +269,12 @@ void Upscaling::registerWith(gpu::Gpu& gpu) {
         call.result.status = gpu::NativeResult::Status::ReturnedOk;
     });
     gpu.registerNative("nrd.denoise", [report, &gpu](const gpu::NativeCall& call) {
-        // textures: motion, normal+roughness, view z, diffuse in, specular in, diffuse out, specular out.
-        // values: width, height, frame index, reset, frame ms, jitter (2), previous jitter (2), world->view, previous world->view, view->clip, previous view->clip.
-        if (!call.values || call.values->size() < 73 || call.textures.size() < 7 ||
-            std::any_of(call.textures.begin(), call.textures.begin() + 7, [](const auto& t) { return !t; })) {
+        // textures: motion, normal+roughness, view z, diffuse in, specular in, diffuse out, specular out, optional
+        // penumbra and shadow history. values: width, height, frame index, reset, frame ms, jitter (2), previous jitter
+        // (2), world->view, previous world->view, view->clip, previous view->clip, optional world direction to the sun.
+        const bool sigma = call.textures.size() == 9;
+        if (!call.values || call.values->size() < (sigma ? 76u : 73u) || (!sigma && call.textures.size() != 7) ||
+            std::any_of(call.textures.begin(), call.textures.end(), [](const auto& t) { return !t; })) {
             return report("nrd", call, makeError(err::RENDER_4, "incomplete denoiser inputs"));
         }
         // The diffuse output lives for exactly one view and resolution, including queued frames.
@@ -282,7 +284,7 @@ void Upscaling::registerWith(gpu::Gpu& gpu) {
         if (!*history) {
             if (!gpu.rhiDevice())
                 return report("nrd", call, makeError(err::RENDER_4, "missing RHI device"));
-            auto created = render::Nrd::create(*gpu.rhiDevice());
+            auto created = render::Nrd::create(*gpu.rhiDevice(), sigma);
             if (!created) {
                 report("nrd", call, created.error());
                 return;
@@ -298,6 +300,11 @@ void Upscaling::registerWith(gpu::Gpu& gpu) {
         in.specularIn = call.textures[4];
         in.diffuseOut = call.textures[5];
         in.specularOut = call.textures[6];
+        if (sigma) {
+            in.penumbra = call.textures[7];
+            in.shadow = call.textures[8];
+            for (int i = 0; i < 3; ++i) in.toSun[i] = static_cast<float>(v[73 + i]);
+        }
         in.width = static_cast<uint32_t>(v[0]);
         in.height = static_cast<uint32_t>(v[1]);
         in.frameIndex = static_cast<uint32_t>(v[2]);
@@ -314,11 +321,18 @@ void Upscaling::registerWith(gpu::Gpu& gpu) {
             in.viewToClipPrev[i] = static_cast<float>(v[57 + i]);
         }
         call.declareOutputs({5, 6});
+        if (sigma)
+            call.declareOutputs({8});
         if (auto r = std::static_pointer_cast<render::Nrd>(*history)->denoise(call.cmd, in); !r)
             return report("nrd", call, r.error());
         call.result.status = gpu::NativeResult::Status::ReturnedOk;
         call.result.outputs = {5, 6};
         call.result.inputs = {0, 1, 2, 3, 4};
+        if (sigma) {
+            call.result.inputs.push_back(7);
+            call.result.inputs.push_back(8);  // SIGMA reads the previous stabilized shadow before replacing it.
+            call.result.outputs.push_back(8);
+        }
     });
     gpu.registerNative("fsr.frame", [this, report](const gpu::NativeCall& call) {
         render::FrameInputs in;

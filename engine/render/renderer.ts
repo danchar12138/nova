@@ -478,6 +478,7 @@ export class Renderer {
     private readonly postResources = new PostResources();
     private postResult: GpuTexture | null = null;
     private aoActive = false;
+    private aoIntegrated = false;
     private reflectionsActive = false;
     /** Sun shadows come from rays in the resolve pass instead of the shadow maps (set in prepare, needs ray tracing hardware). */
     private rtSun = false;
@@ -490,6 +491,7 @@ export class Renderer {
     private get receiverMaps(): DirectionalShadowMaps { return this.fullPasses.length ? this.fullSunMaps! : this.shadows; }
     private contactShadows = false;
     private sunRayActive = false;
+    private sigmaSun = false;
     private traceActive = false;
     /** The fog traces rays this frame (sun and local light visibility, per-pixel fog diagnostic): the acceleration structure is kept up to date for it. */
     private fogRayActive = false;
@@ -959,7 +961,7 @@ export class Renderer {
             }, options: { description: "local light lookup: auto | clustered | off (plain loop over every light)" } },
             flag("render.autoExposure", () => this.autoExposure, (v) => { this.autoExposure = v; }, "automatic exposure"),
             flag("render.gi", () => this.giState?.enabled ?? GlobalIllumination.initialEnabled(), (v) => { this.gi.enabled = v; }, "DDGI probe global illumination"),
-            flag("render.ao", () => this.aoState?.enabled ?? extra["ao"]?.enabled ?? true, (v) => { this.ao.enabled = v; }, "ambient occlusion (GTAO)"),
+            flag("render.ao", () => this.aoState?.enabled ?? extra["ao"]?.enabled ?? true, (v) => { this.ao.enabled = v; }, "ambient occlusion (screen or ray, integrated with cached hybrid GI)"),
             flag("render.ssr", () => this.ssr.enabled, (v) => { this.ssr.enabled = v; }, "screen space reflections (fallback)"),
             flag("render.fog", () => this.fogState?.enabled ?? false, (v) => { this.fog.enabled = v; }, "volumetric fog"),
             flag("render.rtShadows", () => this.rayTracedShadows, (v) => { this.rayTracedShadows = v; }, "ray traced sun and local shadows"),
@@ -1422,6 +1424,8 @@ export class Renderer {
             aoRequested: this.ao.enabled,
             /** Separate visibility path submitted. A submission need not affect every pixel or the final image. */
             ao,
+            /** Hybrid GI already accounts for occlusion through the radiance cache. No separate AO pass is needed. */
+            aoIntegrated: this.aoIntegrated,
             /** Actual float32 input to the separate visibility pass. */
             aoRadiusMeters: ao ? Math.fround(this.ao.radius) : null,
             /** Requested budget in MB. Zero selects automatic sizing. See {@link Renderer.vramBudget}. */
@@ -1498,6 +1502,8 @@ export class Renderer {
             rayTracingSupported: SceneAccel.supported, reference,
             /** Sun ray path, null in reference mode. Maps can supplement rays for untraced casters. See {@link GraphicsSnapshot.shadowMaps}. */
             rayTracedShadows: reference ? null : this.sunRayActive,
+            /** Dedicated solar reconstruction for eligible hybrid receivers. Excludes traced hair and screen SSS. Null for raw rays, maps, debug and external reconstruction. */
+            sunShadowReconstruction: this.sigmaSun ? "sigma" : null,
             /** Uploaded half-angle of the directional light, in radians. Null without a sun. See {@link DirectionalLight.angularSize}. */
             sunAngularRadius: this.frameFloats[99] ? this.frameFloats[95]! : null,
             /** Directional depth sets retained for the full scene, untraced casters or one idle render. Logical depthBytes exclude driver padding.
@@ -2456,8 +2462,10 @@ export class Renderer {
         new Uint32Array(this.envData.buffer)[26] = this.hybridLike ? this.radianceCache.tableIndex : 0xffffffff;
         new Uint32Array(this.envData.buffer)[30] = this.causticWanted ? this.caustics.tableIndex : 0xffffffff;
         new Uint32Array(this.envData.buffer)[27] = Math.max(0, Math.min(16, Math.floor(this.reflectionBounces)));
-        new Uint32Array(this.envData.buffer)[20] = this.hybridLike && this.hasGeometry ? (this.hybridTargets ??= new HybridTargets()).ensure(this.renderWidth, this.renderHeight) : 0xffffffff;
         this.prepareRayPasses(primary);
+        this.sigmaSun = this.modeName === "hybrid" && this.hasGeometry && this.sunRayActive && !this.rayReconstruction && f[95]! > 0 && !this.debugView && !this.lookData;
+        new Uint32Array(this.envData.buffer)[20] = this.hybridLike && this.hasGeometry ? (this.hybridTargets ??= new HybridTargets()).ensure(
+            this.renderWidth, this.renderHeight, this.sigmaSun ? f.subarray(92, 95) : null) : 0xffffffff;
         // EnvData.reflectionSamples carries the count and an optional SRV index plus one.
         const mask = this.rasterReflections ? this.reflectionMaskRequest : null;
         new Uint32Array(this.envData.buffer)[23] = this.reflectionSamples | (mask ? (mask.srvIndex + 1) << 8 : 0);
@@ -2745,12 +2753,13 @@ export class Renderer {
 
     private runAo(): void {
         this.aoActive = false;
+        this.aoIntegrated = this.modeName === "hybrid" && this.rtGiActive && this.rcActive;
         if (this.ssrActive && !this.currentSsr) this.ssr.build(this.depth);
         if (this.modeName === "reference" || !this.hasGeometry || !this.perspective) return;
         const contact = this.contactShadows;
-        const screenAo = this.ao.enabled && !this.rtaoActive;
+        const screenAo = this.ao.enabled && !this.rtaoActive && !this.aoIntegrated;
         if (!screenAo && !contact) return;
-        // Hybrid mode traces its occlusion (the resolve pass); the screen space version then only serves the contact shadows.
+        // Contact shadows still consume linear depth even when GI or ray AO provides visibility.
         this.ao.run(this.depth, this.frameBuffer!, [this.renderWidth, this.renderHeight], this.depthProjection, this.frameIndex, screenAo);
         this.aoActive = screenAo;
     }

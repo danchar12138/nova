@@ -13,7 +13,7 @@ namespace nova::render {
 
 namespace {
 
-constexpr nrd::Identifier kReblur = 1;
+constexpr nrd::Identifier kReblur = 1, kSigma = 2;
 
 nvrhi::Format toNvrhi(nrd::Format f) {
     using F = nrd::Format;
@@ -83,17 +83,20 @@ struct Nrd::Impl {
     nvrhi::BufferHandle constants;
     std::vector<nvrhi::TextureHandle> permanent, transient;
     uint32_t poolWidth = 0, poolHeight = 0;
+    bool hasSigma = false;
     uint32_t lastFrameIndex = ~0u;
 
     ~Impl() {
         if (instance) nrd::DestroyInstance(*instance);
     }
 
-    Result<void> init() {
-        nrd::DenoiserDesc denoiser{kReblur, nrd::Denoiser::REBLUR_DIFFUSE_SPECULAR};
+    Result<void> init(bool sigma) {
+        hasSigma = sigma;
+        nrd::DenoiserDesc denoisers[] = {{kReblur, nrd::Denoiser::REBLUR_DIFFUSE_SPECULAR},
+                                         {kSigma, nrd::Denoiser::SIGMA_SHADOW}};
         nrd::InstanceCreationDesc create{};
-        create.denoisers = &denoiser;
-        create.denoisersNum = 1;
+        create.denoisers = denoisers;
+        create.denoisersNum = sigma ? 2 : 1;
         if (nrd::Result r = nrd::CreateInstance(create, instance); r != nrd::Result::SUCCESS) {
             return makeError(err::RENDER_4, std::format("nrd::CreateInstance failed ({})", static_cast<int>(r)));
         }
@@ -169,9 +172,10 @@ struct Nrd::Impl {
 Nrd::Nrd(rhi::Device& device) : impl_(std::make_unique<Impl>()) { impl_->device = &device; }
 Nrd::~Nrd() = default;
 
-Result<std::unique_ptr<Nrd>> Nrd::create(rhi::Device& device) {
+Result<std::unique_ptr<Nrd>> Nrd::create(rhi::Device& device, bool sigma) {
     std::unique_ptr<Nrd> self(new Nrd(device));
-    if (auto r = self->impl_->init(); !r) return r.error();
+    if (auto r = self->impl_->init(sigma); !r)
+        return r.error();
     return self;
 }
 
@@ -180,6 +184,9 @@ Result<void> Nrd::denoise(nvrhi::ICommandList* cmd, const NrdFrame& in) {
     if (!in.motion || !in.normalRoughness || !in.viewZ || !in.diffuseIn || !in.specularIn || !in.diffuseOut || !in.specularOut || in.width == 0 || in.height == 0) {
         return makeError(err::RENDER_4, "NRD needs motion, normal/roughness, view z, the noisy diffuse and specular signals and their outputs");
     }
+    const bool sigma = in.penumbra && in.shadow;
+    if (sigma != d.hasSigma)
+        return makeError(err::RENDER_4, "NRD shadow layout changed without replacing the view history");
     bool reset = in.reset || in.frameIndex != d.lastFrameIndex + 1u;
     if (d.poolWidth != in.width || d.poolHeight != in.height) {
         if (d.poolWidth)
@@ -215,14 +222,28 @@ Result<void> Nrd::denoise(nvrhi::ICommandList* cmd, const NrdFrame& in) {
     }
     const nrd::DispatchDesc* dispatches = nullptr;
     uint32_t dispatchCount = 0;
-    const nrd::Identifier ids[] = {kReblur};
-    if (nrd::Result r = nrd::GetComputeDispatches(*d.instance, ids, 1, dispatches, dispatchCount); r != nrd::Result::SUCCESS) {
+    if (sigma) {
+        nrd::SigmaSettings shadow{};
+        std::memcpy(shadow.lightDirection, in.toSun, sizeof(in.toSun));
+        shadow.maxStabilizedFrameNum =
+            std::min(nrd::SIGMA_MAX_HISTORY_FRAME_NUM,
+                     nrd::GetMaxAccumulatedFrameNum(0.08f, 1000.f / std::max(1.f, in.frameMs)));
+        if (nrd::SetDenoiserSettings(*d.instance, kSigma, &shadow) != nrd::Result::SUCCESS)
+            return makeError(err::RENDER_4, "NRD rejected SIGMA sun settings");
+    }
+    const nrd::Identifier ids[] = {kReblur, kSigma};
+    if (nrd::Result r = nrd::GetComputeDispatches(*d.instance, ids, sigma ? 2 : 1, dispatches, dispatchCount);
+        r != nrd::Result::SUCCESS) {
         return makeError(err::RENDER_4, std::format("nrd::GetComputeDispatches failed ({})", static_cast<int>(r)));
     }
 
     auto external = [&](nrd::ResourceType type) -> nvrhi::ITexture* {
         using T = nrd::ResourceType;
         switch (type) {
+            case T::IN_PENUMBRA:
+                return in.penumbra;
+            case T::OUT_SHADOW_TRANSLUCENCY:
+                return in.shadow;
             case T::IN_MV: return in.motion;
             case T::IN_NORMAL_ROUGHNESS: return in.normalRoughness;
             case T::IN_VIEWZ: return in.viewZ;

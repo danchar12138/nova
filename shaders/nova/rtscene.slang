@@ -173,7 +173,7 @@ bool traceClosest(RtScene sc, float3 origin, float3 dir, float tMax, inout Rng r
 }
 
 /// True when a ray from `origin` hits an instance whose mask bit is in `mask` before `tMax` (bit 0: every instance, bit 1: instances that cast shadows).
-bool occludedMask(RtScene sc, float3 origin, float3 dir, float tMax, uint mask, inout Rng rng)
+bool occludedMask(RtScene sc, float3 origin, float3 dir, float tMax, uint mask, inout Rng rng, out float blocker)
 {
     RaytracingAccelerationStructure tlas = sc.tlas;
     RayDesc ray;
@@ -191,7 +191,15 @@ bool occludedMask(RtScene sc, float3 origin, float3 dir, float tMax, uint mask, 
                 q.CommitNonOpaqueTriangleHit();
         }
     }
-    return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+    bool blocked = q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+    blocker = blocked ? q.CommittedRayT() : tMax;
+    return blocked;
+}
+
+bool occludedMask(RtScene sc, float3 origin, float3 dir, float tMax, uint mask, inout Rng rng)
+{
+    float unused;
+    return occludedMask(sc, origin, dir, tMax, mask, rng, unused);
 }
 
 bool occluded(RtScene sc, float3 origin, float3 dir, float tMax, inout Rng rng)

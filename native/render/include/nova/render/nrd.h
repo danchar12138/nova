@@ -1,9 +1,9 @@
 #pragma once
 
-// NVIDIA Real-Time Denoisers: REBLUR for the diffuse and specular signals of the hybrid renderer. NRD hands out compute
-// dispatches (DXIL pipelines, resource lists, constants); this wrapper turns them into NVRHI pipelines and records them
-// (no NRI). Runs on the render thread. The signals are demodulated by the caller (radiance / albedo), the hit distance
-// is normalised with the NRD parameters (see nova/hybrid.slang).
+// NVIDIA Real-Time Denoisers: SIGMA for sun visibility, REBLUR for the diffuse and specular signals of the hybrid
+// renderer. NRD hands out compute dispatches (DXIL pipelines, resource lists, constants); this wrapper turns them into
+// NVRHI pipelines and records them (no NRI). Runs on the render thread. The signals are demodulated by the caller
+// (radiance / albedo), the hit distance is normalised with the NRD parameters (see nova/hybrid.slang).
 
 #include <nvrhi/nvrhi.h>
 
@@ -22,6 +22,9 @@ struct NrdFrame {
     nvrhi::ITexture* specularIn = nullptr;       // rgba16f: demodulated specular radiance, w normalised hit distance
     nvrhi::ITexture* diffuseOut = nullptr;       // same layout as the inputs
     nvrhi::ITexture* specularOut = nullptr;
+    nvrhi::ITexture* penumbra = nullptr;
+    nvrhi::ITexture* shadow = nullptr;
+    float toSun[3] = {};
     uint32_t width = 0, height = 0;
     float worldToView[16] = {}, worldToViewPrev[16] = {};   // column-major, vector is a column
     float viewToClip[16] = {}, viewToClipPrev[16] = {};     // not jittered
@@ -33,7 +36,7 @@ struct NrdFrame {
 
 class Nrd {
 public:
-    static Result<std::unique_ptr<Nrd>> create(rhi::Device& device);
+    static Result<std::unique_ptr<Nrd>> create(rhi::Device& device, bool sigma);
     ~Nrd();
     Nrd(const Nrd&) = delete;
     Nrd& operator=(const Nrd&) = delete;

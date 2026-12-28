@@ -14,6 +14,9 @@ struct Params
     DescriptorHandle<RWTexture2D<float4>> output;
     uint2 size;
     uint applyExposure;
+    uint sigma;
+    DescriptorHandle<Texture2D<float4>> sun;
+    DescriptorHandle<Texture2D<float4>> shadow;
     DescriptorHandle<StructuredBuffer<FrameData>> frame;
     DescriptorHandle<StructuredBuffer<float4>> exposureState;
 };
@@ -30,5 +33,11 @@ void main(uint3 id : SV_DispatchThreadID)
     float3 d = nrdYCoCgToLinear(p.diffuse.Load(int3(id.xy, 0)).xyz) * p.diffuseFactor.Load(int3(id.xy, 0)).rgb;
     float3 s = nrdYCoCgToLinear(p.specular.Load(int3(id.xy, 0)).xyz) * p.specularFactor.Load(int3(id.xy, 0)).rgb;
     float exposure = p.applyExposure != 0 ? sceneExposure(p.frame[0], p.exposureState) : 1.0;
-    p.output[id.xy] = float4((d + s) * exposure + p.emission.Load(int3(id.xy, 0)).rgb, 1.0);
+    float3 direct = 0;
+    if (p.sigma != 0)
+    {
+        float visibility = p.shadow.Load(int3(id.xy, 0)).x;
+        direct = p.sun.Load(int3(id.xy, 0)).rgb * (visibility * visibility);
+    }
+    p.output[id.xy] = float4((d + s + direct) * exposure + p.emission.Load(int3(id.xy, 0)).rgb, 1.0);
 }

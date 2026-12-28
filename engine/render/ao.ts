@@ -10,7 +10,7 @@ import {
 
 /**
  * Ambient occlusion for {@link Renderer.ao} or a project-owned depth texture via {@link AmbientOcclusion.fromLinearDepth}.
- * The renderer selects screen-space or traced visibility. A custom dispatch is explicit, independent of enabled and intensity.
+ * The renderer selects screen-space or traced visibility, skipping both when hybrid GI already supplies occlusion (GraphicsSnapshot.aoIntegrated). A custom dispatch is explicit, independent of enabled and intensity.
  *
  * @effect 附近表面挡住环境光时，凹槽和接触处变暗。Darken creases and contact areas where nearby surfaces block ambient light.
  * @example

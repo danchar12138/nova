@@ -186,6 +186,7 @@ float3 shadeSurface(Surface s, float3 viewDir, float3 position, bool receiveShad
 /// multiplied with the material) and the light that stays as it is (emission).
 struct HybridShading
 {
+    float3 sun;           // direct radiance for separate shadow reconstruction
     float3 diffuse;       // radiance leaving through the diffuse lobe (before exposure)
     float3 specular;      // radiance leaving through the specular lobe
     float3 emission;      // light that is not denoised: surface emission and the exact contribution of crisp local lights
@@ -197,7 +198,7 @@ struct HybridShading
 /// Like shadeSurface, with the diffuse and specular lobes kept apart. `restirDiffuse` / `restirSpecular` are the radiance of the local lights chosen by
 /// ReSTIR DI (the light cloud and emissive meshes); `localLights` false skips the scene's light list.
 HybridShading shadeSurfaceHybrid(Surface s, float3 viewDir, float3 position, bool receiveShadow, uint2 pixel, FrameData f, LightingResources r, float4 reflection,
-                                 LocalShadowSet lightShadow, float sunRay, bool localLights, float3 restirDiffuse, float3 restirSpecular, float4 giSample)
+                                 LocalShadowSet lightShadow, float sunRay, bool localLights, float3 restirDiffuse, float3 restirSpecular, float4 giSample, bool separateSun = false)
 {
     Texture2D<float4> dfgTable = r.dfg;
     SamplerState dfgSampler = r.linearClamp;
@@ -207,6 +208,7 @@ HybridShading shadeSurfaceHybrid(Surface s, float3 viewDir, float3 position, boo
 
     EnvData env = r.env[0];
     HybridShading o;
+    o.sun = 0;
     o.diffuse = float3(0, 0, 0);
     o.specular = float3(0, 0, 0);
     o.crispDiffuse = float3(0, 0, 0);
@@ -214,7 +216,7 @@ HybridShading shadeSurfaceHybrid(Surface s, float3 viewDir, float3 position, boo
     float3 fssEss = b.specAlbedo;
     o.diffuseAlbedo = b.diffuse + b.fmsEms;
     o.specularAlbedo = fssEss + float3(b.coatAlbedo, b.coatAlbedo, b.coatAlbedo) + b.sheenAlbedo;
-    float3 crispLights = float3(0, 0, 0);   // exact direct light that bypasses the denoiser: the traced sun and the crisp local lights
+    float3 crispLights = float3(0, 0, 0);   // direct light composited without REBLUR
     if (f.sunRadiance.w > 0.0)
     {
         float visibility = 1.0;
@@ -229,13 +231,17 @@ HybridShading shadeSurfaceHybrid(Surface s, float3 viewDir, float3 position, boo
 #ifdef NOVA_REFERENCE_LEAVES
         if (s.model == kModelLeaf)
         {
-            crispLights += leafDirect(s, f.sunDirection.xyz, f.sunRadiance.rgb) * visibility;
+            float3 leaf = leafDirect(s, f.sunDirection.xyz, f.sunRadiance.rgb);
+            if (separateSun) o.sun = leaf;
+            else crispLights += leaf * visibility;
             d = sp = float3(0, 0, 0);
         }
 #endif
-        if (receiveShadow && sunRay >= 0.0)
+        if (separateSun)
+            o.sun += d + sp;
+        else if (receiveShadow && sunRay >= 0.0)
         {
-            crispLights += (d + sp) * visibility;   // traced sun: a hard shadow edge (the disc is 0.5 degrees wide), not worth denoising
+            crispLights += (d + sp) * visibility;
             o.crispDiffuse += d * visibility;
         }
         else

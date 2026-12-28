@@ -1094,3 +1094,49 @@ it("accumulation view > traced hair and skin retain radiance across exposure, bl
         } finally { r.dispose(); }
     }
 });
+
+it("exact graphics > hybrid sun reconstructs a disc edge, releases moving blockers and resets history", async () => {
+    if (!SceneAccel.supported) return;
+    const r = view(), scene = new Scene(), camera = new PerspectiveCamera(8,1,.01,20);
+    r.mode = "hybrid"; r.resize(96,96); r.antialiasing = "none";
+    r.rayTracedReflections = r.rayTracedGi = r.ssr.enabled = false;
+    r.rayTracedShadows = true;
+    const receiver = new Mesh(new PlaneGeometry(2,2),new MeshPhysicalMaterial({color:0xffffff,roughness:1,specularIntensity:0}));
+    const blocker = new Mesh(new PlaneGeometry(4,4),new MeshBasicMaterial({side:DoubleSide}));
+    const sun = new DirectionalLight(0xffffff,Math.PI);
+    receiver.receiveShadow = blocker.castShadow = blocker.rayOnly = sun.castShadow = true;
+    sun.position.z = 2; camera.position.z = 3; sun.angularSize = .2;
+    blocker.position.set(2,0,1); scene.add(receiver,blocker,sun);
+    try {
+        // The fraction of a uniformly lit disc visible beyond a straight edge is a circular segment.
+        const radius = Math.tan(sun.angularSize/2)*48/(3*Math.tan(4*Math.PI/180));
+        let error = 0, bias = 0, count = 0;
+        for (let frame=0;frame<20;frame++) {
+            r.render(scene,camera);
+            if (frame<8) continue;
+            const rgb = await linearSceneRgb(r);
+            for (let y=16;y<80;y++) for (let x=32;x<64;x++) {
+                const u = Math.max(-1,Math.min(1,(x+.5-48)/radius));
+                const expected = (Math.acos(u)-u*Math.sqrt(1-u*u))/Math.PI;
+                const delta = rgb[3*(y*96+x)]! - expected;
+                error += delta*delta; bias += delta; count++;
+            }
+        }
+        expect(r.graphicsSnapshot()!.sunShadowReconstruction).toBe("sigma");
+        expect(Math.abs(bias/count)).toBeLessThan(.045);
+        expect(Math.sqrt(error/count)).toBeLessThan(.115);
+        blocker.position.x = 4;
+        r.render(scene,camera);
+        expect((await linearSceneRgb(r))[3*(48*96+60)]!).toBeGreaterThan(.9);
+        sun.angularSize = 0; blocker.position.x = 2;
+        r.render(scene,camera);
+        expect(r.graphicsSnapshot()!.sunShadowReconstruction).toBe(null);
+        const hard = await linearSceneRgb(r);
+        expect(hard[3*(48*96+47)]!).toBeGreaterThan(.9);
+        expect(hard[3*(48*96+48)]!).toBeLessThan(.01);
+        sun.angularSize = .2; r.resize(64,64); receiver.receiveShadow = false;
+        r.render(scene,camera);
+        expect(r.graphicsSnapshot()!.sunShadowReconstruction).toBe("sigma");
+        expect((await linearSceneRgb(r))[3*(32*64+48)]!).toBeGreaterThan(.9);
+    } finally { r.dispose(); }
+});

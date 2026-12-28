@@ -67,7 +67,8 @@ export class Light extends Object3D {
 export class DirectionalLight extends Light {
     readonly isDirectionalLight = true;
     target = new Object3D();
-    /** Angular diameter of the light source in radians (sun: 0.0093); drives shadow softness. */
+    /** Angular diameter of the light source in radians (sun: 0.0093); drives shadow softness.
+     * 混合光追下非零直径的太阳软阴影自动重建。用 {@link GraphicsSnapshot.sunShadowReconstruction} 核对当帧路径，零直径保留硬边。 */
     angularSize = 0.0093;
     /** Camera cascades when `castShadow` is true. 级联阴影闪烁时，从 {@link GraphicsSnapshot.shadowMaps} 核对实际覆盖与每纹素米数。
      * {@link fitShadowCascades} uses the same settings independently of castShadow. */

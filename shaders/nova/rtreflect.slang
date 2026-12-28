@@ -436,9 +436,10 @@ LocalShadowSet traceLocalShadows(RtScene sc, float3 position, float3 geometricNo
 }
 
 /// Visibility (0 or 1) of the sun from a surface point by one shadow ray toward a random point of the solar disc: the penumbra follows the
-/// sun's angular size (the TAA or the upscaler averages the samples). Only instances that cast shadows block it.
-float traceSunShadow(RtScene sc, float3 position, float3 geometricNormal, uint2 pixel, FrameData f, uint projection = 0)
+/// sun's angular size. Pack the accepted blocker distance into a SIGMA penumbra without tracing a second ray.
+float traceSunShadowSample(RtScene sc, float3 position, float3 geometricNormal, uint2 pixel, FrameData f, out float penumbra, uint projection = 0)
 {
+    penumbra = 0.0;
     Rng rng = makeRng(pixel, f.frameIndex * 5u + 3u + projection * 0x9e3779b9u);
     float3 axis = f.sunDirection.xyz;
     float cosMax = cos(max(f.sunDirection.w, 1e-4));
@@ -450,5 +451,16 @@ float traceSunShadow(RtScene sc, float3 position, float3 geometricNormal, uint2 
     float3 l = normalize(t * (sinT * cos(phi)) + bt * (sinT * sin(phi)) + axis * cosT);
     if (dot(l, geometricNormal) <= 0.0)
         return 0.0;
-    return occludedMask(sc, offsetOrigin(position, geometricNormal), l, 1e6, 2u, rng) ? 0.0 : 1.0;
+    float blocker;
+    bool blocked = occludedMask(sc, offsetOrigin(position, geometricNormal), l, 1e6, 2u, rng, blocker);
+    // NRD SIGMA_FrontEnd_PackPenumbra: world-space radius, FP16_MAX means sky.
+    penumbra = blocked ? min(0.5 * blocker * tan(f.sunDirection.w), 32768.0) : 65504.0;
+    return blocked ? 0.0 : 1.0;
+}
+
+/// Single-sample solar visibility for passes that do not reconstruct the penumbra.
+float traceSunShadow(RtScene sc, float3 position, float3 geometricNormal, uint2 pixel, FrameData f, uint projection = 0)
+{
+    float penumbra;
+    return traceSunShadowSample(sc, position, geometricNormal, pixel, f, penumbra, projection);
 }

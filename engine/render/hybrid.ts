@@ -34,6 +34,10 @@ export class HybridTargets {
     private viewZ: GpuTexture | null = null;
     private diffuseFactor: GpuTexture | null = null;
     private specularFactor: GpuTexture | null = null;
+    private penumbra: GpuTexture | null = null;
+    private sun: GpuTexture | null = null;
+    private shadow: GpuTexture | null = null;
+    private sunDirection: ArrayLike<number> | null = null;
     private emission: GpuTexture | null = null;
     private guideNormals: GpuTexture | null = null;
     private diffuseOut: GpuTexture | null = null;
@@ -45,9 +49,12 @@ export class HybridTargets {
     private tableData = new Uint32Array(16).fill(0xffffffff);
     private lightsKey = "";
 
-    /** Creates (or resizes) the targets and returns the heap index of the table the resolve pass reads them through. */
-    ensure(width: number, height: number): number {
-        const key = `${width}x${height}`;
+    /** Creates the resolve targets. A unit world direction towards the sun enables SIGMA and its per-view history. */
+    ensure(width: number, height: number, toSun: ArrayLike<number> | null = null): number {
+        if (toSun && (toSun.length !== 3 || !(Math.abs(Math.hypot(toSun[0]!, toSun[1]!, toSun[2]!) - 1) < 1e-3)))
+            throw new RangeError("HybridTargets.ensure expects a unit direction to the sun");
+        this.sunDirection = toSun;
+        const key = `${width}x${height}/${!!toSun}`;
         if (key !== this.size) {
             this.release();
             const make = (format: string, name: string, usage = TextureUsage.Sampled | TextureUsage.Storage): GpuTexture =>
@@ -69,6 +76,13 @@ export class HybridTargets {
             [this.diffuseSignal, this.specularSignal, this.normalRoughness, this.viewZ, this.diffuseFactor, this.specularFactor, this.emission]
                 .forEach((tex, i) => { t[i] = tex.uavIndex; });
             t[12] = this.guideNormals.uavIndex;
+            if (toSun) {
+                this.penumbra = make("r16float", "sun penumbra");
+                this.sun = make("rgba16float", "unshadowed sun");
+                this.shadow = make("r16float", "SIGMA shadow");
+                t[9] = this.penumbra.uavIndex;
+                t[10] = this.sun.uavIndex;
+            }
             this.table.write(t);
             this.size = key;
         }
@@ -106,6 +120,7 @@ export class HybridTargets {
         this.touchUav.dispatch({
             t0: this.diffuseSignal!.uav, t1: this.specularSignal!.uav, t2: this.normalRoughness!.uav, t3: this.viewZ!.uav,
             t4: this.diffuseFactor!.uav, t5: this.specularFactor!.uav, t6: this.emission!.uav, t7: this.guideNormals!.uav,
+            ...(this.sun ? { penumbra: this.penumbra!.uav, sun: this.sun.uav } : {}),
         }, [1]);
     }
 
@@ -125,7 +140,13 @@ export class HybridTargets {
             v[41 + i] = cam.viewToClip[i]!;
             v[57 + i] = cam.viewToClipPrev[i]!;
         }
-        nativePass("nrd.denoise", [motion, this.normalRoughness, this.viewZ, this.diffuseSignal, this.specularSignal, this.diffuseOut, this.specularOut], v);
+        v.length = this.sunDirection ? 76 : 73;
+        const textures = [motion, this.normalRoughness, this.viewZ, this.diffuseSignal, this.specularSignal, this.diffuseOut, this.specularOut];
+        if (this.sunDirection) {
+            textures.push(this.penumbra, this.shadow);
+            for (let i = 0; i < 3; i++) v[73 + i] = this.sunDirection[i]!;
+        }
+        nativePass("nrd.denoise", textures, v);
     }
 
     /** Apply current exposure (default 1) to denoised linear diffuse and specular, then add already exposed emission. */
@@ -134,15 +155,17 @@ export class HybridTargets {
         this.composite.dispatchThreads({
             diffuse: this.diffuseOut, specular: this.specularOut, diffuseFactor: this.diffuseFactor, specularFactor: this.specularFactor,
             emission: this.emission, viewZ: this.viewZ, output: hdr.uav, size: [width, height],
+            ...(this.sun ? { sigma: 1, sun: this.sun, shadow: this.shadow } : {}),
             ...(exposure ? { applyExposure: 1, frame: exposure.frame, exposureState: exposure.state } : {}),
         }, [width, height]);
     }
 
     private release(): void {
         for (const t of [this.diffuseSignal, this.specularSignal, this.normalRoughness, this.viewZ, this.diffuseFactor, this.specularFactor,
-            this.emission, this.guideNormals, this.diffuseOut, this.specularOut]) t?.dispose();
+            this.emission, this.guideNormals, this.diffuseOut, this.specularOut, this.penumbra, this.sun, this.shadow]) t?.dispose();
         this.diffuseSignal = this.specularSignal = this.normalRoughness = this.viewZ = this.diffuseFactor = this.specularFactor = null;
         this.emission = this.guideNormals = this.diffuseOut = this.specularOut = null;
+        this.penumbra = this.sun = this.shadow = null;
         this.size = "";
     }
 

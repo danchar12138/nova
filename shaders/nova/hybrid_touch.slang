@@ -10,6 +10,8 @@ struct Params
     DescriptorHandle<RWTexture2D<float4>> t5;
     DescriptorHandle<RWTexture2D<float4>> t6;
     DescriptorHandle<RWTexture2D<float4>> t7;
+    DescriptorHandle<RWTexture2D<float4>> penumbra;
+    DescriptorHandle<RWTexture2D<float4>> sun;
 };
 ConstantBuffer<Params> p : register(b0);
 
