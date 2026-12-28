@@ -183,7 +183,7 @@ bool traceClosest(RtScene sc, float3 origin, float3 dir, float tMax, inout Rng r
 }
 
 /// True when a ray from `origin` hits an instance whose mask bit is in `mask` before `tMax` (bit 0: every instance, bit 1: instances that cast shadows).
-bool occludedMask(RtScene sc, float3 origin, float3 dir, float tMax, uint mask, inout Rng rng, out float blocker)
+bool occludedMask(RtScene sc, float3 origin, float3 dir, float tMax, uint mask, inout Rng rng, out float blocker, bool nearest = true)
 {
     RaytracingAccelerationStructure tlas = sc.tlas;
     RayDesc ray;
@@ -191,8 +191,11 @@ bool occludedMask(RtScene sc, float3 origin, float3 dir, float tMax, uint mask, 
     ray.Direction = dir;
     ray.TMin = 0.0;
     ray.TMax = tMax;
-    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
-    q.TraceRayInline(tlas, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, mask, ray);
+    // Traversal order is not distance order. Only binary visibility may stop at the first hit.
+    RayQuery<RAY_FLAG_NONE> q;
+    uint flags = RAY_FLAG_CULL_BACK_FACING_TRIANGLES;
+    if (!nearest) flags |= RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH;
+    q.TraceRayInline(tlas, flags, mask, ray);
     while (q.Proceed())
     {
         if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)
@@ -209,7 +212,7 @@ bool occludedMask(RtScene sc, float3 origin, float3 dir, float tMax, uint mask, 
 bool occludedMask(RtScene sc, float3 origin, float3 dir, float tMax, uint mask, inout Rng rng)
 {
     float unused;
-    return occludedMask(sc, origin, dir, tMax, mask, rng, unused);
+    return occludedMask(sc, origin, dir, tMax, mask, rng, unused, false);
 }
 
 bool occluded(RtScene sc, float3 origin, float3 dir, float tMax, inout Rng rng)

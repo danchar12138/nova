@@ -595,6 +595,13 @@ export class Renderer {
      * Off: those lights illuminate without testing blockers. Does not disable secondary or reference visibility.
      */
     rayTracedShadows = (renderConfig.extra.rtShadows as boolean | undefined) ?? true;
+    /** Last hybrid SIGMA input before reconstruction, null when inactive. Borrow until next render or resize.
+     * R16F metres, half the nearest accepted caster distance times tan(solar angular radius), capped at 32768.
+     * 65504 means sky or no guide, zero includes back-facing receivers. Excludes cascaded map occluders.
+     * @example
+     * const radii = await renderer.sunPenumbra?.readFloats();
+     */
+    get sunPenumbra(): GpuTexture | null { return this.sigmaSun ? this.hybridTargets?.sunPenumbra ?? null : null; }
     /**
      * How the lighting finds the local lights (point, spot, rectangle) of a pixel in the raster and hybrid modes: "clustered" bins the lights
      * into a screen tile by depth slice grid (compute pass `lightcull`) and every pixel visits only the lights that reach its cluster, which

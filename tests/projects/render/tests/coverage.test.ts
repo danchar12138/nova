@@ -754,6 +754,42 @@ it("exact graphics > per-material reflection budgets match uniform controls, swi
     } finally { local.dispose(); low.dispose(); high.dispose(); }
 });
 
+it("exact graphics > sun penumbra follows the nearest accepted caster across overlapping bounds and refits", async () => {
+    if (!SceneAccel.supported) return;
+    const r = new Renderer({width:64,height:64,present:false,upscaler:"off"});
+    const scene = new Scene(), camera = new PerspectiveCamera(8,1,.01,100);
+    camera.position.z=3;
+    r.mode="hybrid"; r.antialiasing="none"; r.rayTracedShadows=true;
+    r.rayTracedReflections=r.rayTracedGi=r.ssr.enabled=false;
+    const sun = new DirectionalLight(0xffffff,Math.PI);
+    sun.angularSize=.1; sun.position.set(0,0,2); sun.castShadow=true;
+    const receiver = new Mesh(new PlaneGeometry(2,2),new MeshPhysicalMaterial({roughness:1}));
+    receiver.receiveShadow=true;
+    const nearMaterial = new MeshBasicMaterial({side:DoubleSide, alphaTest:.5});
+    const near = new Mesh(new PlaneGeometry(2,2),nearMaterial);
+    // The distant sloping plane's bounds start before the receiver. Traversal can encounter it first.
+    const far = new Mesh(new PlaneGeometry(24,24),new MeshBasicMaterial({side:DoubleSide}));
+    near.rayOnly=near.castShadow=far.rayOnly=far.castShadow=true;
+    far.position.z=3; far.rotation.y=.6;
+    scene.add(receiver,sun,near,far);
+    async function check(z:number) {
+        near.position.z=z; r.render(scene,camera);
+        const values=(await r.sunPenumbra!.readFloats()).pixels;
+        const expected=.5*z*Math.tan(.05);
+        expect(values.every(v=>Math.abs(v-expected)<.0002)).toBe(true);
+    }
+    try {
+        await check(1); await check(1.5);
+        scene.remove(near); scene.add(near); await check(1);
+        nearMaterial.opacity=0; nearMaterial.needsUpdate=true; r.render(scene,camera);
+        expect((await r.sunPenumbra!.readFloats()).pixels.every(v=>v>.065 && v<.085)).toBe(true);
+        far.castShadow=false; r.render(scene,camera);
+        expect((await r.sunPenumbra!.readFloats()).pixels.every(v=>v===65504)).toBe(true);
+        sun.angularSize=0; r.render(scene,camera);
+        expect(r.sunPenumbra).toBeNull();
+    } finally { r.dispose(); }
+});
+
 it("exact graphics > spatial projections trace distinct shadow rays for the sun and local lights", async () => {
     if (!SceneAccel.supported) return;
     const r = view(), scene = new Scene(), camera = new PerspectiveCamera(8,1,.01,20);

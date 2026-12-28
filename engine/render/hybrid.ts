@@ -124,6 +124,9 @@ export class HybridTargets {
         }, [1]);
     }
 
+    /** Borrowed R16F SIGMA input. See {@link Renderer.sunPenumbra}. */
+    get sunPenumbra(): GpuTexture | null { return this.penumbra; }
+
     /** The guides DLSS ray reconstruction takes besides the noisy color: diffuse and specular albedo, world normal with roughness in w. */
     get guides(): [GpuTexture, GpuTexture, GpuTexture] {
         return [this.diffuseFactor!, this.specularFactor!, this.guideNormals!];

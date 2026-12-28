@@ -559,6 +559,7 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
     }
     float4 reflection = float4(0, 0, 0, 0);
     LocalShadowSet lightShadow = emptyShadowSet();
+    bool reconstructSun = sigma && !sssSkin && !hairTraced;
     float sunRay = -1.0, penumbra = 65504.0, mapVisibility = 1.0;
     float reflectionDistance = 1e4;
 #ifdef NOVA_RT
@@ -579,10 +580,10 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
             {
                 // A fibre does not shadow itself: the ray starts outside its cylinder (nova/rtscene hairRayOrigin).
                 float3 hairOrigin = hairRayOrigin(position, s.tangent, s.modelParams.w, f.sunDirection.xyz);
-                sunRay = traceSunShadowSample(shadowScene, hairOrigin, normalize(hairOrigin - position), id.xy, f, penumbra, projection.x);
+                sunRay = traceSunShadowSample(shadowScene, hairOrigin, normalize(hairOrigin - position), id.xy, f, penumbra, projection.x, reconstructSun);
             }
             else
-                sunRay = traceSunShadowSample(shadowScene, position, sunOffsetNormal(s, f.sunDirection.xyz), id.xy, f, penumbra, projection.x);
+                sunRay = traceSunShadowSample(shadowScene, position, sunOffsetNormal(s, f.sunDirection.xyz), id.xy, f, penumbra, projection.x, reconstructSun);
             // Casters outside the acceleration structure (Mesh.traced = false: vegetation) are only in the cascaded shadow maps, which then
             // hold nothing else (ShadowData is empty when the maps are off): the sun is visible when both agree.
             ShadowData sd = p.shadow[0];
@@ -722,7 +723,7 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
             }
         }
 #endif
-        bool separateSun = sigma && sunRay >= 0.0 && !sssSkin && !hairTraced;
+        bool separateSun = reconstructSun && sunRay >= 0.0;
         HybridShading hs = shadeSurfaceHybrid(s, viewDir, position, (ss.instanceFlags & kInstanceReceiveShadow) != 0, id.xy, f, res, reflection, lightShadow,
                                               sunRay, true, restirDiffuse, restirSpecular, giSample, separateSun);
         if (separateSun)

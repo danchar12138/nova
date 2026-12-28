@@ -436,8 +436,8 @@ LocalShadowSet traceLocalShadows(RtScene sc, float3 position, float3 geometricNo
 }
 
 /// Visibility (0 or 1) of the sun from a surface point by one shadow ray toward a random point of the solar disc: the penumbra follows the
-/// sun's angular size. Pack the accepted blocker distance into a SIGMA penumbra without tracing a second ray.
-float traceSunShadowSample(RtScene sc, float3 position, float3 geometricNormal, uint2 pixel, FrameData f, out float penumbra, uint projection = 0)
+/// sun's angular size. Pack the nearest accepted blocker distance into a SIGMA penumbra without tracing a second ray.
+float traceSunShadowSample(RtScene sc, float3 position, float3 geometricNormal, uint2 pixel, FrameData f, out float penumbra, uint projection = 0, bool reconstruct = true)
 {
     penumbra = 0.0;
     Rng rng = makeRng(pixel, f.frameIndex * 5u + 3u + projection * 0x9e3779b9u);
@@ -455,9 +455,9 @@ float traceSunShadowSample(RtScene sc, float3 position, float3 geometricNormal, 
     if (dot(l, geometricNormal) <= 0.0)
         return 0.0;
     float blocker;
-    bool blocked = occludedMask(sc, offsetOrigin(position, geometricNormal), l, 1e6, 2u, rng, blocker);
+    bool blocked = occludedMask(sc, offsetOrigin(position, geometricNormal), l, 1e6, 2u, rng, blocker, reconstruct);
     // NRD SIGMA_FrontEnd_PackPenumbra: world-space radius, FP16_MAX means sky.
-    penumbra = blocked ? min(0.5 * blocker * tan(f.sunDirection.w), 32768.0) : 65504.0;
+    penumbra = reconstruct && blocked ? min(0.5 * blocker * tan(f.sunDirection.w), 32768.0) : 65504.0;
     return blocked ? 0.0 : 1.0;
 }
 
@@ -465,5 +465,5 @@ float traceSunShadowSample(RtScene sc, float3 position, float3 geometricNormal, 
 float traceSunShadow(RtScene sc, float3 position, float3 geometricNormal, uint2 pixel, FrameData f, uint projection = 0)
 {
     float penumbra;
-    return traceSunShadowSample(sc, position, geometricNormal, pixel, f, penumbra, projection);
+    return traceSunShadowSample(sc, position, geometricNormal, pixel, f, penumbra, projection, false);
 }
