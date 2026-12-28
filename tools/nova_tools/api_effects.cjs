@@ -32,7 +32,7 @@ function create(rows, wordsOf, locationOf) {
         }
     }
     const rarity = t => Math.log((docs.length+1) / frequency.get(t)) / Math.log(docs.length+1);
-    return (query, similarity, used, covered) => {
+    return (query, similarity, used, covered, leader) => {
         const results = [], spans = query.slice(0,512).split(/[，、,。;；!?！？\n]+/).map(s=>s.trim()).filter(Boolean).slice(0,16);
         const candidates = [];
         // Alongside each clause, consider the containing sentence. This keeps
@@ -42,9 +42,10 @@ function create(rows, wordsOf, locationOf) {
             const tokens = parts(span,wordsOf).slice(0,48);
             if (!tokens.length && span.length < 3) continue;
             const chinese = han.test(span);
+            const bigrams = [...span.matchAll(/(?=(\p{Script=Han}{2}))/gu)].map(hit=>hit[1]);
             const trigrams = [...span.matchAll(/(?=(\p{Script=Han}{3}))/gu)].map(hit=>hit[1]);
             for (const {row,desc,local,chinese:language} of docs) {
-                if (used.has(row.name) || chinese !== language) continue;
+                if ((used.has(row.name) && row.name !== leader) || chinese !== language) continue;
                 const context = similarity?.(span,desc) || 0;
                 const pairs = [];
                 for (const term of trigrams) {
@@ -59,6 +60,14 @@ function create(rows, wordsOf, locationOf) {
                         if (score > best) { best = score; word = token; }
                     }
                     if (word) pairs.push({word,term,weight:rarity(term)*best**3});
+                }
+                // Token boundaries can hide both halves of a comparison. Require two
+                // independent spans and a literal anchor before accepting shorter fragments.
+                if (pairs.some(p=>p.word===p.term)) {
+                    const extra = bigrams.filter(x=>desc.includes(x) && !pairs.some(p=>p.word.includes(x)));
+                    if (extra.some(x=>extra.some(y=>Math.abs(span.indexOf(x)-span.indexOf(y))>=2 && Math.abs(desc.indexOf(x)-desc.indexOf(y))>=2))) {
+                        for (const term of extra) pairs.push({word:term,term,weight:0.75});
+                    }
                 }
                 const links = [];
                 for (const pair of pairs.sort((a,b)=>b.weight-a.weight)) {
@@ -83,6 +92,12 @@ function create(rows, wordsOf, locationOf) {
                 candidates.push({row,span,desc,links,score});
             }
         }
+        // The leading declaration already has a card. Compare its observable effect
+        // on the same scale before placing an inferred alternative ahead of it.
+        candidates.sort((a,b)=>b.score-a.score);
+        const first = candidates[0];
+        const evidence = c => ({span:c.span, effect:c.desc, alignment:c.links.map(l=>[l.word,l.term])});
+        const primary = first && first.row.name === leader && first.links.length >= 2 ? evidence(first) : null;
         // A shared noun cannot distinguish opposite operations. Leave ties
         // to operation lookup instead of inventing a direction.
         const tied = c => c.links.length === 1 && candidates.some(other => other !== c &&
@@ -90,16 +105,16 @@ function create(rows, wordsOf, locationOf) {
             other.row.name.split('.')[0] === c.row.name.split('.')[0] && Math.abs(c.score-other.score)<0.12);
         const taken = new Set(covered);
         for (const c of candidates) if (tied(c)) taken.add(c.links[0].word);
-        for (const c of candidates.sort((a,b)=>b.score-a.score)) {
+        for (const c of candidates) {
             if (used.has(c.row.name) || c.links.every(l=>taken.has(l.word))) continue;
             const stronger = results.find(r=>r.span === c.span);
             if (stronger && (c.links.filter(l=>l.word===l.term).length < 2 || c.links.some(l=>taken.has(l.word)))) continue;
-            results.push({row:c.row, span:c.span, effect:c.desc, alignment:c.links.map(l=>[l.word,l.term])});
+            results.push({row:c.row, ...evidence(c)});
             used.add(c.row.name);
             for (const l of c.links) taken.add(l.word);
             if (results.length === 3) break;
         }
-        return results;
+        return {results, primary};
     };
 }
 module.exports = {create};

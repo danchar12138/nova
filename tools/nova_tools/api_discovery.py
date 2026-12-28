@@ -328,6 +328,7 @@ def append_items(result, merged, pieces, batch):
                             verification=[candidate(targets[n]) for n in route['verification']])
                 merged[key] = item
                 result['items'].append(item)
+        first_inferred = len(result['items'])
         if inferred:
             for hit in inferred:
                 key = ('effect', hit['name'])
@@ -380,7 +381,11 @@ def append_items(result, merged, pieces, batch):
         if alternatives:
             item['constraints'] = item['constraints'] if matches else ['候选来自名称或声明的部分匹配，需核对适用条件。']
             item['suggestions'] = ([candidate(o) for o in alternatives] + item.get('suggestions', []))[:3]
-        result['items'].append(item)
+        if inferred and matches and row.get('primary_effect'):
+            item.update(row['primary_effect'])
+            result['items'].insert(first_inferred, item)
+        else:
+            result['items'].append(item)
 
 
 def resolve_tasks(tasks, lookup):

@@ -587,6 +587,20 @@ class SourceEvidenceTests(unittest.TestCase):
 
 
 class TaskDiscoveryTests(unittest.TestCase):
+    def test_declaration_and_inferred_effects_compete_without_duplicate_cards(self):
+        from .api_discovery import discover_content
+        for text, expected in [('沿视线后退时保持镜中物体大小不变', 'OrthographicCamera'),
+                               ('物体越远在画面里越小', 'PerspectiveCamera'),
+                               ('inspect SIGMA input texture', 'Renderer.sunPenumbra')]:
+            result = discover_content(text.encode(), '<inline>', cmd_api.typescript_lookup)
+            hits = [card['name'] for item in result['items'] for card in item['implementation']]
+            self.assertEqual(hits[0], expected, text)
+            self.assertEqual(hits.count(expected), 1)
+            self.assertEqual(result['next']['expand'][1], expected)
+            primary = result['items'][0]
+            self.assertTrue(primary.get('alignment'))
+            self.assertTrue(all(a in text.lower() and b in primary['effect'].lower() for a,b in primary['alignment']))
+
     def test_discovery_keeps_actionable_members_and_resolved_inline_links(self):
         from .api_discovery import discover_content
         result = discover_content(b'can I reuse the variance data behind specular antialiasing', '<inline>', cmd_api.typescript_lookup)

@@ -962,10 +962,13 @@ function query(text, index=0) {
         // Only the leading ordinary result is shown by task discovery. Hidden lower-ranked
         // matches cannot claim vocabulary and suppress a better supported effect.
         const visible = matches.filter(m => used.has(m.name));
-        const effects = matchEffects(phrase, vectors?.similarity, used, visible.flatMap(m=>m.matched || []))
+        const leader = !base.intents && !base.insufficient_evidence && !matches.some(m=>m.via) ? matches[0] : null;
+        const {results, primary} = matchEffects(phrase, vectors?.similarity, used, visible.flatMap(m=>m.matched || []), leader?.name);
+        const effects = results
             .filter(e=>!base.insufficient_evidence || e.alignment.filter(([x,y])=>x===y).length>=3);
         if (base.alternatives && base.match_type === 'no-match') base.match_type = 'approximate';
         if (effects.length) {
+            if (primary) base.primary_effect = primary;
             base.effects = effects.map(({row,...support}) => ({...card(row),...support}));
             if (base.match_type === 'no-match') base.match_type = 'approximate';
         }
