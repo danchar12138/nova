@@ -132,16 +132,19 @@ struct Track {
 /// Samples a track at `t` into `out` (comps floats).
 void sampleTrack(const Track& tr, double t, float* out, bool isRotation) {
     const size_t n = tr.times.size();
-    if (n == 0) return;
-    if (n == 1 || t <= tr.times.front()) {
+    // Compare and search on the same clock. A double just below the final float key
+    // (e.g. 0.6 seconds) can round up to it, putting upper_bound past the last sample.
+    const float keyTime = static_cast<float>(t);
+    if (n == 1 || keyTime <= tr.times.front()) {
         std::copy(tr.values.begin(), tr.values.begin() + tr.comps, out);
         return;
     }
-    if (t >= tr.times.back()) {
+    if (keyTime >= tr.times.back()) {
         std::copy(tr.values.end() - tr.comps, tr.values.end(), out);
         return;
     }
-    const size_t hi = static_cast<size_t>(std::upper_bound(tr.times.begin(), tr.times.end(), static_cast<float>(t)) - tr.times.begin());
+    const size_t hi =
+        static_cast<size_t>(std::upper_bound(tr.times.begin(), tr.times.end(), keyTime) - tr.times.begin());
     const size_t lo = hi - 1;
     const float* a = &tr.values[lo * tr.comps];
     const float* b = &tr.values[hi * tr.comps];
@@ -150,7 +153,7 @@ void sampleTrack(const Track& tr, double t, float* out, bool isRotation) {
         return;
     }
     const float span = tr.times[hi] - tr.times[lo];
-    const float u = span > 1e-9f ? static_cast<float>((t - tr.times[lo]) / span) : 0.0f;
+    const float u = span > 1e-9f ? (keyTime - tr.times[lo]) / span : 0.0f;
     if (isRotation) {
         const Q4 q = slerp({a[0], a[1], a[2], a[3]}, {b[0], b[1], b[2], b[3]}, u);
         out[0] = q.x; out[1] = q.y; out[2] = q.z; out[3] = q.w;
@@ -258,10 +261,14 @@ Result<uint32_t> Animator::createClip(uint32_t skeleton, const ClipDesc& desc) {
         int slot = ch.path == "translation" ? 0 : ch.path == "rotation" ? 1 : ch.path == "scale" ? 2 : ch.path == "weights" ? 3 : -1;
         if (slot < 0) return makeError(err::ANIM_1, "clip channel path must be translation, rotation, scale or weights, got '" + ch.path + "'");
         Track tr;
+        if (ch.times.empty() || !std::is_sorted(ch.times.begin(), ch.times.end()) ||
+            !std::all_of(ch.times.begin(), ch.times.end(), [](float key) { return std::isfinite(key); }))
+            return makeError(err::ANIM_1,
+                             std::format("clip '{}': expected nonempty ascending finite key times", desc.name));
         tr.times = ch.times;
         tr.values = ch.values;
         tr.step = ch.step;
-        tr.comps = slot == 1 ? 4 : slot == 3 ? static_cast<uint32_t>(ch.times.empty() ? 0 : ch.values.size() / ch.times.size()) : 3;
+        tr.comps = slot == 1 ? 4 : slot == 3 ? static_cast<uint32_t>(ch.values.size() / ch.times.size()) : 3;
         if (tr.comps == 0 || ch.values.size() != ch.times.size() * tr.comps) {
             return makeError(err::ANIM_1, std::format("clip '{}': channel for node {} ({}) has {} values for {} keys", desc.name, ch.node, ch.path, ch.values.size(), ch.times.size()));
         }
@@ -330,6 +337,8 @@ Result<void> Animator::evaluate(uint32_t instance, const std::vector<AnimLayer>&
     float blendWeight = 0.0f;   // sum of the weights of the blend layers applied so far
 
     for (const AnimLayer& layer : layers) {
+        if (!std::isfinite(layer.time))
+            return makeError(err::ANIM_1, "animation layer time must be finite");
         auto ci = impl_->clips.find(layer.clip);
         if (ci == impl_->clips.end() || ci->second.skeleton != inst.skeleton) return makeError(err::HANDLE_1, std::format("animation clip {} does not exist for this skeleton", layer.clip));
         const Impl::Clip& clip = ci->second;

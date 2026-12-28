@@ -152,3 +152,21 @@ it("motion matching > preserve 3D distance and accumulated yaw through vertical 
     expect(() => pathTrajectory(points, 0, [-1])).toThrow("distances");
     expect(() => pathTrajectory([[0,0,NaN]], 0, [1])).toThrow("XYZ");
 });
+
+it("motion matching > float key boundaries keep the final pose for interpolated and held tracks", () => {
+    const skeleton = rig(), animator = new Animator(skeleton);
+    try {
+        for (const step of [false, true]) {
+            const clip = new AnimationClip(skeleton, "end", .6, [{node:0, path:"translation", step, times:[0,.6], values:[0,0,0, 3,2,1]}]);
+            for (const time of [.6, Math.fround(.6), .61]) {
+                animator.evaluatePose({layers:[{clip,time}]});
+                expect(Array.from(animator.readLocal().slice(0,3))).toEqual([3,2,1]);
+            }
+            animator.evaluatePose({layers:[{clip,time:.3}]});
+            expect(animator.readLocal()[0]).toBe(step ? 0 : 1.5);
+        }
+        for (const times of [[], [.6,.2]]) {
+            expect(() => new AnimationClip(skeleton, "bad", 1, [{node:0, path:"translation", times, values:times.flatMap(() => [0,0,0])}])).toThrow("key times");
+        }
+    } finally { animator.dispose(); skeleton.dispose(); }
+});
