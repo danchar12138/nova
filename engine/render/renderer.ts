@@ -1441,6 +1441,7 @@ export class Renderer {
             // Counts of material table entries, including culled/ray-only entries. No claim of pixel coverage.
             specularAAMaterials: this.resources.specularAAMaterials,
             normalVarianceMaterials: this.resources.normalVarianceMaterials,
+            normalDirectionBytes: this.resources.normalDirectionBytes,
             /** GPU positions written for CPU mesh motion, including initialization. */
             positionHistoryVertices,
             trackVertexMotion: this.trackVertexMotion,

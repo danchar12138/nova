@@ -156,7 +156,8 @@ export class MeshStandardMaterial extends Material {
      */
     roughness = 1;
     /** Filter primary raster highlights (base and coat) using curvature and approximate normal variance by default.
-     * Automatic linear RGBA8 normal mips use private alpha for isotropic variation. Sharing with color may allocate a second image.
+     * Automatic linear RGBA8 normal mips use private RMS alpha and an RG8 direction sample from mip 1 for direct highlights. See {@link buildNormalFootprint}.
+     * Sharing with color may allocate a second image. {@link GraphicsSnapshot.normalDirectionBytes} counts unique RG8 payload bytes in the material table.
      * Other inputs get curvature only. Ray hits keep authored values. Set false for raw shading, then mark needsUpdate.
      * Check {@link Renderer.sceneSnapshot} or {@link ctl.scene.render} per mesh and {@link GraphicsSnapshot.normalVarianceMaterials} totals.
      * @effect 减少视角移动时曲面和法线贴图引起的高光闪烁，稳定金属表面与清漆层的反光。Reduce specular shimmer and aliasing from normal maps and curved surfaces as the camera moves, including clear coat highlights. */
@@ -316,7 +317,8 @@ export class OpenPBRMaterial extends Material {
     specularColor = new Color(1, 1, 1);
     specularRoughness = 0.3;
     /** Filter primary raster highlights (base and coat) using curvature and approximate normal variance by default.
-     * Automatic linear RGBA8 normal mips use private alpha for isotropic variation. Sharing with color may allocate a second image.
+     * Automatic linear RGBA8 normal mips use private RMS alpha and an RG8 direction sample from mip 1 for direct highlights. See {@link buildNormalFootprint}.
+     * Sharing with color may allocate a second image. {@link GraphicsSnapshot.normalDirectionBytes} counts unique RG8 payload bytes in the material table.
      * Other inputs get curvature only. Ray hits keep authored values. Set false for raw shading, then mark needsUpdate.
      * Check {@link Renderer.sceneSnapshot} or {@link ctl.scene.render} per mesh and {@link GraphicsSnapshot.normalVarianceMaterials} totals.
      * @effect 减少视角移动时曲面和法线贴图引起的高光闪烁，稳定金属表面与清漆层的反光。Reduce specular shimmer and aliasing from normal maps and curved surfaces as the camera moves, including clear coat highlights. */

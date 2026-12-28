@@ -246,10 +246,11 @@ it("standalone stages > specular footprint filters independent coat normals in v
     async function peak(aa:boolean) {
         m.specularAA=aa; m.needsUpdate=true; r.render(scene,camera);
         expect(r.graphicsSnapshot()!.normalVarianceMaterials).toBe(aa ? 1 : 0);
+        expect(r.graphicsSnapshot()!.normalDirectionBytes).toBe(aa ? 2*(128*128-1)/3 : 0);
         const row=(r.sceneSnapshot().meshes as {submitted:{primary:string, coatNormalVariance:boolean, normalVariance:boolean}}[])[0]!.submitted;
         expect(row.primary).toBe(m.transparent ? "forward" : "visibility");
         expect(row.coatNormalVariance).toBe(aa);
-        expect(row.normalVariance).toBe(false);
+        expect(row.normalVariance).toBe(aa && m.normalMap === coat);
         return (await r.sceneColor.readFloats("rgb")).pixels[3*(32*65+32)]!;
     }
     try {
@@ -257,6 +258,41 @@ it("standalone stages > specular footprint filters independent coat normals in v
             m.transparent=transparent;
             const raw=await peak(false), filtered=await peak(true);
             expect(filtered).toBeGreaterThan(0); expect(raw).toBeGreaterThan(filtered*2);
+            sun.position.set(.14,0,1);
+            const across = await peak(true);
+            sun.position.set(0,.14,1);
+            expect(across).toBeGreaterThan(2 * await peak(true));
+            sun.position.set(0,0,1);
+        }
+        m.normalMap=coat;
+        await peak(true);
+    } finally { r.dispose(); }
+});
+
+it("standalone stages > specular footprint rotates the direct highlight on normal edits and respects signed scale", async () => {
+    const r = new Renderer({width:65,height:65,present:false,upscaler:"off"});
+    const scene = new Scene(), camera = new PerspectiveCamera(50,1,.1,50);
+    const pixels = new Uint8Array(128*128*4), tex = new DataTexture(pixels,128,128);
+    const m = new MeshPhysicalMaterial({roughness:.09,metalness:1,normalMap:tex});
+    const sun = new DirectionalLight(0xffffff,.1);
+    camera.position.z=6; scene.add(new Mesh(new PlaneGeometry(2,2),m)); scene.add(sun);
+    r.mode="raster"; r.antialiasing="none"; r.autoExposure=false;
+    async function sample(sign:number) {
+        sun.position.set(.1,sign*.1,1); r.render(scene,camera);
+        return (await r.sceneColor.readFloats("rgb")).pixels[3*(32*65+32)]!;
+    }
+    try {
+        for (const transparent of [false,true]) for (const sign of [1,-1]) {
+            m.transparent=transparent;
+            for (let i=0;i<pixels.length;i+=4) {
+                const value = (i&4) ? 13 : -13;
+                pixels.set([128+value,128+sign*value,252,255],i);
+            }
+            tex.needsUpdate=true;
+            for (const scale of [1,-1]) {
+                m.normalScale.set(1,scale); m.needsUpdate=true;
+                expect(await sample(sign*scale)).toBeGreaterThan(4 * await sample(-sign*scale));
+            }
         }
     } finally { r.dispose(); }
 });

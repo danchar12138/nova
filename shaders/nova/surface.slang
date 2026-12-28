@@ -276,7 +276,8 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
     }
 
     float3 frameNormal = n;
-    float2 normalRms = 0.0;
+    o.s = surfaceDefaults();
+    float2 mapVariance = 0.0;
     float3 normalT = t, normalB = bt;
     if (matUsesUv1(m, kTexNormal))
         matUvFrame(n, dpdx, dpdy, dxPair.zw, dyPair.zw, normalT, normalB);
@@ -286,7 +287,7 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
         if (m.tex[kTexNormal] != kInvalid)
         {
             float4 normalSample = sampleSlot(m, kTexNormal, uvPair, dxPair, dyPair, float4(0.5, 0.5, 1, 1));
-            normalRms.x = normalSample.w;
+            mapVariance.x = mapFootprint(m, uvPair, dxPair, dyPair, normalT, normalB, matNormalScale(m), normalSample.w, m.extensionViews.w & 3u, o.s.baseAxis);
             tn = matNormalFromSample(m, normalSample.xyz);
             tn.xy *= matNormalScale(m);
         }
@@ -327,7 +328,6 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
             curvature = normalFootprintVariance(dx - frameNormal * dot(frameNormal, dx), dy - frameNormal * dot(frameNormal, dy));
         }
     }
-    o.s = surfaceDefaults();
     o.s.baseColor = base.rgb;
     o.s.metalness = metalness;
     o.s.roughness = roughness;
@@ -335,10 +335,10 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
     if (matHasCoatNormal(m))
     {
         float4 texel = sampleSlot(matCoatNormalData(m), kTexNormal, uvPair, dxPair, dyPair, float4(0.5, 0.5, 1, 1));
-        normalRms.y = texel.w;
         float3 coatT = t, coatB = bt;
         if (matUsesUv1(matCoatNormalData(m), kTexNormal))
             matUvFrame(frameNormal, dpdx, dpdy, dxPair.zw, dyPair.zw, coatT, coatB);
+        mapVariance.y = mapFootprint(matCoatNormalData(m), uvPair, dxPair, dyPair, coatT, coatB, m.uvRot[2].ww, texel.w, (m.extensionViews.w >> 2u) & 3u, o.s.coatAxis);
         o.s.coatNormal = coatFrameNormal(m, texel.xyz, coatT, coatB, frameNormal);
     }
     o.s.geometricNormal = geometricNormal;
@@ -363,7 +363,7 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
     if (isHairModel(m.model))
         o.s.modelParams.w = interp2(v0.uv1, v1.uv1, v2.uv1, bary.lambda).x;   // the fibre radius (HairStrands writes it into uv1.x)
     float layerTransmission = applyMaterialLayerTextures(m, uvPair, dxPair, dyPair, o.s);
-    filterPrimaryLobes(m, curvature * pixelVariance, normalRms, o.s);
+    filterPrimaryLobes(m, curvature * pixelVariance, mapVariance, o.s);
     o.s.transmission = layerTransmission;
     o.position = position;
     o.viewDir = viewDir;

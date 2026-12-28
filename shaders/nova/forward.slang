@@ -195,7 +195,7 @@ struct StandardMaterial : IMaterial
         float4 base = m.baseColor * baseSample;
         float4 mr = sampleSlotPs(m, kTexMetalRough, uvPair, dxPair, dyPair, float4(1, 1, 1, 1));
         float3 n = i.normal;
-        float2 normalRms = 0.0;
+        float2 mapVariance = 0.0;
         if (m.tex[kTexNormal] != kInvalid || matHasCoatNormal(m))
         {
             float3 t, b;
@@ -218,18 +218,17 @@ struct StandardMaterial : IMaterial
             if (matHasCoatNormal(m))
             {
                 float4 texel = sampleSlotPs(matCoatNormalData(m), kTexNormal, uvPair, dxPair, dyPair, float4(0.5, 0.5, 1, 1));
-                normalRms.y = texel.w;
                 float3 coatT = t, coatB = b;
                 if (matUsesUv1(matCoatNormalData(m), kTexNormal)) {
                     coatT = normalize(i.tangent1.xyz - n * dot(n, i.tangent1.xyz));
                     coatB = cross(n, coatT) * i.tangent1.w;
                 }
+                mapVariance.y = mapFootprint(matCoatNormalData(m), uvPair, dxPair, dyPair, coatT, coatB, m.uvRot[2].ww, texel.w, (m.extensionViews.w >> 2u) & 3u, s.coatAxis);
                 s.coatNormal = coatFrameNormal(m, texel.xyz, coatT, coatB, n);
             }
             if (m.tex[kTexNormal] != kInvalid)
             {
                 float4 normalSample = sampleSlotPs(m, kTexNormal, uvPair, dxPair, dyPair, float4(0.5, 0.5, 1, 1));
-                normalRms.x = normalSample.w;
                 float3 tn = matNormalFromSample(m, normalSample.xyz);
                 tn.xy *= matNormalScale(m);
                 float3 normalT = t, normalB = b;
@@ -237,6 +236,7 @@ struct StandardMaterial : IMaterial
                     normalT = normalize(i.tangent1.xyz - n * dot(n, i.tangent1.xyz));
                     normalB = cross(n, normalT) * i.tangent1.w;
                 }
+                mapVariance.x = mapFootprint(m, uvPair, dxPair, dyPair, normalT, normalB, matNormalScale(m), normalSample.w, m.extensionViews.w & 3u, s.baseAxis);
                 n = normalize(normalT * tn.x + normalB * tn.y + n * tn.z);
             }
         }
@@ -281,7 +281,7 @@ struct StandardMaterial : IMaterial
         }
 #endif
         s.transmission = applyMaterialLayerTextures(m, uvPair, dxPair, dyPair, s);
-        filterPrimaryLobes(m, i.pixelVariance * normalFootprintVariance(ddx(i.normal), ddy(i.normal)), normalRms, s);
+        filterPrimaryLobes(m, i.pixelVariance * normalFootprintVariance(ddx(i.normal), ddy(i.normal)), mapVariance, s);
         return s;
     }
 };

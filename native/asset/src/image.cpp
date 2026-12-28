@@ -89,14 +89,15 @@ Footprint footprint(uint32_t n, uint32_t i) {
 }
 
 template <bool Normal, bool Srgb, bool Variance = false>
-void reduceLevel(const uint8_t* src, uint32_t sw, uint32_t sh, uint8_t* dst, uint32_t dw, uint32_t dh) {
+void reduceLevel(const uint8_t* src, uint32_t sw, uint32_t sh, uint8_t* dst, uint32_t dw, uint32_t dh,
+                 const uint8_t* previous = nullptr, uint8_t* directions = nullptr) {
     const auto& table = srgbTable();
     const double total = double(sw % 2 ? sw : 2) * (sh % 2 ? sh : 2);
     for (uint32_t y = 0; y < dh; ++y) {
         const auto fy = footprint(sh, y);
         for (uint32_t x = 0; x < dw; ++x) {
             const auto fx = footprint(sw, x);
-            double sum[4]{};
+            double sum[6]{};
             for (uint32_t j = 0; j < fy.count; ++j) {
                 const uint8_t* row = src + (size_t(2 * y + j) * sw + 2 * x) * 4;
                 for (uint32_t i = 0; i < fx.count; ++i) {
@@ -106,7 +107,17 @@ void reduceLevel(const uint8_t* src, uint32_t sw, uint32_t sh, uint8_t* dst, uin
                     if constexpr (Variance) {
                         // E[x²+y²] includes the variance inside every contributing child.
                         const double u = 2.0 * p[0] - 255.0, v = 2.0 * p[1] - 255.0;
-                        sum[3] += w * (u * u + v * v + p[3] * p[3]);
+                        const double trace = p[3] * p[3];
+                        sum[3] += w * (u * u + v * v + trace);
+                        if (directions) {
+                            // Traceless part of the second moment in tangent space. Carry the
+                            // child covariance as well as variation between the child means.
+                            const auto k = (p - src) / 2;
+                            const double xx = previous ? (previous[k] - 128) / 127.0 : 0;
+                            const double xy = previous ? (previous[k + 1] - 128) / 127.0 : 0;
+                            sum[4] += w * (u * u - v * v + trace * xx);
+                            sum[5] += w * (2 * u * v + trace * xy);
+                        }
                     } else if constexpr (!Normal)
                         sum[3] += w * p[3];
                 }
@@ -114,8 +125,16 @@ void reduceLevel(const uint8_t* src, uint32_t sw, uint32_t sh, uint8_t* dst, uin
             uint8_t* d = dst + (size_t(y) * dw + x) * 4;
             if constexpr (Variance) {
                 const double u = 2 * sum[0] / total - 255, v = 2 * sum[1] / total - 255;
-                d[3] = static_cast<uint8_t>(
-                    std::lround(std::sqrt(std::clamp(sum[3] / total - u * u - v * v, 0.0, 65025.0))));
+                const double trace = sum[3] / total - u * u - v * v;
+                d[3] = static_cast<uint8_t>(std::lround(std::sqrt(std::clamp(trace, 0.0, 65025.0))));
+                if (directions) {
+                    const double scale = d[3] ? 127.0 / trace : 0;
+                    auto* pair = directions + (size_t(y) * dw + x) * 2;
+                    pair[0] = static_cast<uint8_t>(
+                        128 + std::lround(std::clamp((sum[4] / total - u * u + v * v) * scale, -127.0, 127.0)));
+                    pair[1] = static_cast<uint8_t>(
+                        128 + std::lround(std::clamp((sum[5] / total - 2 * u * v) * scale, -127.0, 127.0)));
+                }
             }
             if constexpr (Normal) {
                 for (int c = 0; c < 3; ++c) sum[c] = sum[c] / (127.5 * total) - 1.0;
@@ -137,12 +156,15 @@ void reduceLevel(const uint8_t* src, uint32_t sw, uint32_t sh, uint8_t* dst, uin
 }
 
 std::vector<uint8_t> buildChain(const uint8_t* rgba, uint32_t width, uint32_t height, bool srgb, bool normal,
-                                uint32_t* levelCount, bool variance = false) {
+                                uint32_t* levelCount, bool variance = false, bool directional = false) {
     const uint32_t levels = mipLevelCount(width, height);
     if (levelCount) *levelCount = levels;
     size_t total = 0;
     for (uint32_t w = width, h = height, i = 0; i < levels; ++i, w = std::max(1u, w >> 1), h = std::max(1u, h >> 1)) total += size_t(w) * h * 4;
-    std::vector<uint8_t> out(total);
+    const size_t extra = directional ? (total - size_t(width) * height * 4) / 2 : 0;
+    std::vector<uint8_t> out(total + extra);
+    auto* directions = extra ? out.data() + total : nullptr;
+    const uint8_t* previous = nullptr;
     std::copy_n(rgba, size_t(width) * height * 4, out.begin());
     if (variance)
         for (size_t i = 3; i < size_t(width) * height * 4; i += 4) out[i] = 0;
@@ -151,13 +173,17 @@ std::vector<uint8_t> buildChain(const uint8_t* rgba, uint32_t width, uint32_t he
         uint8_t* dst = src + size_t(width) * height * 4;
         const uint32_t dw = std::max(1u, width >> 1), dh = std::max(1u, height >> 1);
         if (variance && normal)
-            reduceLevel<true, false, true>(src, width, height, dst, dw, dh);
+            reduceLevel<true, false, true>(src, width, height, dst, dw, dh, previous, directions);
         else if (variance)
-            reduceLevel<false, false, true>(src, width, height, dst, dw, dh);
+            reduceLevel<false, false, true>(src, width, height, dst, dw, dh, previous, directions);
         else if (normal)
             reduceLevel<true, false>(src, width, height, dst, dw, dh);
         else if (srgb) reduceLevel<false, true>(src, width, height, dst, dw, dh);
         else reduceLevel<false, false>(src, width, height, dst, dw, dh);
+        if (directions) {
+            previous = directions;
+            directions += size_t(dw) * dh * 2;
+        }
         src = dst;
         width = dw;
         height = dh;
@@ -300,8 +326,9 @@ std::vector<uint8_t> buildMipChainRgba8(const uint8_t* rgba, uint32_t width, uin
     return buildChain(rgba, width, height, srgb, false, levelCount);
 }
 
-std::vector<uint8_t> buildNormalFootprint(const uint8_t* rgba, uint32_t width, uint32_t height, bool normalize) {
-    return buildChain(rgba, width, height, false, normalize, nullptr, true);
+std::vector<uint8_t> buildNormalFootprint(const uint8_t* rgba, uint32_t width, uint32_t height, bool normalize,
+                                          bool directional) {
+    return buildChain(rgba, width, height, false, normalize, nullptr, true, directional);
 }
 
 std::vector<uint8_t> buildMipChainNormalRgba8(const uint8_t* rgba, uint32_t width, uint32_t height, uint32_t* levelCount) {

@@ -42,6 +42,7 @@ float3 volumeTransmittance(float3 sigma, float distance)
 struct Surface
 {
     float2 footprintWeight;
+    float4 baseAxis, coatAxis;
     float3 baseColor;
     float metalness;
     float roughness;      // perceptual
@@ -84,18 +85,43 @@ float normalMapVariance(uint mode, float rms)
     return mode == 0u ? 0.0 : rms * rms * (mode == 2u ? 4.0 / 9.0 : 1.0);
 }
 
-// Apply once, after layer textures. An independent coat normal must not inherit base-map variation.
-void filterPrimaryLobes(MaterialData m, float curvature, float2 rms, inout Surface s)
+// A half-size RG view starts at mip 1. The same UV gradients select corresponding levels.
+// XYZ stores the major tangent axis, W the normalized eigenvalue difference.
+float mapFootprint(MaterialData m, float4 uv, float4 dx, float4 dy, float3 t, float3 b,
+                   float2 scale, float rms, uint mode, out float4 axis)
+{
+    axis = 0;
+    float variance = normalMapVariance(mode, rms);
+    uint view = m.extensionViews.w >> 8u;
+    if (variance <= 0.0 || view == 0u) return 0;
+    float2 rg = texture2D(view - 1u).SampleGrad(samplerState(m.sampler[kTexNormal]),
+        matSlotUv(m, kTexNormal, uv), matSlotDuv(m, kTexNormal, dx), matSlotDuv(m, kTexNormal, dy)).rg;
+    float2 q = (rg * 255.0 - 128.0) / 127.0;
+    // Suppress accidental orientation in small samples of isotropic noise.
+    q *= smoothstep(0.25, 0.8, length(q)) / max(1.0, length(q));
+    float xx = (1 + q.x) * scale.x * scale.x;
+    float yy = (1 - q.x) * scale.y * scale.y;
+    float2 delta = float2(xx - yy, 2 * q.y * scale.x * scale.y);
+    float magnitude = length(delta);
+    if (magnitude > 1e-7) {
+        float2 v = delta.x >= 0 ? float2(magnitude + delta.x, delta.y) : float2(delta.y, magnitude - delta.x);
+        axis = float4(t * v.x + b * v.y, saturate(magnitude / (xx + yy)));
+    }
+    return variance * 0.5 * (xx + yy);
+}
+
+// Independent coat normals have their own frame and variation. Curvature remains isotropic.
+void filterPrimaryLobes(MaterialData m, float curvature, float2 maps, inout Surface s)
 {
     if ((m.flags & kMatSpecularAA) == 0u) return;
-    float2 scale = matNormalScale(m);
-    float variation = normalMapVariance(m.extensionViews.w & 3u, rms.x) * 0.5 * dot(scale, scale);
-    float coatScale = m.uvRot[2].w;
-    float coat = matHasCoatNormal(m) ? normalMapVariance(m.extensionViews.w >> 2u, rms.y) * coatScale * coatScale : variation;
-    float2 variance = curvature + float2(variation, coat);
-    float2 alpha = float2(s.roughness, s.coatRoughness);
+    if (!matHasCoatNormal(m)) { maps.y = maps.x; s.coatAxis = s.baseAxis; }
+    float2 variance = curvature + maps;
+    float2 alpha = max(float2(s.roughness, s.coatRoughness), kMinRoughness);
     alpha *= alpha;
-    s.footprintWeight = variance / max(alpha * alpha + variance, 1e-8);
+    float2 total = alpha * alpha + variance;
+    s.footprintWeight = variance / total;
+    s.baseAxis.w *= maps.x / total.x;
+    s.coatAxis.w *= maps.y / total.y;
     s.roughness = roughnessFromVariance(s.roughness, variance.x);
     if (s.coatWeight > 0.0)
         s.coatRoughness = roughnessFromVariance(s.coatRoughness, variance.y);
@@ -107,6 +133,7 @@ Surface surfaceDefaults()
     s.baseColor = float3(0.8, 0.8, 0.8);
     s.metalness = 0.0;
     s.footprintWeight = 0;
+    s.baseAxis = s.coatAxis = 0;
     s.roughness = 0.5;
     s.normal = float3(0, 1, 0);
     s.geometricNormal = float3(0, 1, 0);
@@ -147,6 +174,7 @@ static const float kHairSpecAlbedo = 0.05;
 struct BsdfInputs
 {
     float2 footprintWeight;
+    float4 baseAxis, coatAxis;
     float3 n;
     float3 v;
     float nov;
@@ -205,13 +233,26 @@ float D_GGX(float noh, float alpha)
 
 // Approximate the finite footprint with a normalized Gaussian slope lobe. Pure GGX
 // broadening would add long tails even when the underlying surface is a mirror.
-float D_filtered(float noh, float alpha, float weight)
+float D_filtered(float noh, float alpha, float weight, float3 n, float3 h, float4 axis)
 {
     float ggx = D_GGX(noh, alpha);
     if (weight <= 0.0) return ggx;
     float cos2 = max(noh * noh, 1e-6);
     float a2 = alpha * alpha;
-    float beckmann = exp((cos2 - 1.0) / (cos2 * a2)) / (kPi * a2 * cos2 * cos2);
+    float exponent = (1.0 - cos2) / a2;
+    float area = a2;
+    if (axis.w > 0.0) {
+        float3 tangent = axis.xyz - n * dot(n, axis.xyz);
+        float len2 = dot(tangent, tangent);
+        if (len2 > 1e-12) {
+            tangent *= rsqrt(len2);
+            float2 p = float2(dot(tangent, h), dot(cross(n, tangent), h));
+            float2 widths = a2 * float2(1 + axis.w, max(1 - axis.w, 1e-5));
+            exponent = dot(p, p / widths);
+            area = sqrt(widths.x * widths.y);
+        }
+    }
+    float beckmann = exp(-exponent / cos2) / (kPi * area * cos2 * cos2);
     return lerp(ggx, beckmann, weight);
 }
 
@@ -334,6 +375,8 @@ BsdfInputs makeBsdf(Surface s, float3 v, Texture2D<float4> dfgTable, SamplerStat
 {
     BsdfInputs b;
     b.footprintWeight = s.footprintWeight;
+    b.baseAxis = s.baseAxis;
+    b.coatAxis = s.coatAxis;
     b.n = s.normal;
     b.v = v;
     b.model = s.model;
@@ -763,7 +806,7 @@ void evalLobes(BsdfInputs b, float3 l, out float3 diffuse, out float3 specular)
         }
         else
         {
-            d = D_filtered(noh, b.alpha, b.footprintWeight.x);
+            d = D_filtered(noh, b.alpha, b.footprintWeight.x, b.n, h, b.baseAxis);
             vis = V_SmithGGXCorrelated(b.nov, nol, b.alpha);
         }
         specular = d * vis * f * b.energy * lightScale * nol;
@@ -772,7 +815,7 @@ void evalLobes(BsdfInputs b, float3 l, out float3 diffuse, out float3 specular)
     }
     if (coatNol > 0.0)
     {
-        float dc = D_filtered(saturate(dot(b.coatN, h)), b.coatAlpha, b.footprintWeight.y);
+        float dc = D_filtered(saturate(dot(b.coatN, h)), b.coatAlpha, b.footprintWeight.y, b.coatN, h, b.coatAxis);
         float vc = V_SmithGGXCorrelated(b.coatNov, coatNol, b.coatAlpha);
         specular += b.coat * dc * vc * (b.coatF0 + (1.0 - b.coatF0) * pow(1.0 - voh, 5.0)) * coatNol;
     }

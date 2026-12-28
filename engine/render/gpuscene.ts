@@ -5,7 +5,7 @@ import {
 } from "../gpu";
 import { renderConfig } from "../app";
 import type { BakedGeometry } from "../assets/gltf";
-import { buildMipChainRgba8, cutoutOptions } from "../assets/mips";
+import { buildMipChainRgba8, buildNormalFootprint, cutoutOptions } from "../assets/mips";
 import { NovaError } from "../errors";
 import { packFiniteHalf } from "../math/half";
 import { Matrix4, type Sphere } from "../math";
@@ -766,7 +766,10 @@ export class GpuSceneResources extends GpuGeometryCache {
     specularAAMaterials = 0;
     /** Entries binding a normal variance mip chain on the base or coat. */
     normalVarianceMaterials = 0;
-    private readonly textures = new Map<number, { gpu: GpuTexture; version: number }>();
+    /** Unique RG8 direction payload in this table, excluding device alignment and cached unused images. */
+    normalDirectionBytes = 0;
+    private readonly boundDirections = new Set<number>();
+    private readonly textures = new Map<number, { gpu: GpuTexture; direction?: GpuTexture; directionBytes: number; version: number }>();
     private readonly samplers = new Map<string, GpuSampler>();
     private readonly materialIndex = new Map<number, number>();
     private readonly textureViews = new Map<number, { gpu: GpuBuffer; words: Uint32Array }>();
@@ -788,6 +791,8 @@ export class GpuSceneResources extends GpuGeometryCache {
         const words = new Uint32Array(data.buffer), packedFlags = new Uint32Array(list.length);
         const normalFilters = new Uint8Array(list.length);
         this.specularAAMaterials = this.normalVarianceMaterials = 0;
+        this.normalDirectionBytes = 0;
+        this.boundDirections.clear();
         this.materialImages.clear();
         this.hasVirtualSlots = this.hasAntiTile = false;
         list.forEach((m, i) => {
@@ -896,8 +901,8 @@ export class GpuSceneResources extends GpuGeometryCache {
             throw new NovaError("NV-ASSET-0001", `texture ${t.name || t.source || t.id}: normal mip generation requires linear colorSpace`);
         }
         const filter = t.mipContent === "normal" ? "normal" : t.colorSpace;
-        const bytes = normalVariance ? buildMipChainRgba8(source, t.width, t.height, filter === "normal" ? "normal-rms" : "linear-rms") :
-            generate ? buildMipChainRgba8(source, t.width, t.height, filter, cutoutOptions(t)) : source;
+        const footprint = normalVariance ? buildNormalFootprint(source, t.width, t.height, filter === "normal") : undefined;
+        const bytes = footprint?.rgba ?? (generate ? buildMipChainRgba8(source, t.width, t.height, filter, cutoutOptions(t)) : source);
         // Validate all levels before replacing a live texture, including partial 4x4 BC blocks.
         const offsets = [0];
         let w = t.width, h = t.height, total = 0;
@@ -912,15 +917,40 @@ export class GpuSceneResources extends GpuGeometryCache {
             width: t.width, height: t.height, format, mipLevels: levels, usage: TextureUsage.Sampled | TextureUsage.CopyDst,
             name: t.name || t.source || `texture#${t.id}`,
         });
+        let direction: GpuTexture | undefined;
         try {
             for (let mip = 0; mip < levels; ++mip) gpu.write(bytes.subarray(offsets[mip], offsets[mip + 1]), { mip });
+            if (footprint) {
+                direction = createTexture({
+                    width: Math.max(1, t.width >> 1), height: Math.max(1, t.height >> 1),
+                    format: "rg8unorm", mipLevels: levels - 1, usage: TextureUsage.Sampled | TextureUsage.CopyDst,
+                    name: `normal directions #${t.id}`,
+                });
+                if (direction.srvIndex >= 0xffffff) throw new NovaError("NV-RENDER-0001", "normal direction view exceeds 24 bits");
+                for (let mip = 1; mip < levels; ++mip) {
+                    const begin = (offsets[mip]! - offsets[1]!) / 2, end = (offsets[mip + 1]! - offsets[1]!) / 2;
+                    direction.write(footprint.directions.subarray(begin, end), { mip: mip - 1 });
+                }
+            }
         } catch (error) {
+            direction?.dispose();
             gpu.dispose();
             throw error;
         }
         existing?.gpu.dispose();
-        this.textures.set(key, { gpu, version: t.version });
+        existing?.direction?.dispose();
+        this.textures.set(key, { gpu, direction, directionBytes: footprint?.directions.byteLength ?? 0, version: t.version });
         return gpu;
+    }
+
+    // Upper 24 bits of both normal records hold a one-based direction SRV. Low byte is modes or UV channel.
+    private directionWord(t: Texture): number {
+        const entry = this.textures.get(~t.id)!;
+        if (!this.boundDirections.has(t.id)) {
+            this.boundDirections.add(t.id);
+            this.normalDirectionBytes += entry.directionBytes;
+        }
+        return (entry.direction!.srvIndex + 1) << 8;
     }
 
     private validateUvChannel(texture: Texture): void {
@@ -937,7 +967,7 @@ export class GpuSceneResources extends GpuGeometryCache {
         const words = new Uint32Array(8), floats = new Float32Array(words.buffer);
         words[0] = virt !== null ? virt : gpu ? texture.sampledIndex(gpu) : INVALID;
         words[1] = virt !== null ? VirtualTextureSystem.of(texture as VirtualTexture).tableIndex : gpu ? this.getSampler(texture).index : 0;
-        floats.set([...texture.repeat, ...texture.offset], 2); floats[6] = texture.rotation; words[7] = texture.channel;
+        floats.set([...texture.repeat, ...texture.offset], 2); floats[6] = texture.rotation; words[7] = texture.channel | (variance ? this.directionWord(texture) : 0);
         const key = variance ? ~texture.id : texture.id;
         let entry = this.textureViews.get(key);
         if (!entry) {
@@ -1113,6 +1143,7 @@ export class GpuSceneResources extends GpuGeometryCache {
             if (virt !== null) this.hasVirtualSlots = true;
             const gpu = tex && virt === null ? (slot === TEX_NORMAL && baseFilter ?
                 this.uploadTexture(tex, true) : this.materialImage(tex)) : null;
+            if (slot === TEX_NORMAL && baseFilter && tex) outU[f + NORMAL_FILTER_MODES] = outU[f + NORMAL_FILTER_MODES]! | this.directionWord(tex);
             outU[f + 20 + slot] = virt !== null ? virt : tex && gpu ? tex.sampledIndex(gpu) : INVALID;
             outU[f + 30 + slot] = virt !== null ? VirtualTextureSystem.of(tex as VirtualTexture).tableIndex : tex && gpu ? this.getSampler(tex).index : 0;
             const o = f + 40 + slot * 4;
@@ -1158,10 +1189,12 @@ export class GpuSceneResources extends GpuGeometryCache {
         this.table?.dispose(); this.records?.dispose(); this.args?.dispose(); this.visible?.dispose();
         this.table = this.records = null;
         this.args = this.visible = undefined;
-        for (const t of this.textures.values()) t.gpu.dispose();
+        for (const t of this.textures.values()) { t.gpu.dispose(); t.direction?.dispose(); }
         for (const s of this.samplers.values()) s.dispose();
         for (const entry of this.textureViews.values()) entry.gpu.dispose();
         this.textureViews.clear();
+        this.normalDirectionBytes = 0;
+        this.boundDirections.clear();
         this.materialImages.clear();
         this.textures.clear(); this.samplers.clear(); this.materialIndex.clear();
     }

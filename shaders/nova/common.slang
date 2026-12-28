@@ -131,7 +131,7 @@ struct MaterialData
     float4 modelParams;      // shading model specific (hair: x shift, y azimuthal roughness; eye: x iris depth, y iris radius, z cornea ior)
     float4 uvRot[3];         // last zw: coat view + 1 (uint bits), scale; KHR_texture_transform rotation (radians) of slot s in uvRot[s / 4][s % 4]; 0 = none
     uint4 layerViews;        // one-based texture views: coat roughness, iridescence, specular weight, sheen roughness
-    uint4 extensionViews;    // one-based texture views: volume thickness, specular color, iridescence thickness, then base/coat normal filter modes (2 bits each)
+    uint4 extensionViews;    // one-based texture views: volume thickness, specular color, iridescence thickness, then base/coat filter modes (2 bits each) and one-based direction SRV in bits 8..31
 };
 // Compile-time selection preserves declared scalar behavior in existing playable variants.
 float2 matNormalScale(MaterialData m)
@@ -205,6 +205,7 @@ MaterialData matFrameView(MaterialData m, uint oneBased)
     m.sampler[kTexNormal] = view.Load(4);
     m.uvTransform[kTexNormal] = asfloat(view.Load4(8));
     m.uvRot[0][2] = asfloat(view.Load(24));
+    m.extensionViews.w = (m.extensionViews.w & 255u) | (view.Load(28) & ~255u);
 #ifdef NOVA_MATERIAL_UV1
     m.flags = (m.flags & ~(1u << (16u + kTexNormal))) | ((view.Load(28) & 1u) << (16u + kTexNormal));
 #endif

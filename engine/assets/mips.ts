@@ -49,3 +49,18 @@ export function buildMipChainRgba8(source: Uint8Array, width: number, height: nu
     }
     return new Uint8Array(native.imageMipChain(source, width, height, filter));
 }
+
+/** Tangent normal mip statistics for custom highlights. `rgba` matches the RMS mip chain,
+ * `directions` contains tightly packed RG8 levels starting at mip 1 (empty for 1x1).
+ * Decode (byte-128)/127 as (varX-varY, 2*covXY) divided by total variance. Neutral is (128,128).
+ * `normalize` renormalizes each RGB mip, as in the normal filter. Source bytes stay untouched.
+ * @example
+ * const {rgba,directions} = buildNormalFootprint(new Uint8Array([96,128,251,255,160,128,251,255]),2,1);
+ */
+export function buildNormalFootprint(source: Uint8Array, width: number, height: number, normalize = true) {
+    if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 || width * height * 4 > source.byteLength)
+        throw new NovaError("NV-ASSET-0001", "buildNormalFootprint needs positive integer dimensions and a complete RGBA8 level");
+    const bytes = new Uint8Array(native.imageMipChain(source, width, height, normalize ? "normal-tensor" : "linear-tensor"));
+    const boundary = width * height * 4 + (bytes.length - width * height * 4) / 3 * 2;
+    return { rgba: bytes.subarray(0,boundary), directions: bytes.subarray(boundary) };
+}

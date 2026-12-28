@@ -1,9 +1,32 @@
 import { BufferUsage, Color, DataTexture, Mesh, MeshBasicMaterial, PerspectiveCamera, PlaneGeometry, Renderer, Scene,
-    buildMipChainRgba8, compressTexture, copyTexture, createBuffer, createComputePipeline, createTexture, TextureUsage } from "nova";
+    buildMipChainRgba8, buildNormalFootprint, compressTexture, copyTexture, createBuffer, createComputePipeline, createTexture, TextureUsage } from "nova";
 import { linearSceneRgb } from "./linear-scene-rgb";
 import { GpuSceneResources } from "nova/render/gpuscene";
 import { writeFile } from "nova/fs";
 import { expect, it } from "nova/test";
+
+it("texture mip energy > normal covariance survives odd reductions and mirrored axes without changing RMS or source", () => {
+    for (const [x,y,u,v] of [[32,0,255,128],[0,32,1,128],[32,32,128,255],[32,-32,128,1],[0,0,128,128]] as const) {
+        const pixels = new Uint8Array(5*3*4);
+        for (let i=0;i<pixels.length;i+=4) {
+            const sign = i & 4 ? 1 : -1;
+            pixels.set([128+x*sign,128+y*sign,247,i],i);
+        }
+        const copy = pixels.slice();
+        for (const normalize of [false,true]) {
+            const {rgba,directions} = buildNormalFootprint(pixels,5,3,normalize);
+            expect(directions.length).toBe(6);
+            for (let i=0;i<6;i+=2) {
+                expect(directions[i]).toBe(u);
+                expect(directions[i+1]).toBe(v);
+            }
+            const reference = buildMipChainRgba8(copy,5,3,normalize ? "normal-rms" : "linear-rms");
+            expect(rgba.join()).toBe(reference.join());
+            expect(pixels.join()).toBe(copy.join());
+        }
+    }
+    expect(buildNormalFootprint(new Uint8Array(4),1,1).directions.length).toBe(0);
+});
 
 it("texture mip energy > preserves linear light, normal directions, odd edges and supplied levels on the GPU", async () => {
     const resources = new GpuSceneResources();

@@ -42,7 +42,8 @@ std::vector<uint8_t> buildCutoutMipChainRgba8(const uint8_t* rgba, uint32_t widt
 std::vector<uint8_t> buildMipChainNormalRgba8(const uint8_t* rgba, uint32_t width, uint32_t height, uint32_t* levelCount);
 
 // Private normal-slot upload. Alpha stores RMS tangent deviation, never source opacity.
-std::vector<uint8_t> buildNormalFootprint(const uint8_t* rgba, uint32_t width, uint32_t height, bool normalize);
+std::vector<uint8_t> buildNormalFootprint(const uint8_t* rgba, uint32_t width, uint32_t height, bool normalize,
+                                          bool directional = false);
 
 /// Number of levels of a full chain for the given size.
 uint32_t mipLevelCount(uint32_t width, uint32_t height);
