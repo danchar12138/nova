@@ -222,8 +222,9 @@ Result<void> Nrd::denoise(nvrhi::ICommandList* cmd, const NrdFrame& in) {
     const float scale = std::min(1.0f, static_cast<float>(std::min(in.width, in.height)) / 720.0f);
     reblur.specularPrepassBlurRadius *= scale;
     reblur.maxBlurRadius = std::max(reblur.minBlurRadius, reblur.maxBlurRadius * scale);
+    // Keep enough separation to decorrelate neighboring stochastic opacity samples.
     reblur.historyFixBasePixelStride =
-        std::max(1u, static_cast<uint32_t>(reblur.historyFixBasePixelStride * scale + 0.5f));
+        std::max(4u, static_cast<uint32_t>(reblur.historyFixBasePixelStride * scale + 0.5f));
     if (nrd::Result r = nrd::SetDenoiserSettings(*d.instance, kReblur, &reblur); r != nrd::Result::SUCCESS) {
         return makeError(err::RENDER_4, std::format("nrd::SetDenoiserSettings failed ({})", static_cast<int>(r)));
     }
