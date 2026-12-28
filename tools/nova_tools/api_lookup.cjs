@@ -125,12 +125,17 @@ function linkedObserver(doc = "") {
         if (target?.kind === 'control' && target.readOnly) return name;
     }
 }
+// Both short discovery cards and full contracts follow the same live declaration edges.
+function declarationLinks(row) {
+    const links = new Set();
+    for (const [, name] of (row.doc || '').matchAll(/\{@link(?:code|plain)?\s+([\w$.]+)(?=[\s|}])/g)) {
+        if (name !== row.name && byName.has(name)) links.add(name);
+    }
+    return [...links];
+}
 function detail(row) {
     const related = references(row.signature).filter(n => n !== row.name && (seen.has(n) || (roots.has(n) && /^[A-Z]/.test(n))));
-    // Follow declaration-local JSDoc links only when the target is actually queryable.
-    for (const [, name] of row.doc.matchAll(/\{@link(?:code|plain)?\s+([\w$.]+)(?=[\s|}])/g)) {
-        if (name !== row.name && byName.has(name) && !related.includes(name)) related.push(name);
-    }
+    for (const name of declarationLinks(row)) if (!related.includes(name)) related.push(name);
     const owner = ownerOf(row.name), fields = children.get(row.name) || [];
     const next = {module:["api", "--module", group(row)], source:["api", row.name, "--source"]};
     if (row.name === "InputEvent" || group(row) === "input") next.replay = ["run", "input", "-h", "--json"];
@@ -454,7 +459,7 @@ function semantic(text, scored, base, limit, covered, evidence) {
         function add(row, via, score) {
             info.suggestions.push({name:row.name, via, similarity:Number(score.toFixed(3)),
                 lookup_args:row.lookup_args || ['api', row.name], source:row.source, line:row.line,
-                summary:headline(row).slice(0, 150)});
+                summary:shortSummary(headline(row), 150)});
         }
     } catch (error) {
         base.semantic = {status:'unavailable', reason:error.message.slice(0, 220)};
@@ -469,10 +474,23 @@ for (const row of input.discovery || []) {
 function identifier(name) {
     return publicRows.get(name) || identifiers.get(name.toLowerCase());
 }
+function shortSummary(text, budget) {
+    const plain = text.trim().replace(/\{@link(?:code|plain)?\s+([^\s|}]+)[^}]*}/g, '$1');
+    if (plain.startsWith('@')) return '';
+    if (plain.length <= budget) return plain;
+    // Prefer a complete word or qualified name. Unsegmented prose still gets the full budget.
+    const prefix = plain.slice(0, budget-1).replace(/[\uD800-\uDBFF]$/, '');
+    const boundary = prefix.replace(/[\w$.]+$/, '').trimEnd();
+    return (boundary.length >= budget/2 ? boundary : prefix.trimEnd()) + '…';
+}
 function card(row, expanded=false) {
     if (row.lookup_args) return {...row, qualified_only:undefined};
     const doc = row.doc || "";
-    const example = expanded && doc.match(/@example\s+([^@]+)/)?.[1]?.trim();
+    // Inline links and literal @ in examples are not block tags.
+    const sections = doc.split(/(?:^|\r?\n)\s*(?=@[a-zA-Z])/);
+    const example = expanded && sections.find(s=>/^@example\s/.test(s))?.slice(8).trim();
+    const summary = expanded ? sections[0] : headline(row);
+    const links = input.targets ? declarationLinks(row) : [];
     return {
         name:row.name, kind:row.kind, module:row.module, source:row.source, line:row.line,
         observe: input.targets ? linkedObserver(doc) : undefined,
@@ -481,7 +499,8 @@ function card(row, expanded=false) {
         static_calls:input.targets || input.outcomes ? row.static_calls?.slice(0,3) : undefined,
         signature:row.signature.length > 400 ? row.signature.slice(0,397) + "..." : row.signature,
         signature_truncated:row.signature.length > 400,
-        summary:expanded ? doc.split("@")[0].trim().slice(0,320) : headline(row).slice(0,180),
+        summary:shortSummary(summary, expanded ? 320 : 180),
+        related:links.length ? links.slice(0,3) : undefined,
         example:example && example.length <= 300 ? example : undefined
     };
 }

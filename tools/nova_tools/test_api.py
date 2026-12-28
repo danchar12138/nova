@@ -587,6 +587,19 @@ class SourceEvidenceTests(unittest.TestCase):
 
 
 class TaskDiscoveryTests(unittest.TestCase):
+    def test_discovery_keeps_actionable_members_and_resolved_inline_links(self):
+        from .api_discovery import discover_content
+        result = discover_content(b'can I reuse the variance data behind specular antialiasing', '<inline>', cmd_api.typescript_lookup)
+        hit = next(hit for item in result['items'] for hit in item['implementation'] if hit['name'].endswith('.specularAA'))
+        self.assertIn(hit['name'], result['next']['expand'])
+        self.assertIn('buildNormalFootprint', hit['related'])
+        self.assertIn('buildNormalFootprint', hit['summary'])
+        self.assertNotIn('{', hit['summary'])
+        self.assertNotIn(hit['summary'], result['items'][0]['constraints'])
+        exact = lookup(hit['name'])['matches'][0]
+        self.assertTrue(set(hit['related']).issubset(exact['related']))
+
+
     def test_effect_leads_to_inherited_member_readonly_observer_and_static_site(self):
         from functools import partial
         from .api_discovery import discover_content

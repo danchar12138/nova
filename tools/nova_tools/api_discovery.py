@@ -225,7 +225,7 @@ def observer(row):
 
 
 def candidate(row):
-    result = {k: row[k] for k in ('name', 'source', 'line', 'lookup_args', 'signature', 'summary', 'example', 'hint', 'via', 'terms', 'similarity', 'test_site', 'static_calls', 'project_site') if row.get(k)}
+    result = {k: row[k] for k in ('name', 'source', 'line', 'lookup_args', 'signature', 'summary', 'related', 'example', 'hint', 'via', 'terms', 'similarity', 'test_site', 'static_calls', 'project_site') if row.get(k)}
     if row.get('via') and row.get('alignment'):
         result['alignment'] = row['alignment']
     result['availability'] = availability(row)
@@ -278,8 +278,8 @@ def discover_content(data, origin, lookup, *, preview=False):
         return dict(result, status='no-match')
     merged = {}
     resolve_tasks([(pieces, result, merged)], lookup)
-    # Keep the actionable member when the effect matched a property inherited by multiple classes.
-    entries = list(dict.fromkeys(hit['name'] if item.get('via') == 'effect' else hit['name'].split('.')[0] for item in result['items']
+    # Expand the actual member even when it was found through a signature or ordinary text.
+    entries = list(dict.fromkeys(hit['name'] for item in result['items']
                               for hit in item.get('implementation',[]) if hit.get('availability') == 'declared'
                               and hit.get('source','').startswith('engine/')))
     if entries:
@@ -356,7 +356,9 @@ def append_items(result, merged, pieces, batch):
             check = targets.get(observer(hit))
             if check:
                 item['verification'] = [candidate(check)]
-            item['constraints'] = [hit.get('hint') or hit.get('summary') or hit.get('signature') or '按声明检查前置条件。']
+            # Summaries, signatures and hints already travel on the candidate. Only add missing guidance.
+            if not any(hit.get(k) for k in ('hint', 'summary', 'signature')):
+                item['constraints'] = ['按声明检查前置条件。']
         suggestions = row.get('semantic', {}).get('suggestions', [])
         alternatives = row.get('alternatives', [])
         if matches and not explicit:
