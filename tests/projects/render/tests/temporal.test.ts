@@ -12,6 +12,8 @@ it("exact graphics > temporal resolve preserves linear HDR and caller ownership"
     const previous = texture("r32float"), depthHistory = { depth: previous, jitter: args.jitter };
     try {
         for (const invalid of [{ historyScale: 0 }, { historyScale: 1e-60 }, { historyScale: 1e50 }, { historyScale: NaN },
+            { mirrorLayer: depth }, { mirrorLayer: output }, { mirrorLayer: current }, { history, mirrorLayer: history },
+            { mirrorLayer: history, jitter: "integrated" as const },
             { mirrorMotion: depth }, { mirrorMotion: motion, jitter: "integrated" as const },
             { depthHistory }, { history, depthHistory, jitter: "integrated" as const },
             { history, depthHistory: { ...depthHistory, depth } }, { history, depthHistory: { ...depthHistory, depth: motion } },
@@ -189,6 +191,30 @@ it("exact graphics > current-only reconstruction preserves texels, phase, HDR an
             expect([0,1,2,3,4,25].map(x => pixels[3*x])).toEqual([4,3,1,1,3,4]);
         }
     } finally { taa.dispose(); current.dispose(); output.dispose(); large.dispose(); }
+});
+
+it("exact graphics > independent mirror layer tracks the unshifted footprint at native and double size", async () => {
+    const taa = new TemporalResolve();
+    const image = (width = 8) => createTexture({width, height:width, format:"rgba16float", usage:TextureUsage.Sampled | TextureUsage.Storage});
+    const current = image(), mirrorLayer = image(), native = image(), large = image(16);
+    const stripe = new Uint16Array(8*8*4);
+    try {
+        for (let i=0; i<64; ++i) {
+            if (i%8 === 4) stripe[4*i] = 0x3c00;
+            if (i%8 < 6) stripe[4*i+3] = 0x4800; // eight rays, masked beyond the right neighbor
+        }
+        current.write(stripe);
+        for (const detailed of [true,false]) {
+            if (!detailed) for (let i=0; i<64; ++i) stripe[4*i] = 0x3c00;
+            mirrorLayer.write(stripe);
+            for (const output of [native,large]) {
+                taa.dispatch({current,output,mirrorLayer,jitter:[.5,0]});
+                const {pixels} = await output.readFloats("rgb");
+                const doubled = output === large;
+                expect(pixels[3*(doubled ? 9 : 4)]).toBe(detailed ? (doubled ? .75 : 1) : (doubled ? .25 : .5));
+            }
+        }
+    } finally { taa.dispose(); current.dispose(); mirrorLayer.dispose(); native.dispose(); large.dispose(); }
 });
 
 it("exact graphics > temporal input switches reject old layers and preserve stable or downstream layers", () => {

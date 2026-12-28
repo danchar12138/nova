@@ -40,6 +40,12 @@ export interface TemporalInputs {
      * the history better. Omit this field and use motion alone to provide a single displacement.
      * @example taa.dispatch({ current, output, jitter, history, depth, motion, mirrorMotion }); */
     mirrorMotion?: GpuTexture;
+    /** Optional sampled rgba16float at current size. RGB is unexposed incoming mirror radiance
+     * integrated around the unjittered pixel center, alpha is ray count (2..64) or zero outside.
+     * Used only as a contrast guide for point TAA. Color always comes from current and history.
+     * @example taa.dispatch({current, output, jitter, mirrorLayer: renderer.mirrorLayer ?? undefined});
+     */
+    mirrorLayer?: GpuTexture;
     /** Projection shift in current pixels (+right,+down), each in [-0.5,0.5]. A texel samples its center minus this shift.
      * Point samples use a smooth transition across the central half of each texel interval at native size,
      * widening to bilinear by 2x enlargement. Use "integrated" for a pixel average (已合成的空间采样),
@@ -106,7 +112,7 @@ export class TemporalResolve {
      * See {@link TemporalInputs}. Validates all supplied textures, even on a cut.
      * @example taa.dispatch({ current, output, jitter: [0, 0] });
      */
-    dispatch({ current, depth, motion, mirrorMotion, output, history, depthHistory, historyScale = 1, exposureState, jitter, blend = DEFAULT_TEMPORAL_BLEND }: TemporalInputs): void {
+    dispatch({ current, depth, motion, mirrorMotion, mirrorLayer, output, history, depthHistory, historyScale = 1, exposureState, jitter, blend = DEFAULT_TEMPORAL_BLEND }: TemporalInputs): void {
         const fail = (reason: string): never => { throw new NovaError("NV-RENDER-0001", `TemporalResolve: ${reason}`); };
         if (this.pipeline.disposed) fail("pass disposed");
         const offset = jitter === "integrated" ? [0, 0] as const : jitter;
@@ -132,6 +138,11 @@ export class TemporalResolve {
             if (!motion || jitter === "integrated") fail("mirrorMotion needs point samples and motion");
             check("mirrorMotion", mirrorMotion, current, "rg16float", "rg32float");
         }
+        if (mirrorLayer !== undefined) {
+            if (jitter === "integrated") fail("mirrorLayer needs point samples");
+            if (mirrorLayer === current || mirrorLayer === history) fail("mirrorLayer must be distinct from color inputs");
+            check("mirrorLayer", mirrorLayer, current, "rgba16float");
+        }
         if (motion !== undefined) check("motion", motion, current, "rg16float", "rg32float");
         if (history !== undefined) check("history", history, output, "rgba16float");
         if (depthHistory !== undefined) {
@@ -142,20 +153,21 @@ export class TemporalResolve {
         }
         const { width, height } = output;
         if (width < current.width || height < current.height) fail("output smaller than current. See AreaDownsample for reduction");
-        // The reset path exits before reading any history or guides. Reuse one descriptor so those
-        // resources do not become GPU dependencies when only reconstructing the current image.
+        // Reset still reconstructs the centered layer. Keep unused history inputs out of GPU dependencies.
         const reuse = history !== undefined && blend < 1;
         this.pipeline.dispatchThreads({
             current, history: reuse ? history : current, depth: reuse ? depth : current, motion: reuse ? motion : current,
             output: output.uav, linearClamp: this.sampler,
             size: [width, height], renderSize: [current.width, current.height],
-            jitter: offset, integrated: jitter === "integrated" ? 1 : 0,
-            guides: reuse ? (depthHistory ? 1 : 0) | (mirrorMotion ? 2 : 0) : 0,
+            jitter: offset,
+            guides: (reuse ? 32 | (depthHistory ? 1 : 0) | (mirrorMotion ? 2 : 0) | (exposureState ? 16 : 0) : 0) |
+                (mirrorLayer ? 4 : 0) | (jitter === "integrated" ? 8 : 0),
+            ...(mirrorLayer ? { mirrorLayer } : {}),
             ...(reuse && mirrorMotion ? { mirrorMotion } : {}),
             ...(reuse && depthHistory ? { historyDepth: depthHistory.depth, historyJitter: depthHistory.jitter } : {}),
             ...(reuse && historyScale !== 1 ? { historyScale } : {}),
-            ...(reuse && exposureState ? { autoExposure: 1, exposureState } : {}),
-            blend, reset: reuse ? 0 : 1,
+            ...(reuse && exposureState ? { exposureState } : {}),
+            blend,
         }, [width, height]);
     }
 

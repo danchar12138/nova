@@ -39,6 +39,8 @@ export interface PostContext {
     readonly motion: GpuTexture;
     /** Borrowed point TAA correction for reflected hits. See {@link TemporalInputs.mirrorMotion}. */
     readonly mirrorMotion?: GpuTexture;
+    /** Borrowed centered reflection guide for {@link TemporalInputs.mirrorLayer}. */
+    readonly mirrorLayer?: GpuTexture;
     /** Borrowed auto exposure float4 when FrameData.environment.z is set. In effects, x is current and w previous.
      * After metering (post), w is current and x is next. Multiply by FrameData.environment.w for total exposure. */
     readonly exposure: GpuBuffer;

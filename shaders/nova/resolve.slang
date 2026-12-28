@@ -63,7 +63,9 @@ struct Params
 #endif
     uint flags;   // bit 8: screen space subsurface scattering of skin (nova/sss; rasterizer and hybrid), bit 7: path tracing (mode=pt: the indirect light and the reflections are multi bounce paths, nova/ptcore), bit 6: ray traced diffuse global illumination on (hybrid), bit 5: ray traced ambient occlusion on (hybrid), bit 0: ambient occlusion on, bit 1: ray traced reflections on, bit 2: ray traced local light shadows on, bit 3: ray traced sun shadows on, bit 4: screen space reflections on
     float aoPower;
-#ifdef NOVA_MIRROR_MOTION
+#ifdef NOVA_MIRROR_LAYER
+    DescriptorHandle<StructuredBuffer<uint>> mirrorMotion;
+#elif defined(NOVA_MIRROR_MOTION)
     DescriptorHandle<RWTexture2D<float2>> mirrorMotion; // point TAA only, shares the spatial projection slot
 #else
     uint2 projection; // spatial shading ordinal and count (coverage gets the ordinal from the mask)
@@ -333,7 +335,14 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
     axialDepth = 0;
     velocity = 0;
 #ifdef NOVA_MIRROR_MOTION
-    p.mirrorMotion[id.xy] = 0;
+#ifdef NOVA_MIRROR_LAYER
+    RWTexture2D<float2> mirrorVelocity = DescriptorHandle<RWTexture2D<float2>>(uint2(p.mirrorMotion[0],0));
+    RWTexture2D<float4> mirrorLayer = DescriptorHandle<RWTexture2D<float4>>(uint2(p.mirrorMotion[1],0));
+    mirrorLayer[id.xy] = 0;
+#else
+    RWTexture2D<float2> mirrorVelocity = p.mirrorMotion;
+#endif
+    mirrorVelocity[id.xy] = 0;
 #endif
     uint hy = hybridTableOf();
     bool sigma = false;
@@ -648,6 +657,11 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
                 float distance;
                 float4 incoming;
                 bool exactMirror;
+                uint samples = 0;
+                bool centered = false;
+#ifdef NOVA_MIRROR_LAYER
+                centered = layer == 0u && roughness <= 0.04 && s.metalness > 0.95 && dot(normal, geometricNormal) > 0.9999 && !traceCoat;
+#endif
                 HitInfo primary;
                 primary.instance = kInvalid;
 #ifdef NOVA_RESOLVE_PT
@@ -655,8 +669,14 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
                     incoming = ptSpecular(sc, position, geometricNormal, normal, viewDir, roughness, id.xy, f, rtDfg, rtSampler, p.env[0].ptBounces - 1u, makeRcView(), distance, exactMirror, primary);
                 else
 #endif
-                    incoming = traceReflectionEx(sc, position, geometricNormal, normal, viewDir, roughness, importance, id.xy, f, rtDdgi[0], makeRcView(), rtDfg, rtSampler, distance, exactMirror, primary, projection, ss.materialFlags, ss.dpdx, ss.dpdy);
+                    incoming = traceReflectionEx(sc, position, geometricNormal, normal, viewDir, roughness, importance, id.xy, f, rtDdgi[0], makeRcView(), rtDfg, rtSampler, distance, exactMirror, primary, samples, centered, projection, ss.materialFlags, ss.dpdx, ss.dpdy);
 #ifdef NOVA_MIRROR_MOTION
+#ifdef NOVA_MIRROR_LAYER
+                if (samples > 0 && incoming.a > 0)
+                {
+                    mirrorLayer[id.xy] = float4(min(incoming.rgb,65504.0), float(samples));
+                }
+#endif
                 if (layer == 0u && primary.instance != kInvalid && roughness <= 0.04 && s.metalness > 0.95 && dot(normal, geometricNormal) > 0.9999 && !traceCoat)
                 {
                     InstanceData target = sc.instances[primary.instance];
@@ -679,7 +699,7 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
                     if (prev.w > 1e-4 && now.w > 1e-4)
                     {
                         float2 offset = motionVector(f, now.xy / now.w, prev) - motionUv;
-                        if (all(isfinite(offset))) p.mirrorMotion[id.xy] = clamp(offset,-2.0,2.0);
+                        if (all(isfinite(offset))) mirrorVelocity[id.xy] = clamp(offset,-2.0,2.0);
                     }
                 }
 #endif

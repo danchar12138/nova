@@ -12,15 +12,13 @@ struct Params
     uint2 renderSize;
     float2 jitter;   // this frame's projection jitter in render pixels: render pixel r sampled the scene at r + 0.5 - jitter
     float blend;     // weight of the current frame at rest, about 0.1
-    uint integrated; // current pixels already integrate spatial samples
     float historyScale; // fixed current exposure / exposure used for history
-    uint autoExposure;
     DescriptorHandle<StructuredBuffer<float4>> exposureState;
-    uint reset;      // 1: no valid history
-    uint guides; // bit 0: previous depth, bit 1: relative mirror motion
+    uint guides; // depth, mirror motion, mirror layer, integrated color, auto exposure, history
     DescriptorHandle<Texture2D<float>> historyDepth;
     float2 historyJitter;
     DescriptorHandle<Texture2D<float2>> mirrorMotion;
+    DescriptorHandle<Texture2D<float4>> mirrorLayer;
 };
 ConstantBuffer<Params> p : register(b0);
 
@@ -92,7 +90,7 @@ float layerRejection(float2 uv, float3 delta, float3 mean, float3 variance, floa
     // Keep accumulating small fluctuations and avoid interpreting a depth edge as layer motion.
     float contrast = change / max(max(dot(mean, mean), dot(variance, float3(1))), 1e-14);
     transfer *= continuous ? smoothstep(0.0025, 0.01, contrast) : 0.0;
-    if (p.integrated == 0) return transfer;
+    if ((p.guides & 8u) == 0) return transfer;
     // Bound sensitivity in low-contrast regions by a quarter of the local mean amplitude.
     float power = max(dot(variance, float3(1)), max(dot(mean, mean) / 16.0, 1e-14));
     float drift = (dot(gx, gx) + dot(gy, gy)) / power;
@@ -150,7 +148,7 @@ void main(uint3 id : SV_DispatchThreadID)
     // Reconstruct point samples with a compact separable kernel. Keep aligned texels exact,
     // soften the half-pixel crossing and widen to bilinear at 2x to avoid magnifying steps.
     float2 sampleUV = uv;
-    if (p.integrated == 0)
+    if ((p.guides & 8u) == 0)
     {
         float2 origin = floor(q - 0.5) + 0.5;
         float2 f = q - origin;
@@ -159,7 +157,33 @@ void main(uint3 id : SV_DispatchThreadID)
     }
     float3 current = all(p.size == p.renderSize) && all(p.jitter == 0.0)
         ? cur.Load(int3(id.xy, 0)).rgb : cur.SampleLevel(p.linearClamp, sampleUV, 0).rgb;
-    if (p.reset != 0 || p.blend == 1.0)
+    float trust = 0.0;
+    if ((p.guides & 4u) != 0)
+    {
+        // Match the support of the integrated rays, not the jittered receiver sample.
+        // Use only the contrast of incident light. Adding that signal back into color
+        // would reveal reflections through opaque forward layers and bypass fog.
+        int2 center = min(int2(uv * float2(p.renderSize)), int2(p.renderSize)-1);
+        float4 layer = p.mirrorLayer.Load(int3(center,0));
+        if (layer.a > 1.0)
+        {
+            float contrast = 0.0;
+            float support = layer.a;
+            for (int side=0; side<4; side++)
+            {
+                int2 offset = side < 2 ? int2(1,0) : int2(0,1);
+                int2 at = clamp(center + ((side&1)==0 ? offset : -offset),int2(0,0),int2(p.renderSize)-1);
+                float4 other = p.mirrorLayer.Load(int3(at,0));
+                float3 diff = layer.rgb-other.rgb;
+                contrast = max(contrast,dot(diff,diff)/max(dot(layer.rgb,layer.rgb)+dot(other.rgb,other.rgb),1e-12));
+                support = min(support,other.a);
+            }
+            float resolved = support > 1.0 ? smoothstep(0.001,0.04,contrast) : 0;
+            current = lerp(current,cur.SampleLevel(p.linearClamp,uv,0).rgb,resolved);
+            trust = resolved * (1.0 - rcp(min(layer.a,64.0)));
+        }
+    }
+    if ((p.guides & 32u) == 0 || p.blend == 1.0)
     {
         p.output[id.xy] = float4(clamp(current, 0.0, 65504.0), 1.0);
         return;
@@ -167,7 +191,7 @@ void main(uint3 id : SV_DispatchThreadID)
     // Reproject radiance in the same exposure space as the current measurement. The
     // histogram has already advanced x for this frame and retained the previous x in w.
     float scale = p.historyScale == 0.0 ? 1.0 : p.historyScale; // omitted on constant exposure
-    if (p.autoExposure != 0)
+    if ((p.guides & 16u) != 0)
     {
         float4 state = p.exposureState[0];
         scale *= state.w > 0.0 ? state.x / state.w : 0.0;
@@ -205,7 +229,7 @@ void main(uint3 id : SV_DispatchThreadID)
     float3 variance = max(m2 / 9.0 - mean * mean, 0.0);
     float3 localVariance = variance;
     float localClosest = closest;
-    if (p.integrated == 0)
+    if ((p.guides & 8u) == 0)
     {
         // A jittered 3x3 neighbourhood can miss a whole subpixel line. Widen the clipping range
         // with four axial samples, but never feed those samples into the current color or its mean.
@@ -315,7 +339,7 @@ void main(uint3 id : SV_DispatchThreadID)
         float3 h = toYCoCg(prior);
         // A jittered frame may miss an entire run of subpixel features. Opposing isolated
         // foreground samples can bound history, never supply the current color or motion.
-        if (p.integrated == 0 && any(abs(h - mean) > extent))
+        if ((p.guides & 8u) == 0 && any(abs(h - mean) > extent))
         {
             // Extrapolate the local reversed-depth slope from radius 2 to radius 8.
             float foreground = centerDepth + 4.0 * (closest - centerDepth);
@@ -340,12 +364,12 @@ void main(uint3 id : SV_DispatchThreadID)
         // Preserve jittered coverage across silhouettes. Only test point samples on a
         // continuous guide, using the original 3x3 statistics before axial widening.
         float rejection = 0.0;
-        if (p.integrated != 0 || (continuous && t > 0.0))
+        if ((p.guides & 8u) != 0 || (continuous && t > 0.0))
         {
             float2 center = (float2(base) + 0.5 - p.jitter) / float2(p.renderSize) + mv;
             rejection = layerRejection(center, dir, mean, localVariance, dx, dy, speed, scale, continuous);
         }
-        if (p.integrated != 0)
+        if ((p.guides & 8u) != 0)
         {
             // At a depth break, subpixel reprojection mixes surfaces most near half a texel.
             // Only weaken history for this partial crossing. Larger changes use the residual above.
@@ -369,6 +393,7 @@ void main(uint3 id : SV_DispatchThreadID)
             weight *= 1.0 - 0.6 * smoothstep(0.02,0.3,conflict);
             weight = lerp(weight,min(weight,0.78),smoothstep(0.0025,0.0625,divergence));
         }
+        weight *= 1.0 - trust;
         result = current * (1.0 - weight) + prior * weight;
     }
     p.output[id.xy] = float4(clamp(result, 0.0, 65504.0), 1.0);

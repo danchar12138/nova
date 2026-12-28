@@ -643,6 +643,49 @@ it("exact graphics > mirror motion preserves stationary receiver detail under mo
     } finally { r.dispose(); }
 });
 
+it("exact graphics > integrated mirror rays keep moving coverage through point TAA and respect forward occlusion", async () => {
+    if (!SceneAccel.supported) return;
+    const r = view(), scene = new Scene(), camera = new OrthographicCamera(-1,1,1,-1,.01,100);
+    r.resize(97,97); camera.position.z = 3; r.antialiasing = "taa";
+    r.rayTracedGi = r.rayTracedShadows = r.ssr.enabled = false; r.rayTracedReflections = true;
+    const metal = new MeshPhysicalMaterial({color:0xffffff,metalness:1,roughness:0});
+    const strip = new Mesh(new PlaneGeometry(1.5/97,3),new MeshBasicMaterial({side:DoubleSide}));
+    const veil = new Mesh(new PlaneGeometry(3,3),new MeshBasicMaterial({color:0,transparent:true}));
+    strip.rayOnly = true; strip.position.z = 2; veil.traced = false; veil.position.z = 1;
+    scene.add(new Mesh(new PlaneGeometry(4,4),metal),strip,veil);
+    const mask = createTexture({width:2,height:1,format:"r8unorm",usage:TextureUsage.CopyDst|TextureUsage.Sampled});
+    try {
+        r.reflectionSamplesByMaterial.set(metal,8);
+        for (const opacity of [0,.5,1]) {
+            veil.material.opacity = opacity; veil.material.needsUpdate = true; r.resetTemporal();
+            let error = 0;
+            for (let t=0; t<48; ++t) {
+                const center = 48.13 + .63*(t-24);
+                strip.position.x = 2*(center-48)/97; r.render(scene,camera);
+                const {pixels} = await r.sceneColor.readFloats("rgb");
+                for (let x=0; x<97; ++x) {
+                    const coverage = Math.min(.75,Math.max(0,.875-Math.abs(x-center)));
+                    error += Math.abs(pixels[3*(48*97+x)]! - coverage*(1-opacity));
+                }
+            }
+            expect(error/48).toBeLessThan(opacity === 1 ? .001 : .11);
+        }
+        expect(r.graphicsSnapshot()!.mirrorLayerBytes).toBe(97*97*8);
+        mask.write(new Uint8Array([0,128])); r.reflectionSampleMask = mask; r.render(scene,camera);
+        const guide = r.mirrorLayer!, {pixels} = await guide.readFloats();
+        expect(pixels[4*(48*97+10)+3]).toBe(0);
+        expect(pixels[4*(48*97+80)+3]).toBe(5);
+        r.reflectionSamples = 8; r.reflectionSamplesByMaterial.set(metal,1); r.render(scene,camera);
+        expect(guide.disposed).toBe(true); expect(r.mirrorLayer).toBe(null);
+        r.reflectionSamplesByMaterial.clear(); r.render(scene,camera);
+        const restored = r.mirrorLayer!;
+        r.resize(48,48); expect(restored.disposed).toBe(true);
+        r.render(scene,camera); expect(r.mirrorLayer!.width).toBe(48);
+        r.taaMirrorMotion = false; r.render(scene,camera);
+        expect(r.graphicsSnapshot()!.mirrorLayerBytes).toBe(0);
+    } finally { r.dispose(); mask.dispose(); }
+});
+
 it("exact graphics > raster reflection preserves HDR unless a scene-linear per-ray limit is requested", async () => {
     const r = view(), scene = new Scene(), camera = new PerspectiveCamera(45,1,.01,40);
     try {

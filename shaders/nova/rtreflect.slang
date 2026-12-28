@@ -191,7 +191,7 @@ float2 mirrorOffset(uint index, uint count)
 // Average valid incoming radiance separately from ray coverage so rejected rays
 // keep exactly their share of the environment in the split-sum lighting pass.
 float4 traceReflectionEx(RtScene sc, float3 position, float3 geometricNormal, float3 normal, float3 viewDir, float roughness, float importance, uint2 pixel, FrameData f,
-                         DdgiData dd, RcView rc, Texture2D<float4> dfg, SamplerState samp, out float hitDistance, out bool exactMirror, out HitInfo primary, uint2 projection = uint2(0, 1), uint materialFlags = 0u,
+                         DdgiData dd, RcView rc, Texture2D<float4> dfg, SamplerState samp, out float hitDistance, out bool exactMirror, out HitInfo primary, out uint samples, bool centerPixel, uint2 projection = uint2(0, 1), uint materialFlags = 0u,
                          float3 dpdx = float3(0), float3 dpdy = float3(0))
 {
     // Keep raster reflection strata stable in screen space. The temporal resolve can
@@ -199,6 +199,7 @@ float4 traceReflectionEx(RtScene sc, float3 position, float3 geometricNormal, fl
     // independent firefly pattern. Motion and projection still change the hit.
     primary = (HitInfo)0;
     primary.instance = kInvalid;
+    samples = 0;
     exactMirror = false;
     Rng rng = makeRng(pixel, 0u);
     float2 shift = float2(0, 0);
@@ -232,6 +233,7 @@ float4 traceReflectionEx(RtScene sc, float3 position, float3 geometricNormal, fl
     // A delta lobe has no angular variance. Spend its extra paths on the receiver
     // footprint instead. Keep the authored shading normal and material at the center.
     bool integrate = count > 1u && roughness <= 0.04;
+    if (centerPixel && integrate) samples = count;
     float radius = projection.y > 1u ? sqrt(residualPixelVariance(f)) : 1.0;
     float4 sum = float4(0, 0, 0, 0);
     hitDistance = 1e4;
@@ -250,6 +252,9 @@ float4 traceReflectionEx(RtScene sc, float3 position, float3 geometricNormal, fl
         if (integrate)
         {
             float2 offset = mirrorOffset(i, count) * radius;
+            // The receiver was evaluated at center - jitter. An integrated mirror
+            // footprint belongs to the pixel center even while its material jitters.
+            if (samples > 0) offset += f.jitter.xy;
             float3 delta = offset.x * dpdx + offset.y * dpdy;
             // Perspective-correct displacement on the local triangle plane. Never
             // cross the horizon or project a sample behind the near clip plane.
@@ -278,7 +283,8 @@ float4 traceReflection(RtScene sc, float3 position, float3 geometricNormal, floa
     float hitDistance;
     bool exactMirror;
     HitInfo primary;
-    return traceReflectionEx(sc, position, geometricNormal, normal, viewDir, roughness, 1.0, pixel, f, dd, rc, dfg, samp, hitDistance, exactMirror, primary);
+    uint samples;
+    return traceReflectionEx(sc, position, geometricNormal, normal, viewDir, roughness, 1.0, pixel, f, dd, rc, dfg, samp, hitDistance, exactMirror, primary, samples, false);
 }
 
 /// One bounce of diffuse global illumination: the radiance arriving along one cosine weighted ray (the estimate of irradiance / pi that the

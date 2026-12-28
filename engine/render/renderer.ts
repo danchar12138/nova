@@ -111,8 +111,8 @@ const COVERAGE_HAZE = 0x40000000;
 // Keep these view-local fields in the same sparse update as MATERIAL_PER_SAMPLE.
 const MATERIAL_REFLECTION_OVERRIDE = 1 << 12;
 const MATERIAL_VIEW_MASK = MATERIAL_PER_SAMPLE | MATERIAL_REFLECTION_OVERRIDE | (63 << 26);
-const TRACE_HAIR = 512, TRACE_SKIN_EYE = 4096, SCREEN_SSS = 256, CAMERA_GLASS = 1, CAMERA_MIRROR = 2;
-function cameraFeatures(m: Material): number {
+const TRACE_HAIR = 512, TRACE_SKIN_EYE = 4096, SCREEN_SSS = 256, CAMERA_GLASS = 1, CAMERA_MIRROR = 2, CAMERA_MIRROR_LAYER = 4;
+function cameraFeatures(m: Material, paths: number): number {
     let mask = isRefractive(m) ? CAMERA_GLASS : 0;
     if (m instanceof MeshStandardMaterial && m.metalness > .95 && (m.roughness <= .04 || m.roughnessMap)) mask |= CAMERA_MIRROR;
     if (m instanceof OpenPBRMaterial && m.baseMetalness > .95 && (m.specularRoughness <= .04 || m.specularRoughnessMap || m.metalRoughnessMap)) mask |= CAMERA_MIRROR;
@@ -121,6 +121,7 @@ function cameraFeatures(m: Material): number {
         if (m.shadingModel === "eye" || m.shadingModel === "skin") mask |= TRACE_SKIN_EYE;
         if (m.shadingModel === "skin" && m.subsurfaceWeight > 0) mask |= SCREEN_SSS;
     }
+    if ((mask & CAMERA_MIRROR) && paths > 1) mask |= CAMERA_MIRROR_LAYER;
     return mask;
 }
 
@@ -351,7 +352,8 @@ export class Renderer {
      * across both mirror planes. Flat metal only (metalness > .95, roughness <= .04, no separate coat).
      * Local history comparison preserves receiver detail where reflected hits move together.
      * Layered effects and subpixel edges can still shimmer. Disable to compare or supply custom motion
-     * to {@link TemporalResolve}. Inspect {@link Renderer.mirrorMotion} after rendering.
+     * to {@link TemporalResolve}. Inspect {@link Renderer.mirrorMotion} after rendering (4 bytes/render pixel).
+     * Multisampled raster mirrors also expose {@link Renderer.mirrorLayer} (8 additional bytes/render pixel).
      * @example renderer.taaMirrorMotion = false;
      */
     taaMirrorMotion = true;
@@ -442,6 +444,19 @@ export class Renderer {
     private hasHair = false;
     private hasEye = false;
     private hasGlass = false;
+    private mirrorTable: GpuBuffer | null = null;
+    private mirrorLayerGuide: GpuTexture | null = null;
+    /** Borrowed pixel-centered incoming radiance and ray count before material response, fog and transparency.
+     * @effect 查看光栅镜面倒影的积分结果与逐像素射线预算。Inspect supersampled mirror radiance and ray counts before temporal filtering.
+     * RGBA16F, 8 bytes/render pixel. Null without eligible multisampled raster mirrors and {@link Renderer.mirrorMotion}.
+     * Alpha zero outside valid footprints. Borrow until next render or resize. See {@link TemporalInputs.mirrorLayer}.
+     * @example const radiance = await renderer.mirrorLayer?.readFloats();
+     */
+    get mirrorLayer(): GpuTexture | null { return this.mirrorLayerGuide; }
+    private releaseMirrorLayer(): void {
+        this.mirrorTable?.dispose(); this.mirrorTable = null;
+        this.mirrorLayer?.dispose(); this.mirrorLayerGuide = null;
+    }
     private mirrorGuide: GpuTexture | null = null;
     /** Read reflected motion relative to the visible receiver in UV units (previous minus current).
      * @effect 读取镜面倒影相对接收面的运动矢量纹理。Inspect mirror motion separately from surface velocity in native point TAA.
@@ -567,6 +582,8 @@ export class Renderer {
     /** Raster specular reflection samples (光追反射采样) per distinct eligible opaque lobe at a shading point, integer 1..64, default 1.
      * Smooth mirrors (roughness <= 0.04) distribute extra rays across the local receiver plane to resolve
      * subpixel reflections (镜面细线、倒影锯齿). The shading normal and material stay fixed at the center.
+     * Native point TAA with {@link Renderer.taaMirrorMotion} centers multisampled flat metal reflections
+     * on the render pixel. {@link Renderer.mirrorLayer} costs an additional 8 bytes/render pixel when active.
      * Use {@link SpatialResolve.rotated4} when the receiver silhouette or its material also needs separate samples.
      * Rougher lobes share one shifted Hammersley set across full spatial samples and perSample projections
      * (空间采样、反射降噪). Shared coverage shades a centroid once. Cost scales with count, spatial shading and
@@ -1022,7 +1039,7 @@ export class Renderer {
             flag("render.radianceCache", () => this.radianceCache.enabled, (v) => { this.radianceCache.enabled = v; }, "path tracer radiance cache (paths end in a world-space cache instead of being cut off)"),
             flag("render.pt.accumulate", () => this.pt.accumulate, (v) => { this.pt.accumulate = v; }, "path tracer static accumulation"),
             flag("render.frustumCulling", () => this.frustumCulling, (v) => { this.frustumCulling = v; }, "camera frustum culling for visibility and forward draws"),
-            flag("render.taaMirrorMotion", () => this.taaMirrorMotion, (v) => { this.taaMirrorMotion = v; }, "reproject moving mirror reflections, 4 extra bytes per render pixel"),
+            flag("render.taaMirrorMotion", () => this.taaMirrorMotion, (v) => { this.taaMirrorMotion = v; }, "reproject moving mirror reflections, 4 bytes/pixel plus 8 for multisampled raster mirrors"),
             flag("render.taaDepthRejection", () => this.taaDepthRejection, (v) => { this.taaDepthRejection = v; }, "point TAA disocclusion test, 4 extra bytes per render pixel"),
             flag("render.taa", () => this.antialiasing === "taa" || (typeof this.antialiasing === "object" && "jitter" in this.antialiasing), (v) => { this.antialiasing = v ? "taa" : "none"; }, "standalone TAA, setting replaces spatial sampling. See Renderer.antialiasing to combine them"),
         ];
@@ -1594,6 +1611,7 @@ export class Renderer {
             /** Requested scene-linear cap per realtime ray sample. Zero disables it. */
             taaMirrorMotion: this.taaMirrorMotion,
             mirrorMotion: this.mirrorGuide !== null,
+            mirrorLayerBytes: this.mirrorLayer ? this.renderWidth * this.renderHeight * 8 : 0,
             mirrorMotionBytes: this.mirrorGuide ? this.renderWidth * this.renderHeight * 4 : 0,
             raySampleLimitRequested: this.raySampleLimit,
             /** Float32 submitted to realtime shaders, null in reference mode. Does not prove any ray exceeded it. */
@@ -1797,6 +1815,7 @@ export class Renderer {
         this.releaseCoverage();
         this.history.releaseRenderSize();
         this.mirrorGuide?.dispose(); this.mirrorGuide = null;
+        this.releaseMirrorLayer();
         this.targets.disposeRenderTargets();
     }
 
@@ -1924,6 +1943,7 @@ export class Renderer {
         this.shadowReset?.dispose();
         this.history.releaseRenderSize();
         this.mirrorGuide?.dispose(); this.mirrorGuide = null;
+        this.releaseMirrorLayer();
         this.targets.dispose();
         this.dfg.dispose();
         this.temporalResolve?.dispose();
@@ -2081,7 +2101,7 @@ export class Renderer {
             const forward = drawsForward(mesh);
             if (forward && this.refractsInForward(material)) this.refractive = true;
             if (!reference && !mesh.rayOnly && !forward) {
-                primary |= cameraFeatures(material);
+                primary |= cameraFeatures(material, this.reflectionRequests.get(material.id) ?? this.reflectionSamples);
             }
             const g = mesh.geometry, slot = this.slots[drawables.length];
             const rayGeo = proxyRays && !virtualRoles?.has(mesh) ? this.cutouts.get(mesh) : null;
@@ -2131,7 +2151,7 @@ export class Renderer {
         for (const vm of virtualMeshes) {
             const m = vm.material;
             if (localReflections) bindReflections(m);
-            primary |= cameraFeatures(m);
+            primary |= cameraFeatures(m, this.reflectionRequests.get(m.id) ?? this.reflectionSamples);
             if (!slotOfMaterial.has(m.id)) { slotOfMaterial.set(m.id, materials.length); materials.push(m); signature += `${m.id}.${m.version},`; }
         }
         this.hasReferenceDispersion = reference && materials.some((m) => m instanceof MeshPhysicalMaterial && m.transmission > 0 && m.dispersion > 0 && m.ior > 1);
@@ -2567,6 +2587,14 @@ export class Renderer {
         } else {
             this.mirrorGuide?.dispose(); this.mirrorGuide = null;
         }
+        if (this.mirrorGuide && this.rasterReflections && (primary & CAMERA_MIRROR_LAYER)) {
+            if (!this.mirrorTable) {
+                this.mirrorLayerGuide ??= createTexture({width:this.renderWidth,height:this.renderHeight,format:"rgba16float",
+                    usage:TextureUsage.Sampled | TextureUsage.Storage,name:"nova mirror layer"});
+                this.mirrorTable = createBuffer({size:8,stride:4,usage:BufferUsage.Storage | BufferUsage.CopyDst,name:"nova mirror outputs"});
+                this.mirrorTable.writeTextureIndices([this.mirrorGuide, this.mirrorLayerGuide],"storage");
+            }
+        } else this.releaseMirrorLayer();
         this.sigmaSun = this.modeName === "hybrid" && this.hasGeometry && this.sunRayActive && !this.rayReconstruction && f[95]! > 0 && !this.debugView && !this.lookData;
         new Uint32Array(this.envData.buffer)[20] = this.hybridLike && this.hasGeometry ? (this.hybridTargets ??= new HybridTargets()).ensure(
             this.renderWidth, this.renderHeight, this.sigmaSun ? f.subarray(92, 95) : null) : 0xffffffff;
@@ -3102,6 +3130,7 @@ export class Renderer {
         if ((!this.reflectionsActive && !this.rtGiActive) || Math.floor(this.reflectionBounces) > 0) defines.push("NOVA_NO_CHAIN_OFF");
         if (clay) defines.push("NOVA_CLAY");
         if (this.shareShading) defines.push("NOVA_COVERAGE");
+        if (this.mirrorTable) defines.push("NOVA_MIRROR_LAYER");
         if (this.mirrorGuide) defines.push("NOVA_MIRROR_MOTION");
         if (this.lookData) defines.push("NOVA_LOOK_DATA");
         if (!plain) this.resolveDefines = Object.freeze(defines);
@@ -3146,7 +3175,7 @@ export class Renderer {
             motion: this.motion.uav, dfg: this.dfg, linearClamp: this.linearClamp, env: this.envBuffer, exposureState: this.exposureState, shadow: this.shadows.dataBuffer,
             ao: this.aoActive ? this.ao.texture : this.dfg, flags: (layerChannels << 28) | (this.integrateSky ? 16384 : 0) | (this.sampleMaterialIds.size ? 8192 : 0) | (this.aoActive ? 1 : 0) | (this.reflectionsActive ? 2 : 0) | (this.traceActive && this.localShadowCasters ? 4 : 0) | (this.sunRayActive ? 8 : 0) | (this.ssrActive ? 16 : 0) | (this.currentSsr ? 32768 : 0) | (this.rtaoActive ? 32 : 0) | (this.rtGiActive ? 64 : 0) | (this.modeName === "pt" ? 128 : 0) | (sss ? SCREEN_SSS : 0) | (this.traceModels ? this.traceModels | (this.hairTraceHalf ? 1024 : 0) | (this.hairTraceReset ? 2048 : 0) | (Math.max(1, Math.min(255, Math.round(this.hairTracing.frames))) << 16) | ((this.hairTracing.stride - 1) << 24) : 0), aoPower: this.ao.intensity,
             ...(this.traceActive ? { tlas: this.accel.tlas } : {}),
-            ...(this.mirrorGuide ? { mirrorMotion: this.mirrorGuide.uav } : { projection: [projectionIndex, this.shifts?.length ?? 1] }),
+            ...(this.mirrorGuide ? { mirrorMotion: this.mirrorTable ?? this.mirrorGuide.uav } : { projection: [projectionIndex, this.shifts?.length ?? 1] }),
         };
         if (this.currentSsr) {
             // No reflection lookup, no projection advance, no history feedback into the source.
@@ -3430,7 +3459,7 @@ export class Renderer {
             const { output, history, scale } = this.history.select(source, this.temporalWeight, fixed, auto, this.debugView, this.reducing);
             resolved = output;
             (this.temporalResolve ??= new TemporalResolve()).dispatch({
-                current: this.hdr, history, depth: this.depth, motion: this.motion, mirrorMotion: this.mirrorGuide ?? undefined, output: resolved,
+                current: this.hdr, history, depth: this.depth, motion: this.motion, mirrorMotion: this.mirrorGuide ?? undefined, mirrorLayer: this.mirrorLayer ?? undefined, output: resolved,
                 depthHistory: history ? this.history.depthHistory : undefined,
                 historyScale: scale ?? 1, exposureState: history && auto ? this.exposureState : undefined,
                 jitter: this.shifts ? "integrated" : this.jitter, blend: this.temporalWeight,
@@ -3506,6 +3535,7 @@ export class Renderer {
             frameBuffer: this.frameBuffer!, env: this.envBuffer!, depth, motion, exposure: this.exposureState,
             depthHistory: this.history.depthHistory,
             mirrorMotion: this.mirrorGuide ?? undefined,
+            mirrorLayer: this.mirrorLayer ?? undefined,
             sample: index === undefined ? undefined : { index, count: this.shifts?.length ?? 1, shiftPx: [this.jitter[0], this.jitter[1]] },
             focal: this.projFocal, perspective: this.perspective, camera: this.physicalCamera,
             acquire: (w = width, h = height) => res.acquire(w, h),
