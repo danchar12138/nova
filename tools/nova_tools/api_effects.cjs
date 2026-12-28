@@ -16,7 +16,8 @@ function create(rows, wordsOf, locationOf, linked) {
         const text = row.effect || (['command','option'].includes(row.kind) && !row.qualified_only && row.summary);
         if (!text || row.name.endsWith('.constructor') || seen.has(locationOf(row))) continue;
         seen.add(locationOf(row));
-        const terms = parts(text,wordsOf);
+        // Example assignments illustrate syntax. Their values do not describe what the command does.
+        const terms = parts(row.effect || text.replace(/\S+=\S+/g,' '),wordsOf);
         const descriptions = text.split(/(?<=。)(?=[a-zA-Z])/);
         // Continuous effects can contain compounds spanning tokenizer boundaries.
         // Only index these as exact spans, never as vector units.

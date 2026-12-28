@@ -601,6 +601,18 @@ class TaskDiscoveryTests(unittest.TestCase):
             self.assertTrue(primary.get('alignment'))
             self.assertTrue(all(a in text.lower() and b in primary['effect'].lower() for a,b in primary['alignment']))
 
+    def test_internal_concepts_cannot_hide_effects_or_turn_command_examples_into_actions(self):
+        from .api_discovery import resolve_tasks
+        queries = ['A held key stays active until release',
+                   'Reflect traced geometry outside the screen or behind the camera',
+                   'supply relative motion vectors for reflections to a standalone temporal pass']
+        tasks = [([(1, query)], dict(items=[]), {}) for query in queries]
+        resolve_tasks(tasks, cmd_api.typescript_lookup)
+        for (_, result, _), expected in zip(tasks, ['input.isDown', 'Renderer.rayTracedReflections', 'TemporalInputs.mirrorMotion']):
+            names = [card['name'] for item in result['items'] for key in ('implementation', 'suggestions') for card in item.get(key, [])]
+            self.assertIn(expected, names[:5])
+            self.assertNotIn('bench.branch', names)
+
     def test_weak_switch_words_and_accidental_substrings_do_not_claim_support(self):
         from .api_discovery import discover_content
         for text in ['给片尾曲自动作词', 'identify the product in a mirror image']:

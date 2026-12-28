@@ -958,7 +958,9 @@ function query(text, index=0) {
     if (joint && (input.outcomes || input.targets) && !offset && !direct.length && !base.unresolved &&
         !base.clarify && !scored[0]?.exact && (phrase.length >= 8 || /\p{Script=Han}{4,}/u.test(phrase) || /[，,、]/.test(phrase) || (!scored.length && phrase.length >= 5))) {
         matchEffects ??= require('./api_effects.cjs').create(publicRows.values(),text=>wordsOf(text).filter(w=>!contextWords.has(w)),locationOf, row=>declarationLinks(row).length > 0);
-        const used = new Set(matches.filter(m => m.via || m === matches[0]).map(m=>m.name));
+        // Concept matches below the leading card are internal ranking evidence.
+        // They still need an independent effect match before they can claim any words.
+        const used = new Set(matches.filter(m => m === matches[0] || (m.via && m.via !== 'concepts')).map(m=>m.name));
         // Preserve a class named as separate words, even if a field has more
         // literal hits, and surface alternative owners with equally strong support.
         const alternate = [];
@@ -976,7 +978,7 @@ function query(text, index=0) {
             const minimum = Math.max(3, (matches[0]?.matched?.length || 0)-1);
             for (const row of matches.slice(1)) {
                 if (alternate.length >= 2) break;
-                if (used.has(row.name)) continue;
+                if (used.has(row.name) || row.via === 'concepts') continue;
                 const count = row.matched?.length ?? 0;
                 if (count < minimum && !(count >= 2 && row.similarity >= 0.6 && byName.get(row.name)?.effect)) continue;
                 alternate.push({...row,via:'corroborated'});
