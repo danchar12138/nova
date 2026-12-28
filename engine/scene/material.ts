@@ -157,6 +157,7 @@ export class MeshStandardMaterial extends Material {
     roughness = 1;
     /** Filter primary raster highlights (base and coat) using curvature and approximate normal variance by default.
      * Automatic linear RGBA8 normal mips use private RMS alpha and an RG8 direction sample from mip 1 for direct highlights. See {@link buildNormalFootprint}.
+     * For aliasing of geometry visible inside a mirror, see {@link Renderer.reflectionSamples}.
      * Sharing with color may allocate a second image. {@link GraphicsSnapshot.normalDirectionBytes} counts unique RG8 payload bytes in the material table.
      * Other inputs get curvature only. Ray hits keep authored values. Set false for raw shading, then mark needsUpdate.
      * Check {@link Renderer.sceneSnapshot} or {@link ctl.scene.render} per mesh and {@link GraphicsSnapshot.normalVarianceMaterials} totals.
@@ -321,6 +322,7 @@ export class OpenPBRMaterial extends Material {
     specularRoughness = 0.3;
     /** Filter primary raster highlights (base and coat) using curvature and approximate normal variance by default.
      * Automatic linear RGBA8 normal mips use private RMS alpha and an RG8 direction sample from mip 1 for direct highlights. See {@link buildNormalFootprint}.
+     * For aliasing of geometry visible inside a mirror, see {@link Renderer.reflectionSamples}.
      * Sharing with color may allocate a second image. {@link GraphicsSnapshot.normalDirectionBytes} counts unique RG8 payload bytes in the material table.
      * Other inputs get curvature only. Ray hits keep authored values. Set false for raw shading, then mark needsUpdate.
      * Check {@link Renderer.sceneSnapshot} or {@link ctl.scene.render} per mesh and {@link GraphicsSnapshot.normalVarianceMaterials} totals.

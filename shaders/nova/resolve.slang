@@ -646,7 +646,7 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
                     incoming = ptSpecular(sc, position, geometricNormal, normal, viewDir, roughness, id.xy, f, rtDfg, rtSampler, p.env[0].ptBounces - 1u, makeRcView(), distance, exactMirror);
                 else
 #endif
-                    incoming = traceReflectionEx(sc, position, geometricNormal, normal, viewDir, roughness, importance, id.xy, f, rtDdgi[0], makeRcView(), rtDfg, rtSampler, distance, exactMirror, projection, ss.materialFlags);
+                    incoming = traceReflectionEx(sc, position, geometricNormal, normal, viewDir, roughness, importance, id.xy, f, rtDdgi[0], makeRcView(), rtDfg, rtSampler, distance, exactMirror, projection, ss.materialFlags, ss.dpdx, ss.dpdy);
                 exactReflections = exactReflections && exactMirror;
                 if (hy == kInvalid) incoming.a *= 1.0 - smoothstep(0.5, 0.65, roughness);
                 if (layer == 0u) { reflection = incoming; reflectionDistance = distance; }

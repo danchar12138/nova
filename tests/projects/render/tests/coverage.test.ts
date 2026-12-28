@@ -637,6 +637,41 @@ it("exact graphics > raster reflection samples reduce variance while preserving 
     } finally { r.dispose(); }
 });
 
+it("exact graphics > raster mirror rays integrate moving subpixel coverage along both axes", async () => {
+    if (!SceneAccel.supported) return;
+    const r=view(), scene=new Scene(), camera=new PerspectiveCamera(90,1,.01,100);
+    r.resize(65,65); r.antialiasing="none"; camera.position.z=3;
+    r.rayTracedGi=r.rayTracedShadows=r.ssr.enabled=false; r.rayTracedReflections=true;
+    const material=new MeshPhysicalMaterial({color:0xffffff,metalness:1,roughness:0});
+    scene.add(new Mesh(new PlaneGeometry(10,10),material));
+    // Virtual distance 3 + 2 m. A reflected pixel spans 10/65 m on the emitter.
+    const pixel=10/65, width=.55;
+    const strip=new Mesh(new PlaneGeometry(pixel*width,16),new MeshBasicMaterial({side:DoubleSide}));
+    strip.rayOnly=true; scene.add(strip);
+    try {
+        for (const vertical of [true,false]) {
+            strip.rotation.z=vertical?0:Math.PI/2;
+            for (const count of [1,3,8,16]) {
+                r.reflectionSamplesByMaterial.set(material,count);
+                let error=0;
+                for (let frame=0;frame<16;frame++) {
+                    const offset=(frame-8)*.217;
+                    strip.position.set(vertical?offset*pixel:0,vertical?0:-offset*pixel,2);
+                    r.render(scene,camera);
+                    const {pixels}=await r.sceneColor.readFloats("rgb");
+                    for (let k=-4;k<=4;k++) {
+                        const expected=Math.max(0,Math.min(k+.5,offset+width/2)-Math.max(k-.5,offset-width/2));
+                        const actual=pixels[3*(32*65+32+k*(vertical?1:65))]!;
+                        error+=Math.abs(actual-expected);
+                    }
+                }
+                expect(error/16).toBeLessThan(1/count+.001);
+                if (count===1) expect(error/16).toBeGreaterThan(.3);
+            }
+        }
+    } finally { r.dispose(); }
+});
+
 it("exact graphics > parallel rays preserve mirror scale and directional highlights off axis", async () => {
     if (!SceneAccel.supported) return;
     const r = view(), scene = new Scene(), camera = new OrthographicCamera(-.75,1.25,1,-1,.01,100);

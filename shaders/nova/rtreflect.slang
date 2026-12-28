@@ -165,11 +165,29 @@ float4 traceReflectionSample(RtScene sc, float3 position, float3 geometricNormal
     return float4(ptClampFireflies(radiance, f), 1.0);
 }
 
+// Centered strata on both axes, even for a non-power-of-two ray budget.
+// Rank the bit-reversed index by counting earlier subtrees. Flip alternating
+// bits so four rays form a rotated grid instead of clustering on the diagonal.
+float2 mirrorOffset(uint index, uint count)
+{
+    uint y = 0u, remaining = count;
+    [unroll] for (uint bit = 0u; bit < 6u; ++bit)
+    {
+        uint first = (bit & 1u);
+        uint size = (remaining + 1u - first) >> 1u;
+        bool second = ((index >> bit) & 1u) != first;
+        if (second) y += size;
+        remaining = second ? remaining - size : size;
+    }
+    return (float2(index,y) + 0.5) / float(count) - 0.5;
+}
+
 // Randomly shifted Hammersley points stratify the first visible-normal sample.
 // Average valid incoming radiance separately from ray coverage so rejected rays
 // keep exactly their share of the environment in the split-sum lighting pass.
 float4 traceReflectionEx(RtScene sc, float3 position, float3 geometricNormal, float3 normal, float3 viewDir, float roughness, float importance, uint2 pixel, FrameData f,
-                         DdgiData dd, RcView rc, Texture2D<float4> dfg, SamplerState samp, out float hitDistance, out bool exactMirror, uint2 projection = uint2(0, 1), uint materialFlags = 0u)
+                         DdgiData dd, RcView rc, Texture2D<float4> dfg, SamplerState samp, out float hitDistance, out bool exactMirror, uint2 projection = uint2(0, 1), uint materialFlags = 0u,
+                         float3 dpdx = float3(0), float3 dpdy = float3(0))
 {
     // Keep raster reflection strata stable in screen space. The temporal resolve can
     // then accumulate a moving surface without turning every frame into a new
@@ -204,6 +222,10 @@ float4 traceReflectionEx(RtScene sc, float3 position, float3 geometricNormal, fl
     // shift keeps each subset unbiased. Secondary rays use distinct streams even for mirrors.
     uint first = projection.x * count;
     float total = float(count) * float(projection.y);
+    // A delta lobe has no angular variance. Spend its extra paths on the receiver
+    // footprint instead. Keep the authored shading normal and material at the center.
+    bool integrate = count > 1u && roughness <= 0.04;
+    float radius = projection.y > 1u ? sqrt(residualPixelVariance(f)) : 1.0;
     float4 sum = float4(0, 0, 0, 0);
     hitDistance = 1e4;
     [loop] for (uint i = 0; i < count; i++)
@@ -217,7 +239,23 @@ float4 traceReflectionEx(RtScene sc, float3 position, float3 geometricNormal, fl
             rng = makeRng(pixel, path * 0x9e3779b9u);
         }
         float distance;
-        float4 ray = traceReflectionSample(sc, position, geometricNormal, normal, viewDir, roughness, importance, u, rng, f, dd, rc, dfg, samp, distance);
+        float3 origin = position, eye = viewDir;
+        if (integrate)
+        {
+            float2 offset = mirrorOffset(i, count) * radius;
+            float3 delta = offset.x * dpdx + offset.y * dpdy;
+            // Perspective-correct displacement on the local triangle plane. Never
+            // cross the horizon or project a sample behind the near clip plane.
+            float depth = dot(f.cameraPosition.xyz - position, f.view[2].xyz);
+            float denom = parallelProjection(f) ? 1.0 : 1.0 + dot(delta, f.view[2].xyz) / depth;
+            float3 point = position + delta / max(denom, 1e-6);
+            if (denom > 0.0 && dot(f.cameraPosition.xyz - point, f.view[2].xyz) >= f.cameraPosition.w)
+            {
+                origin = point;
+                eye = cameraViewDirection(f, point);
+            }
+        }
+        float4 ray = traceReflectionSample(sc, origin, geometricNormal, normal, eye, roughness, importance, u, rng, f, dd, rc, dfg, samp, distance);
         if (i == 0) hitDistance = distance;
         sum += ray;
     }

@@ -541,12 +541,16 @@ export class Renderer {
     }
     private reflectionCount = 1;
     /** Raster specular reflection samples (光追反射采样) per distinct eligible opaque lobe at a shading point, integer 1..64, default 1.
-     * Full spatial samples and perSample materials share one shifted Hammersley set across projections
+     * Smooth mirrors (roughness <= 0.04) distribute extra rays across the local receiver plane to resolve
+     * subpixel reflections (镜面细线、倒影锯齿). The shading normal and material stay fixed at the center.
+     * Use {@link SpatialResolve.rotated4} when the receiver silhouette or its material also needs separate samples.
+     * Rougher lobes share one shifted Hammersley set across full spatial samples and perSample projections
      * (空间采样、反射降噪). Shared coverage shades a centroid once. Cost scales with count, spatial shading and
      * {@link Renderer.reflectionBounces}. Hybrid, PT, hair paths and screen-space reflections are unaffected.
      * Override per material with {@link Renderer.reflectionSamplesByMaterial}, then scale extra paths with
      * {@link Renderer.reflectionSampleMask}. See {@link GraphicsSnapshot.reflectionSamples}
      * for the submitted default budget. No per-pixel hit guarantee.
+     * @effect 在光栅模式中增加反射射线，减少镜面倒影中细线的闪烁和锯齿。Supersample ray-traced reflections to reduce aliasing and flicker of thin lines in smooth mirrors.
      * @example renderer.reflectionSamples = 4;
      */
     get reflectionSamples(): number { return this.reflectionCount; }
