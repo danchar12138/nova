@@ -36,6 +36,8 @@ export interface TemporalInputs {
     /** Optional rg16float or rg32float reflected UV displacement relative to motion for point samples.
      * @effect 自定义时域抗锯齿叠加反射运动矢量。Add reflected displacement to surface motion during temporal reconstruction.
      * Zero outside mirrors. See {@link Renderer.mirrorMotion}. Use only with point samples and motion.
+     * This is a candidate displacement. Coherent patches can retain surface motion when it fits
+     * the history better. Omit this field and use motion alone to provide a single displacement.
      * @example taa.dispatch({ current, output, jitter, history, depth, motion, mirrorMotion }); */
     mirrorMotion?: GpuTexture;
     /** Projection shift in current pixels (+right,+down), each in [-0.5,0.5]. A texel samples its center minus this shift.

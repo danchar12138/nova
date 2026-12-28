@@ -591,6 +591,51 @@ it("exact graphics > mirror motion reduces moving image error without retaining 
     } finally { r.dispose(); }
 });
 
+it("exact graphics > mirror motion preserves stationary receiver detail under moving radiance", async () => {
+    if (!SceneAccel.supported) return;
+    const r = view(), scene = new Scene(), camera = new OrthographicCamera(-1,1,1,-1,.01,100);
+    camera.position.z = 3; r.resize(97,97);
+    r.rayTracedGi = r.rayTracedShadows = r.ssr.enabled = false; r.rayTracedReflections = true;
+    const stripes = (width: number, period: number) => {
+        const bytes = new Uint8Array(width*4);
+        for (let i=0; i<width; ++i) {
+            const level = Math.floor(i/period)%2 ? 250 : 55;
+            bytes.set([level,level,level,255],4*i);
+        }
+        return new DataTexture(bytes,width,1);
+    };
+    const metal = new MeshPhysicalMaterial({color:0xffffff,metalness:1,roughness:0});
+    const emitter = new MeshBasicMaterial({side:DoubleSide});
+    const panel = new Mesh(new PlaneGeometry(4,4),emitter);
+    panel.rayOnly = true; panel.position.z = 2;
+    scene.add(new Mesh(new PlaneGeometry(2,2),metal),panel);
+    const shifts = Array.from({length:16},(_,i) => [(i+.5)/16-.5,0] as const);
+    async function rows(reference: boolean) {
+        r.antialiasing = reference ? shifts : "taa"; r.resetTemporal();
+        const samples: number[] = [];
+        for (let t=reference ? 16 : 0; t<48; ++t) {
+            panel.position.x = 2*(t-24)*1.12/97; r.render(scene,camera);
+            if (t<16) continue;
+            const {pixels} = await r.sceneColor.readFloats("rgb");
+            for (let i=12; i<85; ++i) samples.push(pixels[3*(48*97+i)]!);
+        }
+        return samples;
+    }
+    try {
+        for (const layer of ["receiver","image","both"]) {
+            metal.map = layer === "image" ? null : stripes(97,3);
+            emitter.map = layer === "receiver" ? null : stripes(194,5);
+            metal.needsUpdate = emitter.needsUpdate = true;
+            const reference = await rows(true), actual = await rows(false);
+            const errors = actual.map((v,i) => v-reference[i]!);
+            expect(errors.reduce((sum,e) => sum+Math.abs(e),0)/errors.length).toBeLessThan(.075);
+            let delta = 0;
+            for (let i=73; i<errors.length; ++i) delta += Math.abs(errors[i]!-errors[i-73]!);
+            expect(delta/(errors.length-73)).toBeLessThan(.085);
+        }
+    } finally { r.dispose(); }
+});
+
 it("exact graphics > raster reflection preserves HDR unless a scene-linear per-ray limit is requested", async () => {
     const r = view(), scene = new Scene(), camera = new PerspectiveCamera(45,1,.01,40);
     try {

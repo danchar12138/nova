@@ -52,11 +52,9 @@ float3 sampleHistory(float2 uv)
     return max(r / (1.0 - omitted), 0.0);
 }
 
-// A transparent layer or reflection can move independently of the depth and motion guide.
-// Check both the point residual and the spatial disagreement. A bright sample alone can be noise.
 // At native resolution, four bilinear samples at +/-2/3 reproduce the 3x3 mean and first moments
 // exactly at aligned texel centers. Between centers these are estimates, not additional scene samples.
-float layerRejection(float2 uv, float3 delta, float3 mean, float3 variance, float3 dx, float3 dy, float speed, float scale, bool continuous)
+void historyResidual(float2 uv, float3 mean, float3 dx, float3 dy, float scale, out float3 dm, out float3 gx, out float3 gy)
 {
     float2 d = (2.0 / 3.0) / float2(p.renderSize);
     Texture2D<float4> history = p.history;
@@ -66,9 +64,24 @@ float layerRejection(float2 uv, float3 delta, float3 mean, float3 variance, floa
     float3 bl = history.SampleLevel(s, uv + float2(-d.x, d.y), 0).rgb;
     float3 br = history.SampleLevel(s, uv + d, 0).rgb;
     float factor = 0.25 * scale;
-    float3 dm = mean - toYCoCg(tl + tr + bl + br) * factor;
-    float3 gx = dx / 9.0 - toYCoCg(tr + br - tl - bl) * factor;
-    float3 gy = dy / 9.0 - toYCoCg(bl + br - tl - tr) * factor;
+    dm = mean - toYCoCg(tl + tr + bl + br) * factor;
+    gx = dx / 9.0 - toYCoCg(tr + br - tl - bl) * factor;
+    gy = dy / 9.0 - toYCoCg(bl + br - tl - tr) * factor;
+}
+
+float patchError(float2 uv, float3 mean, float3 dx, float3 dy, float scale)
+{
+    float3 dm, gx, gy;
+    historyResidual(uv, mean, dx, dy, scale, dm, gx, gy);
+    return dot(dm,dm) + dot(gx,gx) + dot(gy,gy);
+}
+
+// A transparent layer or reflection can move independently of the depth and motion guide.
+// Check both the point residual and the spatial disagreement. A bright sample alone can be noise.
+float layerRejection(float2 uv, float3 delta, float3 mean, float3 variance, float3 dx, float3 dy, float speed, float scale, bool continuous)
+{
+    float3 dm, gx, gy;
+    historyResidual(uv, mean, dx, dy, scale, dm, gx, gy);
     // Transport within the footprint changes the first moment along the color residual,
     // but approximately conserves the mean. Moving one sample by one pixel gives 1/9,
     // a line gives 1/3. An isolated intensity change at the center gives zero.
@@ -241,10 +254,39 @@ void main(uint3 id : SV_DispatchThreadID)
         }
     }
     bool continuous = localClosest - farthest <= 0.025 * localClosest;
-    float2 reflected = 0;
+    float divergence = 0.0;
+    float conflict = 0.0;
     if (continuous && (p.guides & 2u) != 0)
     {
-        reflected = p.mirrorMotion.Load(int3(base,0));
+        float2 reflected = p.mirrorMotion.Load(int3(base,0));
+        float2 delta = reflected * float2(p.size);
+        if (any(localVariance > 0.0))
+        {
+            for (int side=0; side<4; side++)
+            {
+                int2 offset = side < 2 ? int2(1,0) : int2(0,1);
+                int2 r = clamp(base + ((side&1)==0 ? offset : -offset),int2(0,0),int2(p.renderSize)-1);
+                float2 dv = (p.mirrorMotion.Load(int3(r,0))-reflected)*float2(p.renderSize);
+                divergence = max(divergence,dot(dv,dv));
+            }
+        }
+        // A reflected object can move even if its radiance is constant. When the
+        // reflected hits move coherently, test which layer carries local detail.
+        // Keep silhouette crossings on the measured hit motion.
+        if (dot(delta,delta) > 0.01 && any(localVariance > 0.0) && divergence < 0.0025)
+        {
+            float2 receiver = (float2(base) + 0.5 - p.jitter) / float2(p.renderSize) + mv;
+            float2 image = receiver + reflected;
+            if (all(receiver > 0.0) && all(receiver < 1.0) && all(image > 0.0) && all(image < 1.0))
+            {
+                float surfaceError = patchError(receiver, mean, dx, dy, scale);
+                float imageError = patchError(image, mean, dx, dy, scale);
+                if (surfaceError < imageError) reflected = 0;
+                // The smaller residual bounds disagreement that neither single motion
+                // explains. Normalize by spatial contrast to keep exposure out of the decision.
+                conflict = saturate(min(surfaceError,imageError) / max(dot(localVariance, float3(1)), 1e-14));
+            }
+        }
         mv += reflected;
     }
     float2 huv = uv + mv;
@@ -320,18 +362,11 @@ void main(uint3 id : SV_DispatchThreadID)
         else alpha = lerp(alpha, 1.0, rejection);
         // A single fraction in linear RGB avoids losing dim HDR channels to YCoCg cancellation.
         float weight = (1.0 - alpha) * t;
-        if ((p.guides & 2u) != 0 && continuous && any(localVariance > 0.0))
+        if (divergence > 0.0 || conflict > 0.0)
         {
             // A reflected silhouette can move across a continuous receiver. Limit stale
             // history near velocity breaks while retaining jitter coverage for narrow lines.
-            float divergence = 0.0;
-            for (int side=0; side<4; side++)
-            {
-                int2 offset = side < 2 ? int2(1,0) : int2(0,1);
-                int2 r = clamp(base + ((side&1)==0 ? offset : -offset),int2(0,0),int2(p.renderSize)-1);
-                float2 dv = (p.mirrorMotion.Load(int3(r,0))-reflected)*float2(p.renderSize);
-                divergence = max(divergence,dot(dv,dv));
-            }
+            weight *= 1.0 - 0.6 * smoothstep(0.02,0.3,conflict);
             weight = lerp(weight,min(weight,0.78),smoothstep(0.0025,0.0625,divergence));
         }
         result = current * (1.0 - weight) + prior * weight;
