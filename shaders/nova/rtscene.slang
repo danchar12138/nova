@@ -103,6 +103,16 @@ float4 sampleSlot0(MaterialData m, uint slot, float2 uv, float4 fallback)
 }
 
 
+// Tightened triangles have the same primitive ID. Their last stream contains
+// the three barycentric lower bounds per triangle, following packed XYZ positions.
+float2 sourceBarycentrics(InstanceData inst, uint prim, float2 b12)
+{
+    if (inst.pad0 == 0 || (inst.flags & 64u) != 0) return b12;
+    ByteAddressBuffer bounds = rawBuffer(inst.pad0 - 1);
+    float3 lower = asfloat(bounds.Load3((inst.indexCount + prim) * 12));
+    return lower.yz + (1.0 - lower.x - lower.y - lower.z) * b12;
+}
+
 float hitOpacity(RtScene sc, uint instance, uint prim, float2 b12)
 {
     InstanceData inst = sc.instances[instance];
@@ -129,7 +139,7 @@ bool acceptCandidate(RtScene sc, uint instance, uint prim, float2 b12, inout Rng
 {
     InstanceData inst = sc.instances[instance];
     MaterialData m = sc.materials[inst.material];
-    float a = hitOpacity(sc, instance, prim, b12);
+    float a = hitOpacity(sc, instance, prim, sourceBarycentrics(inst, prim, b12));
     if (m.alphaCutoff > 0.0)
         return a >= m.alphaCutoff;
     return nextFloat(rng) < a;
@@ -167,7 +177,7 @@ bool traceClosest(RtScene sc, float3 origin, float3 dir, float tMax, inout Rng r
         return false;
     hit.instance = q.CommittedInstanceID();
     hit.prim = q.CommittedPrimitiveIndex();
-    hit.b12 = q.CommittedTriangleBarycentrics();
+    hit.b12 = sourceBarycentrics(sc.instances[hit.instance], hit.prim, q.CommittedTriangleBarycentrics());
     hit.t = q.CommittedRayT();
     return true;
 }

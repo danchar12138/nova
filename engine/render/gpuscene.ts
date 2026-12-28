@@ -92,6 +92,8 @@ const SHADING_MODELS: Record<string, number> = { standard: 0, skin: 1, hair: 2, 
 
 /** GPU copy of a BufferGeometry. */
 export interface GpuGeometry {
+    /** @internal Position-only acceleration stream. Regular packed shading vertices have stride 64. */
+    rayPositionStride?: 12;
     vertices: GpuBuffer;
     indices: GpuBuffer;
     indexCount: number;

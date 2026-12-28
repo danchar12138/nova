@@ -1,4 +1,5 @@
 import { frameProjection, packLights, packView, projectFrame } from "./frame";
+import { CutoutCache } from "./cutout";
 import { collectVisible } from "./prepared-scene";
 import { controlsOwner, publishFrame, registerControls, releaseControls, withdrawFrame } from "./observation";
 import { DynamicResolution, VideoMemoryMonitor } from "./budgets";
@@ -240,6 +241,7 @@ interface MeshSlot {
     /** True while the last packing still described a movement (the next frame must pack it again with prev = current). */
     moving: boolean;
     geo: GpuGeometry;
+    rayGeo: GpuGeometry | null;
     forward: boolean;
     /** The mesh's material needs no per-ray alpha decision (not transparent, no alpha test). */
     opaque: boolean;
@@ -617,6 +619,7 @@ export class Renderer {
     private perspective = true;
     private sceneY: [number, number] | null = null;
     private sceneYStamp = -1;
+    private readonly cutouts = new CutoutCache();
     private refMeshes: ReferenceMesh[] = [];
     private refMeshesStamp = -1;
     private lightsStamp = 0;
@@ -1265,6 +1268,7 @@ export class Renderer {
     }
 
     /** Inspect current objects of the last packed mesh list. `imageAxes` samples triangle zero only.
+     * `rayCutout` identifies packed meshes using tightened acceleration inputs. See {@link Mesh.trimRayCutouts}.
      * Attributes list materialized arrays. Optional `audit` scans source triangles once per geometry on this page.
      * @example console.log(renderer.sceneSnapshot(0, 20));
      */
@@ -1281,7 +1285,7 @@ export class Renderer {
                 id: mesh.id, name: mesh.name, geometry: mesh.geometry.id, attributes: Object.keys(mesh.geometry.attributes), imageAxes: this.imageAxes(mesh),
                 material: inspectMaterialSupport(mat), textures: Object.keys(mat).filter(key => /^(map|.*Map)$/.test(key) && !!Reflect.get(mat, key)),
                 transparent: mat.transparent, alphaTest: mat.alphaTest, castShadow: slot.caster, rayOnly: mesh.rayOnly,
-                rayEligible: this.lastGraphics?.reference === true || slot.traced, instanceStart: slot.start, instances: slot.count };
+                rayCutout: !!slot.rayGeo, rayEligible: this.lastGraphics?.reference === true || slot.traced, instanceStart: slot.start, instances: slot.count };
         }) };
     }
 
@@ -1415,6 +1419,10 @@ export class Renderer {
             packedInstances: this.packedInstances,
             /** Geometry cache CPU payload queued this render, excluding instances, materials, GPU deformation and acceleration structures. See {@link BufferAttribute.markUpdated}. */
             geometryUploadBytes,
+            /** Additional logical acceleration input bytes shared across matching {@link Mesh.trimRayCutouts} instances. */
+            rayCutoutBytes: this.cutouts.bytes,
+            /** New cutout input bytes uploaded this frame, separate from geometryUploadBytes. */
+            rayCutoutUploadBytes: this.cutouts.uploads,
             /** Interval metadata for geometry and motion, additional to geometryUploadBytes. */
             geometryRangeUploadBytes,
             /** GPU positions written for CPU mesh motion, including initialization. */
@@ -1857,6 +1865,7 @@ export class Renderer {
         this.restirGi.dispose();
         this.subsurface.dispose();
         this.hairTracing.dispose();
+        this.cutouts.begin(); this.cutouts.sweep();
         this.resources.dispose();
     }
 
@@ -1983,6 +1992,8 @@ export class Renderer {
         let total = 0;
         // Stable mesh order and layout let stream edits share the incremental transform path.
         // Verify draw identities directly, even when the layout hash happens to match.
+        this.cutouts.begin();
+        const rayInputs = new Map<Mesh,GpuGeometry>();
         let sameGeometryLayout = true;
         let layoutHash = (shadowsOn ? 17 : 13) + (reference ? 1000 : 0);
         for (const mesh of meshes) {
@@ -2001,7 +2012,9 @@ export class Renderer {
                 primary |= cameraFeatures(material);
             }
             const g = mesh.geometry, slot = this.slots[drawables.length];
-            if (!slot || slot.forward !== forward || slot.meshId !== mesh.id || slot.geometryId !== g.id || slot.count !== (instanced?.count ?? 1) ||
+            const rayGeo = proxyRays && !virtualRoles?.has(mesh) ? this.cutouts.get(mesh) : null;
+            if (rayGeo) rayInputs.set(mesh, rayGeo);
+            if (!slot || slot.rayGeo !== rayGeo || slot.forward !== forward || slot.meshId !== mesh.id || slot.geometryId !== g.id || slot.count !== (instanced?.count ?? 1) ||
                 (slot.geometryVersion !== g.version && (slot.geometryLayout !== geometryLayoutVersion(g) ||
                     slot.geo.vertexCount !== g.vertexCount || slot.geo.indexCount !== g.indexCount ||
                     "gpuGeometry" in g || "isBakedGeometry" in g))) sameGeometryLayout = false;
@@ -2019,6 +2032,7 @@ export class Renderer {
             }
             if (instanced) layoutHash = (Math.imul(layoutHash, 33) ^ instanced.count) | 0;
         }
+        this.cutouts.sweep();
         const layoutSignature = `${layoutHash}:${total}:${drawables.length}:${contactSignature}`;
         let incremental = sameGeometryLayout && layoutSignature === this.instanceSignature && !!this.instanceBuffer;
 
@@ -2049,6 +2063,10 @@ export class Renderer {
             if (!slotOfMaterial.has(m.id)) { slotOfMaterial.set(m.id, materials.length); materials.push(m); signature += `${m.id}.${m.version},`; }
         }
         this.hasReferenceDispersion = reference && materials.some((m) => m instanceof MeshPhysicalMaterial && m.transmission > 0 && m.dispersion > 0 && m.ior > 1);
+        for (const m of materials) {
+            if (m.alphaTest > 0 && (m instanceof MeshStandardMaterial || m instanceof MeshBasicMaterial) && m.map)
+                signature += `cutout:${m.map.id}.${m.map.version}.${m.map.channel}.${m.map.rotation}.${m.map.offset}.${m.map.repeat},`;
+        }
         if (signature !== this.materialSignature || !this.materialBuffer) {
             // Derive features at the same revision as the GPU table, including ray-only materials.
             this.hasLeaves = this.hasGlass = this.hasHair = this.hasEye = false;
@@ -2129,6 +2147,7 @@ export class Renderer {
                 if (moved) poses.moving.push(i);
             }
             packInstance(mesh, world, slot.prev, sphereOut, slot.geo, slot.materialIndex, slot.flags, store, storeU, slot.start + i, useHistory || !!slot.geo.deformed, poses?.order?.keys[i] ?? i);
+            if (slot.rayGeo) storeU[(slot.start+i)*INSTANCE_FLOATS+53] = slot.rayGeo.vertices.srvIndex + 1;
         };
         // Match against this view's last draw. A permutation cannot read and overwrite the same matrix array.
         const packBatch = (mesh: InstancedMesh, slot: MeshSlot, old?: MeshSlot): void => {
@@ -2182,7 +2201,7 @@ export class Renderer {
                 const moving = !!seen && !instanced && mesh.worldVersion !== old.version;
                 const slot: MeshSlot = {
                     meshId: mesh.id, materialId: mesh.material.id, geometryId: mesh.geometry.id, geometryVersion: mesh.geometry.version, positionRevision: geo.positionRevision, geometryLayout: geometryLayoutVersion(mesh.geometry),
-                    start: n, count, version: mesh.worldVersion, moving, geo, forward, opaque: !forward && !mesh.material.transparent && !(mesh.material.alphaTest > 0), caster: mesh.castShadow, traced, cullBack: mesh.rayCullBack, materialIndex: slotOfMaterial.get(mesh.material.id)!,
+                    start: n, count, version: mesh.worldVersion, moving, geo, rayGeo: rayInputs.get(mesh) ?? null, forward, opaque: !forward && !mesh.material.transparent && !(mesh.material.alphaTest > 0), caster: mesh.castShadow, traced, cullBack: mesh.rayCullBack, materialIndex: slotOfMaterial.get(mesh.material.id)!,
                     flags: (main ? 32 : 0) | casterFlags, sphereCenter: baseSphere.center, sphereRadius: baseSphere.radius, prev,
                     parentIdentity: !!instanced && mesh.matrixWorld.equals(identity),
                 };
@@ -2699,7 +2718,7 @@ export class Renderer {
     private updateAccel(): void {
         const reference = this.modeName === "reference";   // the reference traces everything (untraced foliage included)
         if (this.refMeshesStamp !== this.accelChanges) {
-            this.refMeshes = this.slots.map((slot) => ({ start: slot.start, count: slot.count, geo: slot.geo, opaque: slot.opaque, caster: slot.caster, traced: reference || slot.traced, cullBack: slot.cullBack }));
+            this.refMeshes = this.slots.map((slot) => ({ start: slot.start, count: slot.count, geo: slot.rayGeo ?? slot.geo, opaque: slot.opaque, caster: slot.caster, traced: reference || slot.traced, cullBack: slot.cullBack }));
             this.refMeshesStamp = this.accelChanges;
         }
         // Deforming meshes (skinned, morphed) rewrite their vertices every frame: the BLASes of those are refitted.

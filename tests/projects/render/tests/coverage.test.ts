@@ -1140,3 +1140,76 @@ it("exact graphics > hybrid sun reconstructs a disc edge, releases moving blocke
         expect((await linearSceneRgb(r))[3*(32*64+48)]!).toBeGreaterThan(.9);
     } finally { r.dispose(); }
 });
+
+it("exact graphics > ray cutouts preserve hard shadow coverage, share inputs and follow edits", async () => {
+    if (!SceneAccel.supported) return;
+    const r = view(), scene = new Scene(), camera = new PerspectiveCamera(20,1,.01,20);
+    r.mode = "hybrid"; r.resize(64,64); r.antialiasing = "none";
+    r.rayTracedReflections = r.rayTracedGi = r.ssr.enabled = false;
+    r.rayTracedShadows = true;
+    const bytes = new Uint8Array(64*64*4);
+    for (let y=12;y<44;y++) for (let x=18;x<42;x++) if (x<31 || y>=29) bytes[(y*64+x)*4+3]=255;
+    const map = new DataTexture(bytes,64,64);
+    map.magFilter = map.minFilter = "nearest";
+    const material = new MeshBasicMaterial({map, alphaTest:.5, side:DoubleSide});
+    const plane = new PlaneGeometry(1,1), a = new Mesh(plane,material), b = new Mesh(plane,material);
+    const sun = new DirectionalLight(0xffffff,Math.PI);
+    const ground = new Mesh(new PlaneGeometry(2,2),new MeshPhysicalMaterial({color:0xffffff,roughness:1,specularIntensity:0}));
+    ground.receiveShadow = sun.castShadow = a.castShadow = a.rayOnly = b.castShadow = b.rayOnly = true;
+    a.position.z = b.position.z = 1; b.position.x = 3; sun.position.z = 2; camera.position.z = 3;
+    sun.angularSize = 0; scene.add(a,b,sun,ground);
+    const sample = async (trim: boolean) => {
+        a.trimRayCutouts = b.trimRayCutouts = trim;
+        r.render(scene,camera);
+        return (await linearSceneRgb(r)).filter((_,i) => i%3 === 0).map(x => x>.5 ? 1 : 0);
+    };
+    try {
+        const full = await sample(false);
+        expect(full.includes(0) && full.includes(1)).toBe(true);
+        expect(r.graphicsSnapshot()!.rayCutoutBytes).toBe(0);
+        expect(await sample(true)).toEqual(full);
+        expect(r.graphicsSnapshot()!.rayCutoutBytes).toBe(120);
+        expect(r.graphicsSnapshot()!.rayCutoutUploadBytes).toBe(120);
+        a.position.x = .1;
+        const moved = await sample(true);
+        expect(r.graphicsSnapshot()!.rayCutoutUploadBytes).toBe(0);
+        const movedAgain = await sample(true);
+        expect(movedAgain.filter((x,i)=>x!==moved[i]).length).toBe(0);
+        const movedFull = await sample(false);
+        expect((await sample(false)).filter((x,i)=>x!==movedFull[i]).length).toBe(0);
+        expect(moved).toEqual(movedFull);
+        map.offset = [1,0]; map.repeat = [-1,1]; material.needsUpdate = true;
+        const mirrored = await sample(true);
+        expect(r.graphicsSnapshot()!.rayCutoutBytes).toBe(120);
+        expect(mirrored).toEqual(await sample(false));
+        await sample(true);
+        const normal = plane.attributes.normal!;
+        normal.markUpdated(0);
+        await sample(true);
+        expect(r.graphicsSnapshot()!.rayCutoutUploadBytes).toBe(0);
+        const positions = plane.attributes.position!;
+        positions.array[0] = positions.array[0]! + .05;
+        positions.markUpdated(0);
+        const edited = await sample(true);
+        expect(r.graphicsSnapshot()!.rayCutoutUploadBytes).toBe(120);
+        expect(edited).toEqual(await sample(false));
+        map.repeat = [2,1]; map.offset = [0,0]; material.needsUpdate = true;
+        const tile = await sample(true);
+        expect(r.graphicsSnapshot()!.rayCutoutBytes).toBe(0);
+        expect(tile).toEqual(await sample(false));
+        map.repeat = [1,1]; material.needsUpdate = true;
+        await sample(true);
+        expect(r.graphicsSnapshot()!.rayCutoutBytes).toBe(120);
+        r.mode = "raster";
+        await sample(true);
+        expect(r.graphicsSnapshot()!.rayCutoutBytes).toBe(0);
+        r.mode = "hybrid";
+        await sample(true);
+        expect(r.graphicsSnapshot()!.rayCutoutBytes).toBe(120);
+        bytes.fill(255); map.needsUpdate = true;
+        const solid = await sample(true);
+        expect(r.graphicsSnapshot()!.rayCutoutBytes).toBe(0);
+        expect(solid).toEqual(await sample(false));
+        expect(solid.filter(x=>x===0).length).toBeGreaterThan(full.filter(x=>x===0).length);
+    } finally { r.dispose(); }
+});

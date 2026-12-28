@@ -141,7 +141,7 @@ export class SceneAccel {
             if (!entry) {
                 const allowUpdate = !!geo.deformed || geo.positionRevision !== undefined;
                 const blas = GpuAccelStruct.blas({
-                    vertexBuffer: geo.vertices, vertexCount: geo.vertexCount, vertexStride: 64, indexBuffer: geo.indices, indexCount: geo.indexCount,
+                    vertexBuffer: geo.vertices, vertexCount: geo.vertexCount, vertexStride: geo.rayPositionStride ?? 64, indexBuffer: geo.indices, indexCount: geo.indexCount,
                     allowUpdate, name: allowUpdate ? "nova blas (deforming)" : "nova blas",
                 });
                 blas.build();

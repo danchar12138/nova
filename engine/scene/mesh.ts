@@ -47,6 +47,13 @@ export class Mesh extends Object3D {
      * `rayOnly`). The reference path tracer traces the real thing and leaves stand-ins out.
      */
     rayProxy = false;
+    /** Automatically tighten playable ray triangles around a static RGBA8 alpha mask. Keeps original
+     * raster geometry, primitive IDs and attributes. Disable to compare full geometry or avoid the
+     * extra 60 bytes per triangle and rebuild on position, UV, index or mask edits. Triangles outside
+     * the transformed unit tile stay intact. Ray traversal order and edge rounding can differ.
+     * Check {@link Renderer.sceneSnapshot} and {@link GraphicsSnapshot.rayCutoutBytes}.
+     * @effect 减少植被和透明裁剪面片的无效光追相交。变形、压缩贴图或无法界定的输入使用原几何。 */
+    trimRayCutouts = true;
     /**
      * For an untraced shadow caster (`traced = false`): its shadow in the ray traced sun comes from a ray proxy that is in the structure, so the shadow map
      * supplement does not draw it again (the shadow maps of the raster and path modes without ray traced sun shadows still do). Set by `Vegetation`.
@@ -82,6 +89,7 @@ export class Mesh extends Object3D {
         this.traceOverride = source.traceOverride;
         this.rayOnly = source.rayOnly;
         this.rayProxy = source.rayProxy;
+        this.trimRayCutouts = source.trimRayCutouts;
         this.shadowFromProxy = source.shadowFromProxy;
         this.rayCullBack = source.rayCullBack;
         return this;

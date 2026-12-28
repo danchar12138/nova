@@ -442,11 +442,14 @@ float traceSunShadowSample(RtScene sc, float3 position, float3 geometricNormal, 
     penumbra = 0.0;
     Rng rng = makeRng(pixel, f.frameIndex * 5u + 3u + projection * 0x9e3779b9u);
     float3 axis = f.sunDirection.xyz;
-    float cosMax = cos(max(f.sunDirection.w, 1e-4));
+    // Evaluate 1-cos(radius) without cancellation. A zero-radius sun must
+    // trace the axis exactly, even on GPUs with approximate trig instructions.
+    float halfSin = sin(0.5 * f.sunDirection.w);
     float3 t, bt;
     orthonormalBasis(axis, t, bt);
-    float cosT = 1.0 - nextFloat(rng) * (1.0 - cosMax);
-    float sinT = sqrt(max(0.0, 1.0 - cosT * cosT));
+    float oneMinusCos = nextFloat(rng) * (2.0 * halfSin * halfSin);
+    float cosT = 1.0 - oneMinusCos;
+    float sinT = sqrt(max(0.0, oneMinusCos * (2.0 - oneMinusCos)));
     float phi = 2.0 * kPi * nextFloat(rng);
     float3 l = normalize(t * (sinT * cos(phi)) + bt * (sinT * sin(phi)) + axis * cosT);
     if (dot(l, geometricNormal) <= 0.0)
