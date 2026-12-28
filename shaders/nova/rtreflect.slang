@@ -36,7 +36,7 @@ bool chainOffPossible()
 /// its emission, direct light and diffuse indirect light (radiance cache), and where the hit is smooth (roughness <= 0.5) and `maxSegments` allows, the ray
 /// goes on with one GGX sample of the hit's specular lobe weighted by its directional albedo: mirror on mirror, a chrome ball standing on a metal floor.
 /// A rough hit or the last segment's hit instead reflects what the cache knows of its surroundings (specular albedo times the cached radiance). A glass hit
-/// hands the rest of the ray to the path tracer. `blur` is the roughness of the sky lookup so far. `travelled`: the length of the finite segments.
+/// hands the rest of the ray to the path tracer. `blur` is the roughness of the sky lookup so far. `travelled`: guide distance through finite segments, capped at the first partial interface.
 /// `importance` (0..1) is how much of the chain's radiance reaches the pixel (the receiving surface's reflectance): a chain only goes on while
 /// importance * throughput is worth a ray, so a dielectric floor that reflects 4 % of a mirror image does not pay for the mirror's own reflections.
 /// `EnvData.reflectBounces` = 0 turns the chain off .
@@ -46,12 +46,17 @@ float3 traceSpecularChain(RtScene sc, float3 origin, float3 dir, float3 throughp
     EnvData env = sc.env[0];
     float3 radiance = float3(0, 0, 0);
     travelled = 0.0;
+    float firstBlend = 1e30;
     bool inMedium = false;          // inside a glass body: Beer-Lambert absorption of the segment
     float3 sigmaA = float3(0, 0, 0);
     for (uint segment = 0; segment < maxSegments; segment++)
     {
         HitInfo hit;
-        if (!traceClosest(sc, origin, dir, 1e30, rng, hit))
+        bool found = traceClosest(sc, origin, dir, 1e30, rng, hit);
+        // Use the same footprint for accepted and rejected samples. Guiding by the
+        // randomly chosen endpoint biases the reconstruction toward nearby hits.
+        if (segment == 0u) firstBlend = hit.firstBlend;
+        if (!found)
         {
             float3 sky = ambientRadiance(f, dir);
             if (env.present != 0)
@@ -121,6 +126,7 @@ float3 traceSpecularChain(RtScene sc, float3 origin, float3 dir, float3 throughp
         dir = next;
         blur = max(blur, h.s.roughness * 0.5);
     }
+    if (firstBlend < 1e30) travelled = firstBlend;
     return radiance;
 }
 
@@ -163,18 +169,23 @@ float4 traceReflectionSample(RtScene sc, float3 position, float3 geometricNormal
 // Average valid incoming radiance separately from ray coverage so rejected rays
 // keep exactly their share of the environment in the split-sum lighting pass.
 float4 traceReflectionEx(RtScene sc, float3 position, float3 geometricNormal, float3 normal, float3 viewDir, float roughness, float importance, uint2 pixel, FrameData f,
-                         DdgiData dd, RcView rc, Texture2D<float4> dfg, SamplerState samp, out float hitDistance, uint2 projection = uint2(0, 1), uint materialFlags = 0u)
+                         DdgiData dd, RcView rc, Texture2D<float4> dfg, SamplerState samp, out float hitDistance, out bool exactMirror, uint2 projection = uint2(0, 1), uint materialFlags = 0u)
 {
     // Keep raster reflection strata stable in screen space. The temporal resolve can
     // then accumulate a moving surface without turning every frame into a new
     // independent firefly pattern. Motion and projection still change the hit.
+    exactMirror = false;
     Rng rng = makeRng(pixel, 0u);
     float2 shift = float2(0, 0);
     if (roughness > 0.04)
         shift = float2(nextFloat(rng), nextFloat(rng));
 #ifndef NOVA_RASTER
     // The denoiser reprojects the virtual distance of one path (1e4 for a miss).
-    return traceReflectionSample(sc, position, geometricNormal, normal, viewDir, roughness, importance, shift, rng, f, dd, rc, dfg, samp, hitDistance);
+    uint initial = rng.state;
+    float4 reflected = traceReflectionSample(sc, position, geometricNormal, normal, viewDir, roughness, importance, shift, rng, f, dd, rc, dfg, samp, hitDistance);
+    // Rough directions, stochastic opacity, secondary scattering and sampled lights need reconstruction.
+    exactMirror = roughness <= 0.04 && reflected.a > 0.0 && initial == rng.state;
+    return reflected;
 #else
     // MaterialData.flags: bit 12 selects a view-local count minus one above the UV bits (16..25).
     uint budget = sc.env[0].reflectionSamples;
@@ -218,7 +229,8 @@ float4 traceReflection(RtScene sc, float3 position, float3 geometricNormal, floa
                        DdgiData dd, RcView rc, Texture2D<float4> dfg, SamplerState samp)
 {
     float hitDistance;
-    return traceReflectionEx(sc, position, geometricNormal, normal, viewDir, roughness, 1.0, pixel, f, dd, rc, dfg, samp, hitDistance);
+    bool exactMirror;
+    return traceReflectionEx(sc, position, geometricNormal, normal, viewDir, roughness, 1.0, pixel, f, dd, rc, dfg, samp, hitDistance, exactMirror);
 }
 
 /// One bounce of diffuse global illumination: the radiance arriving along one cosine weighted ray (the estimate of irradiance / pi that the

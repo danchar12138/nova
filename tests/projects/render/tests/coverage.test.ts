@@ -662,7 +662,7 @@ it("exact graphics > parallel rays preserve mirror scale and directional highlig
                 const line=await row(), width=line.filter(v=>v>.5).length;
                 expect(line[36]!).toBeGreaterThan(.9);
                 expect(line[55]!).toBeLessThan(.1);
-                expect(Math.abs(width-24)).toBeLessThan(mode==="raster"?1:4);
+                expect(width).toBe(24);
             }
         }
         r.rayTracedReflections=false; metal.roughness=.24; scene.add(sun);
@@ -675,6 +675,77 @@ it("exact graphics > parallel rays preserve mirror scale and directional highlig
                     const line=await row();
                     expect(line[36]!).toBeGreaterThan(.2);
                     expect(line[88]!).toBeCloseTo(line[36]!,2);
+                }
+            }
+        }
+    } finally { r.dispose(); }
+});
+
+it("exact graphics > deterministic mirror strips preserve motion, radiance and coat weight through reconstruction", async () => {
+    if (!SceneAccel.supported) return;
+    const r=view(), scene=new Scene(), camera=new OrthographicCamera(-1,1,1,-1,.01,100);
+    camera.position.z=3; r.resize(97,97); r.antialiasing="none";
+    r.rayTracedGi=r.rayTracedShadows=r.ssr.enabled=false; r.rayTracedReflections=true;
+    const m=new MeshPhysicalMaterial({color:0xffffff,roughness:0,metalness:1});
+    const strip=new Mesh(new PlaneGeometry(2/97,3),new MeshBasicMaterial({side:DoubleSide}));
+    strip.rayOnly=true; strip.position.z=2;
+    scene.add(new Mesh(new PlaneGeometry(4,4),m),strip);
+    try {
+        for (const mode of ["hybrid","pt"] as const) {
+            r.mode=mode;
+            for (const coat of [false,true]) {
+                m.color.setRGB(coat?0:1,coat?0:1,coat?0:1); m.metalness=coat?0:1;
+                m.clearcoat=coat?1:0; m.clearcoatRoughness=0; m.roughness=coat ? .8:0;
+                m.specularIntensity=coat?0:1; m.needsUpdate=true;
+                const expected=coat ? .04:1;
+                for (const width of [1,3,7]) {
+                    strip.scale.x=width;
+                    for (const offset of [-8,-7,-6,8,8]) {
+                        strip.position.x=2*offset/97;
+                        r.render(scene,camera);
+                        const {pixels}=await r.sceneColor.readFloats("rgb");
+                        let error=0;
+                        for (let x=0;x<97;x++) {
+                            const target=Math.abs(x-48-offset)<width/2 ? expected : 0;
+                            error+=Math.abs(pixels[3*(48*97+x)]!-target);
+                        }
+                        expect(error).toBeLessThan(.02*expected*width);
+                    }
+                }
+            }
+        }
+    } finally { r.dispose(); }
+});
+
+it("exact graphics > mirror reconstruction preserves stochastic coverage across distances and reversed contrast", async () => {
+    if (!SceneAccel.supported) return;
+    const r=view(), scene=new Scene(), camera=new OrthographicCamera(-1,1,1,-1,.01,100);
+    r.resize(97,97); camera.position.z=3; r.antialiasing="none";
+    r.rayTracedGi=r.rayTracedShadows=r.ssr.enabled=false; r.rayTracedReflections=true;
+    const metal=new MeshPhysicalMaterial({color:0xffffff,roughness:0,metalness:1});
+    const mask=new MeshBasicMaterial({side:DoubleSide,transparent:true});
+    const front=new Mesh(new PlaneGeometry(1.5,1.5),mask);
+    const back=new Mesh(new PlaneGeometry(4,4),new MeshBasicMaterial({side:DoubleSide}));
+    front.rayOnly=back.rayOnly=true; back.position.z=30;
+    scene.add(new Mesh(new PlaneGeometry(4,4),metal),front,back);
+    try {
+        for (const mode of ["hybrid","pt"] as const) {
+            r.mode=mode;
+            for (const reverse of [false,true]) {
+                back.visible=reverse;
+                const level=reverse?0:1;
+                mask.color.setRGB(level,level,level);
+                for (const opacity of [.25,.5,.75]) {
+                    mask.opacity=opacity; mask.needsUpdate=true; front.position.z=reverse?5:.75;
+                    let sum=0;
+                    for (let frame=0;frame<8;frame++) {
+                        r.render(scene,camera);
+                        const {pixels}=await r.sceneColor.readFloats("rgb");
+                        if (frame<4) continue;
+                        for (let y=24;y<=72;y++) for (let x=24;x<=72;x++) sum+=pixels[3*(y*97+x)]!;
+                    }
+                    const target=reverse?1-opacity:opacity;
+                    expect(Math.abs(sum/(4*49*49)-target)).toBeLessThan(.04);
                 }
             }
         }

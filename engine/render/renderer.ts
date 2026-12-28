@@ -504,6 +504,8 @@ export class Renderer {
      * Raster fades each layer to environment lighting from roughness 0.5 to 0.65. Hybrid traces rough layers too.
      * Equal normal and roughness share paths. Distinct base and coat can each spend {@link Renderer.reflectionSamples}.
      * Hybrid and realtime PT use one specular reconstruction guide, chosen by integrated reflectance.
+     * NRD leaves mirror radiance unfiltered when all traced layers use fixed directions and consume no random draws.
+     * Partially covered surfaces guide reconstruction even when the ray passes through. Visibility remains stochastic.
      * Without traced reflections the coat uses ambient and environment lighting. SSR covers the base only.
      * Inspect submitted layer inputs via {@link Renderer.sceneSnapshot}. PT always traces reflections.
      */

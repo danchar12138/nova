@@ -199,7 +199,8 @@ struct HybridShading
 /// Like shadeSurface, with the diffuse and specular lobes kept apart. `restirDiffuse` / `restirSpecular` are the radiance of the local lights chosen by
 /// ReSTIR DI (the light cloud and emissive meshes); `localLights` false skips the scene's light list.
 HybridShading shadeSurfaceHybrid(Surface s, float3 viewDir, float3 position, bool receiveShadow, uint2 pixel, FrameData f, LightingResources r, float4 reflection,
-                                 LocalShadowSet lightShadow, float sunRay, bool localLights, float3 restirDiffuse, float3 restirSpecular, float4 giSample, bool separateSun = false, float4 coatReflection = float4(0, 0, 0, 0))
+                                 LocalShadowSet lightShadow, float sunRay, bool localLights, float3 restirDiffuse, float3 restirSpecular, float4 giSample, bool separateSun = false, float4 coatReflection = float4(0, 0, 0, 0),
+                                 bool exactReflections = false)
 {
     Texture2D<float4> dfgTable = r.dfg;
     SamplerState dfgSampler = r.linearClamp;
@@ -355,13 +356,18 @@ HybridShading shadeSurfaceHybrid(Surface s, float3 viewDir, float3 position, boo
         if (isHairModel(b.model))
             o.emission += hairEnvironment(env, b) * (occlusion * giOcclusion * (1.0 - reflection.a));   // smooth and exact: not denoised
     }
-    o.specular += lerp(specularIbl, reflection.rgb * fssEss, reflection.a);
+    // Keep deterministic mirror edges out of the stochastic filter.
+    float3 baseLight = lerp(specularIbl, reflection.rgb * fssEss, reflection.a);
+    if (exactReflections) crispLights += baseLight;
+    else o.specular += baseLight;
     if (b.coat > 0.0)
     {
         float3 coatIbl = ambientRadiance * occlusion * giOcclusion;
         if (env.present != 0)
             coatIbl = envSpecular(env, reflect(-viewDir, b.coatN), s.coatRoughness) * specularOcclusion(b.coatNov, occlusion, s.coatRoughness) * giOcclusion + ambientRadiance * occlusion * giOcclusion;
-        o.specular += lerp(coatIbl, coatReflection.rgb, coatReflection.a) * b.coatAlbedo;
+        float3 coatLight = lerp(coatIbl, coatReflection.rgb, coatReflection.a) * b.coatAlbedo;
+        if (exactReflections) crispLights += coatLight;
+        else o.specular += coatLight;
     }
     o.specular += skyIrradiance * b.sheenAlbedo * occlusion;
     o.emission += s.emission + crispLights;

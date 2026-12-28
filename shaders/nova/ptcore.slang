@@ -535,9 +535,9 @@ bool ptSurvives(uint step, inout float3 throughput, inout Rng rng)
 /// (Russian roulette from the fourth). Bounces off (and through) smooth mirror like or glass surfaces do not use up that budget, up to
 /// 3 * `maxBounces` of them (mirror on mirror reflections, the interfaces of a glass body): the path is cut by the roulette and the throughput, not by
 /// the bounce count. `cameraRay`: a ray that escapes at the first segment sees the background, not the sky light.
-/// `firstHitT` is the length of the first segment (1e4 when it escapes).
+/// `firstHitT` is the first segment length (1e4 on escape). Specular reconstruction can guide on partial coverage.
 float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng rng, FrameData f, uint maxBounces, bool cameraRay, Texture2D<float4> dfgTable,
-                              SamplerState dfgSampler, C rc, out float firstHitT, out float3 firstPosition, out float3 firstNormal, out bool firstSky
+                              SamplerState dfgSampler, C rc, out float firstHitT, out float3 firstPosition, out float3 firstNormal, out bool firstSky, bool guideBlend = false
 #ifdef NOVA_REFERENCE_CAMERA_MEDIUM
                               , float3 initialSigmaA = float3(-1, -1, -1)
 #endif
@@ -578,6 +578,7 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
     {
         HitInfo hit;
         bool hitSurface = traceClosest(sc, origin, dir, 1e30, rng, hit);
+        if (guideBlend && step == 0u) firstHitT = min(firstHitT, hit.firstBlend);
 #if defined(NOVA_REFERENCE_FOG) || defined(NOVA_REFERENCE_ATMOSPHERE)
         float limit = hitSurface ? hit.t : 1e30;
 #endif
@@ -776,7 +777,7 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
 #endif
         previousEnvironmentPdf = 0.0; // the previous proposal cannot reach the environment through another vertex
         if (step == 0)
-            firstHitT = hit.t;
+            firstHitT = guideBlend ? min(hit.t, hit.firstBlend) : hit.t;
         if (inMedium)
             throughput *= volumeTransmittance(sigmaA, hit.t);   // Beer-Lambert absorption of the transmissive object the path travels through
         SurfaceHit h = shadeAt(sc, hit, dir);
@@ -972,7 +973,7 @@ float3 ptPath<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng rng
     float3 fp, fn;
     bool fs;
 #ifdef NOVA_REFERENCE_CAMERA_MEDIUM
-    return ptPathEx(sc, origin, dir, rng, f, maxBounces, cameraRay, dfgTable, dfgSampler, rc, firstHitT, fp, fn, fs, initialSigmaA);
+    return ptPathEx(sc, origin, dir, rng, f, maxBounces, cameraRay, dfgTable, dfgSampler, rc, firstHitT, fp, fn, fs, false, initialSigmaA);
 #else
     return ptPathEx(sc, origin, dir, rng, f, maxBounces, cameraRay, dfgTable, dfgSampler, rc, firstHitT, fp, fn, fs);
 #endif
@@ -1037,10 +1038,12 @@ float4 ptHairSample<C : IRcQuery>(RtScene sc, float3 position, BsdfInputs b, flo
 
 /// Real-time specular lobe: the radiance along one path that starts with a GGX visible normal sample (a mirror ray for smooth surfaces).
 float4 ptSpecular<C : IRcQuery>(RtScene sc, float3 position, float3 geometricNormal, float3 normal, float3 viewDir, float roughness, uint2 pixel, FrameData f,
-                                Texture2D<float4> dfg, SamplerState samp, uint bounces, C rc, out float hitDistance)
+                                Texture2D<float4> dfg, SamplerState samp, uint bounces, C rc, out float hitDistance, out bool exactMirror)
 {
+    exactMirror = false;
     hitDistance = 1e4;
     Rng rng = makeRng(pixel, f.frameIndex);
+    uint initial = rng.state;
     float3 dir = reflect(-viewDir, normal);
     if (roughness > 0.04)
     {
@@ -1052,8 +1055,11 @@ float4 ptSpecular<C : IRcQuery>(RtScene sc, float3 position, float3 geometricNor
     }
     if (dot(dir, geometricNormal) <= 0.0)
         return float4(0, 0, 0, 0);
-    float3 radiance = ptPath(sc, offsetOrigin(position, geometricNormal), dir, rng, f, bounces, false, dfg, samp, rc, hitDistance);
+    float3 firstPosition, firstNormal;
+    bool firstSky;
+    float3 radiance = ptPathEx(sc, offsetOrigin(position, geometricNormal), dir, rng, f, bounces, false, dfg, samp, rc, hitDistance, firstPosition, firstNormal, firstSky, true);
     if (!all(isfinite(radiance)))
         return float4(0, 0, 0, 0);
+    exactMirror = roughness <= 0.04 && initial == rng.state;
     return float4(ptClampFireflies(radiance, f), 1.0);
 }

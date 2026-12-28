@@ -135,14 +135,22 @@ float hitOpacity(RtScene sc, uint instance, uint prim, float2 b12)
 }
 
 // Alpha tested and blended candidates: decide whether the candidate triangle counts as a hit.
-bool acceptCandidate(RtScene sc, uint instance, uint prim, float2 b12, inout Rng rng)
+bool acceptCandidate(RtScene sc, uint instance, uint prim, float2 b12, inout Rng rng, out bool partialCoverage)
 {
+    partialCoverage = false;
     InstanceData inst = sc.instances[instance];
     MaterialData m = sc.materials[inst.material];
     float a = hitOpacity(sc, instance, prim, sourceBarycentrics(inst, prim, b12));
     if (m.alphaCutoff > 0.0)
         return a >= m.alphaCutoff;
+    partialCoverage = a > 0.0 && a < 1.0;
     return nextFloat(rng) < a;
+}
+
+bool acceptCandidate(RtScene sc, uint instance, uint prim, float2 b12, inout Rng rng)
+{
+    bool partialCoverage;
+    return acceptCandidate(sc, instance, prim, b12, rng, partialCoverage);
 }
 
 struct HitInfo
@@ -151,6 +159,7 @@ struct HitInfo
     uint prim;
     float2 b12;
     float t;
+    float firstBlend; // nearest partially covered interface, including rejected samples
 };
 
 bool traceClosest(RtScene sc, float3 origin, float3 dir, float tMax, inout Rng rng, out HitInfo hit)
@@ -161,6 +170,7 @@ bool traceClosest(RtScene sc, float3 origin, float3 dir, float tMax, inout Rng r
     ray.Direction = dir;
     ray.TMin = 0.0;
     ray.TMax = tMax;
+    float firstBlend = tMax;
     RayQuery<RAY_FLAG_NONE> q;
     // Instances without TriangleCullDisable (closed stand-ins, Mesh.rayCullBack) lose their back faces; every other instance is two sided.
     q.TraceRayInline(tlas, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, 0xff, ray);
@@ -168,17 +178,21 @@ bool traceClosest(RtScene sc, float3 origin, float3 dir, float tMax, inout Rng r
     {
         if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)
         {
-            if (acceptCandidate(sc, q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), rng))
-                q.CommitNonOpaqueTriangleHit();
+            bool partialCoverage;
+            bool accept = acceptCandidate(sc, q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), rng, partialCoverage);
+            if (partialCoverage) firstBlend = min(firstBlend, q.CandidateTriangleRayT());
+            if (accept) q.CommitNonOpaqueTriangleHit();
         }
     }
     hit = (HitInfo)0;
+    hit.firstBlend = firstBlend;
     if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
         return false;
     hit.instance = q.CommittedInstanceID();
     hit.prim = q.CommittedPrimitiveIndex();
     hit.b12 = sourceBarycentrics(sc.instances[hit.instance], hit.prim, q.CommittedTriangleBarycentrics());
     hit.t = q.CommittedRayT();
+    if (hit.firstBlend > hit.t) hit.firstBlend = tMax; // traversal can visit hidden candidates first
     return true;
 }
 

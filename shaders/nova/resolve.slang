@@ -560,6 +560,7 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
     float3 coatNormal = dot(s.coatNormal, s.coatNormal) > 0.0 ? s.coatNormal : s.normal;
     float coatDistance = 1e4;
     bool coatTraced = false;
+    bool exactReflections = false;
     LocalShadowSet lightShadow = emptyShadowSet();
     bool reconstructSun = sigma && !sssSkin && !hairTraced;
     float sunRay = -1.0, penumbra = 65504.0, mapVisibility = 1.0;
@@ -629,6 +630,9 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
             float coatF0 = dielectricF0Scalar(s.coatIor);
             float coatImportance = saturate(s.coatWeight) * lerp(coatF0, 1.0, pow(1.0 - saturate(dot(coatNormal, viewDir)), 5.0));
             coatTraced = traceCoat;
+            // Both layers share one reprojection guide. Splitting a sharp layer from
+            // a noisy one changes the filter footprint at every reflected silhouette.
+            exactReflections = true;
             [loop] for (uint layer = traceBase ? 0u : 1u; layer < (traceCoat && !share ? 2u : 1u); layer++)
             {
                 float roughness = layer == 0u ? s.roughness : s.coatRoughness;
@@ -636,12 +640,14 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
                 float importance = share ? max(baseImportance, coatImportance) : (layer == 0u ? baseImportance : coatImportance);
                 float distance;
                 float4 incoming;
+                bool exactMirror;
 #ifdef NOVA_RESOLVE_PT
                 if (pathTracingOn())
-                    incoming = ptSpecular(sc, position, geometricNormal, normal, viewDir, roughness, id.xy, f, rtDfg, rtSampler, p.env[0].ptBounces - 1u, makeRcView(), distance);
+                    incoming = ptSpecular(sc, position, geometricNormal, normal, viewDir, roughness, id.xy, f, rtDfg, rtSampler, p.env[0].ptBounces - 1u, makeRcView(), distance, exactMirror);
                 else
 #endif
-                    incoming = traceReflectionEx(sc, position, geometricNormal, normal, viewDir, roughness, importance, id.xy, f, rtDdgi[0], makeRcView(), rtDfg, rtSampler, distance, projection, ss.materialFlags);
+                    incoming = traceReflectionEx(sc, position, geometricNormal, normal, viewDir, roughness, importance, id.xy, f, rtDdgi[0], makeRcView(), rtDfg, rtSampler, distance, exactMirror, projection, ss.materialFlags);
+                exactReflections = exactReflections && exactMirror;
                 if (hy == kInvalid) incoming.a *= 1.0 - smoothstep(0.5, 0.65, roughness);
                 if (layer == 0u) { reflection = incoming; reflectionDistance = distance; }
                 if (layer == 1u || share) { coatReflection = incoming; coatDistance = distance; }
@@ -748,7 +754,7 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
 #endif
         bool separateSun = reconstructSun && sunRay >= 0.0;
         HybridShading hs = shadeSurfaceHybrid(s, viewDir, position, (ss.instanceFlags & kInstanceReceiveShadow) != 0, id.xy, f, res, reflection, lightShadow,
-                                              sunRay, true, restirDiffuse, restirSpecular, giSample, separateSun, coatReflection);
+                                              sunRay, true, restirDiffuse, restirSpecular, giSample, separateSun, coatReflection, exactReflections);
         if (separateSun)
         {
             hybridUav(hy, kHybridPenumbra)[id.xy] = float4(penumbra, 0, 0, 0);
