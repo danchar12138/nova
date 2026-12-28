@@ -75,6 +75,9 @@ struct SurfaceSample
     Surface s;             // base color (decals applied), metalness, roughness, normal (normal mapped), emission, occlusion, ...
     float3 position;       // world space
     float3 viewDir;        // unit, from the surface toward the camera
+#ifdef NOVA_MIRROR_MOTION
+    float4 previousPlane;
+#endif
     float2 motion;         // uv units, previous = current + motion
     uint instanceFlags;
     uint materialFlags;    // MaterialData.flags (bit 1: unlit)
@@ -176,6 +179,12 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
     Barycentrics bary = tri.bary;
     float3 prevObject = interp3(tri.previous0, tri.previous1, tri.previous2, bary.lambda);
     o.motion = motionVector(f, pixelNdc, previousClip(tri, f, prevObject));
+#ifdef NOVA_MIRROR_MOTION
+    float3 e1 = mul(inst.prevWorld, float4(tri.previous1 - tri.previous0, 0)).xyz;
+    float3 e2 = mul(inst.prevWorld, float4(tri.previous2 - tri.previous0, 0)).xyz;
+    float3 planeN = normalize(cross(e1, e2));
+    o.previousPlane = float4(planeN, -dot(planeN, mul(inst.prevWorld, float4(prevObject, 1)).xyz));
+#endif
     float3 position = interp3(w0, w1, w2, bary.lambda);
     float3 dpdx = interp3(w0, w1, w2, bary.ddx);
     float3 dpdy = interp3(w0, w1, w2, bary.ddy);

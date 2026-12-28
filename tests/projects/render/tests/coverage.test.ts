@@ -519,6 +519,78 @@ it("exact graphics > camera features follow the first draw, reflection switches 
     } finally { r.dispose(); clean.dispose(); }
 });
 
+it("exact graphics > mirror motion separates reflected, receiver and camera displacement", async () => {
+    if (!SceneAccel.supported) return;
+    const r = view(), scene = new Scene(), ortho = new OrthographicCamera(-1,1,1,-1,.01,40), eye = new PerspectiveCamera(90,1,.01,40);
+    const metal = new MeshPhysicalMaterial({color:0xffffff,metalness:1,roughness:0});
+    const mirror = new Mesh(new PlaneGeometry(12,12),metal);
+    const target = new Mesh(new PlaneGeometry(4,4),new MeshBasicMaterial({side:DoubleSide}));
+    target.rayOnly = true; target.position.z = 2; scene.add(mirror,target);
+    ortho.position.z = eye.position.z = 3;
+    try {
+        r.resize(65,65); r.antialiasing = "taa"; r.rayTracedReflections = true;
+        r.rayTracedGi = r.rayTracedShadows = r.ssr.enabled = r.pt.accumulate = false;
+        async function measure(camera: typeof ortho | typeof eye, x: number, y = 0) {
+            r.render(scene,camera);
+            expect(r.graphicsSnapshot()!.mirrorMotion).toBe(true);
+            const {pixels} = await r.mirrorMotion!.readFloats(), k = 2*(32*65+32);
+            expect(Math.abs(pixels[k]!-x)).toBeLessThan(.0005);
+            expect(Math.abs(pixels[k+1]!-y)).toBeLessThan(.0005);
+        }
+        for (const mode of ["raster","hybrid","pt"] as const) {
+            r.mode = mode; target.position.set(0,0,2); mirror.position.x = eye.position.x = 0;
+            r.render(scene,ortho); target.position.set(.2,.1,2);
+            await measure(ortho,-.1,.05); await measure(ortho,0);
+            mirror.position.x = .2; await measure(ortho,.1);
+            r.render(scene,eye); target.position.x += .2; await measure(eye,-.02);
+            eye.position.x = .2; await measure(eye,.2/10-.2/6);
+        }
+        r.mode = "raster"; r.render(scene,eye);
+        const guide = r.mirrorMotion!;
+        r.resize(32,32); expect(guide.disposed).toBe(true);
+        metal.roughness = .5; metal.needsUpdate = true; r.render(scene,eye);
+        expect(r.mirrorMotion).toBe(null);
+        metal.roughness = 0; metal.needsUpdate = true; mirror.rayOnly = true; r.render(scene,eye);
+        expect(r.mirrorMotion).toBe(null);
+        mirror.rayOnly = false; r.rayTracedReflections = false; r.render(scene,eye);
+        expect(r.mirrorMotion).toBe(null);
+    } finally { r.dispose(); }
+});
+
+it("exact graphics > mirror motion reduces moving image error without retaining a vanished strip", async () => {
+    if (!SceneAccel.supported) return;
+    const r = view(), scene = new Scene(), camera = new OrthographicCamera(-1,1,1,-1,.01,40);
+    camera.position.z = 3; r.resize(97,97); r.antialiasing = "taa";
+    r.rayTracedGi = r.rayTracedShadows = r.ssr.enabled = false; r.rayTracedReflections = true;
+    const strip = new Mesh(new PlaneGeometry(6.5/97,3),new MeshBasicMaterial({side:DoubleSide}));
+    strip.rayOnly = true; strip.position.z = 2;
+    scene.add(new Mesh(new PlaneGeometry(4,4),new MeshPhysicalMaterial({color:0xffffff,metalness:1,roughness:0})),strip);
+    async function error(enabled: boolean) {
+        r.taaMirrorMotion = enabled; r.resetTemporal();
+        let sum = 0;
+        for (let t=0; t<60; t++) {
+            const center = 48.13 + .63*(Math.max(16,t)-32);
+            strip.visible = t < 56; strip.position.x = 2*(center-48)/97;
+            r.render(scene,camera);
+            if (t < 16) continue;
+            const {pixels} = await r.sceneColor.readFloats("rgb");
+            let residual = 0;
+            for (let i=0; i<97; i++) {
+                const coverage = strip.visible ? Math.min(1,Math.max(0,2.125-Math.abs(i-center))) : 0;
+                residual += Math.abs(pixels[3*(48*97+i)]!-coverage);
+            }
+            if (t >= 56) expect(residual).toBeLessThan(.08);
+            sum += residual;
+        }
+        expect(r.graphicsSnapshot()!.mirrorMotionBytes).toBe(enabled ? 97*97*4 : 0);
+        return sum;
+    }
+    try {
+        const baseline = await error(false);
+        expect(await error(true)).toBeLessThan(.85*baseline);
+    } finally { r.dispose(); }
+});
+
 it("exact graphics > raster reflection preserves HDR unless a scene-linear per-ray limit is requested", async () => {
     const r = view(), scene = new Scene(), camera = new PerspectiveCamera(45,1,.01,40);
     try {

@@ -33,6 +33,9 @@ export interface TemporalInputs {
     depth?: GpuTexture;
     /** Sampled rg16float or rg32float at current size. Unjittered previous UV = current UV + motion. Required with history. */
     motion?: GpuTexture;
+    /** Optional rg16float or rg32float reflected UV displacement relative to motion for point samples.
+     * Zero outside mirrors. See {@link Renderer.mirrorMotion}. */
+    mirrorMotion?: GpuTexture;
     /** Projection shift in current pixels (+right,+down), each in [-0.5,0.5]. A texel samples its center minus this shift.
      * Point samples use a smooth transition across the central half of each texel interval at native size,
      * widening to bilinear by 2x enlargement. Use "integrated" for a pixel average (已合成的空间采样),
@@ -99,7 +102,7 @@ export class TemporalResolve {
      * See {@link TemporalInputs}. Validates all supplied textures, even on a cut.
      * @example taa.dispatch({ current, output, jitter: [0, 0] });
      */
-    dispatch({ current, depth, motion, output, history, depthHistory, historyScale = 1, exposureState, jitter, blend = DEFAULT_TEMPORAL_BLEND }: TemporalInputs): void {
+    dispatch({ current, depth, motion, mirrorMotion, output, history, depthHistory, historyScale = 1, exposureState, jitter, blend = DEFAULT_TEMPORAL_BLEND }: TemporalInputs): void {
         const fail = (reason: string): never => { throw new NovaError("NV-RENDER-0001", `TemporalResolve: ${reason}`); };
         if (this.pipeline.disposed) fail("pass disposed");
         const offset = jitter === "integrated" ? [0, 0] as const : jitter;
@@ -121,6 +124,10 @@ export class TemporalResolve {
         if (history !== undefined && (depth === undefined || motion === undefined))
             fail("history needs depth and motion. Omit history for current-only reconstruction");
         if (depth !== undefined) check("depth", depth, current, "depth32float", "r32float");
+        if (mirrorMotion !== undefined) {
+            if (!motion || jitter === "integrated") fail("mirrorMotion needs point samples and motion");
+            check("mirrorMotion", mirrorMotion, current, "rg16float", "rg32float");
+        }
         if (motion !== undefined) check("motion", motion, current, "rg16float", "rg32float");
         if (history !== undefined) check("history", history, output, "rgba16float");
         if (depthHistory !== undefined) {
@@ -139,7 +146,9 @@ export class TemporalResolve {
             output: output.uav, linearClamp: this.sampler,
             size: [width, height], renderSize: [current.width, current.height],
             jitter: offset, integrated: jitter === "integrated" ? 1 : 0,
-            ...(reuse && depthHistory ? { hasHistoryDepth: 1, historyDepth: depthHistory.depth, historyJitter: depthHistory.jitter } : {}),
+            guides: reuse ? (depthHistory ? 1 : 0) | (mirrorMotion ? 2 : 0) : 0,
+            ...(reuse && mirrorMotion ? { mirrorMotion } : {}),
+            ...(reuse && depthHistory ? { historyDepth: depthHistory.depth, historyJitter: depthHistory.jitter } : {}),
             ...(reuse && historyScale !== 1 ? { historyScale } : {}),
             ...(reuse && exposureState ? { autoExposure: 1, exposureState } : {}),
             blend, reset: reuse ? 0 : 1,

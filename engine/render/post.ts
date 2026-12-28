@@ -37,6 +37,8 @@ export interface PostContext {
     /** Motion vectors (运动矢量) in UV units at render size. Previous UV = current UV + motion. Spatial averages retain
      * the last projection's motion. Use {@link Renderer.sampleEffects} to access each projection. */
     readonly motion: GpuTexture;
+    /** Borrowed point TAA correction for reflected hits. See {@link TemporalInputs.mirrorMotion}. */
+    readonly mirrorMotion?: GpuTexture;
     /** Borrowed auto exposure float4 when FrameData.environment.z is set. In effects, x is current and w previous.
      * After metering (post), w is current and x is next. Multiply by FrameData.environment.w for total exposure. */
     readonly exposure: GpuBuffer;

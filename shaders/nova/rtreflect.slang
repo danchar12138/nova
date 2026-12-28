@@ -41,8 +41,10 @@ bool chainOffPossible()
 /// importance * throughput is worth a ray, so a dielectric floor that reflects 4 % of a mirror image does not pay for the mirror's own reflections.
 /// `EnvData.reflectBounces` = 0 turns the chain off .
 float3 traceSpecularChain(RtScene sc, float3 origin, float3 dir, float3 throughput, float importance, uint maxSegments, float blur, inout Rng rng, FrameData f,
-                          DdgiData dd, RcView rc, Texture2D<float4> dfg, SamplerState samp, out float travelled)
+                          DdgiData dd, RcView rc, Texture2D<float4> dfg, SamplerState samp, out float travelled, out HitInfo primary)
 {
+    primary = (HitInfo)0;
+    primary.instance = kInvalid;
     EnvData env = sc.env[0];
     float3 radiance = float3(0, 0, 0);
     travelled = 0.0;
@@ -64,6 +66,7 @@ float3 traceSpecularChain(RtScene sc, float3 origin, float3 dir, float3 throughp
             radiance += throughput * sky;
             break;
         }
+        if (segment == 0u && firstBlend == 1e30) primary = hit;
         travelled += hit.t;
         if (inMedium)
             throughput *= volumeTransmittance(sigmaA, hit.t);
@@ -142,8 +145,10 @@ float reflectionImportance(Surface s, float3 viewDir)
 }
 
 float4 traceReflectionSample(RtScene sc, float3 position, float3 geometricNormal, float3 normal, float3 viewDir, float roughness, float importance, float2 u, inout Rng rng, FrameData f,
-                         DdgiData dd, RcView rc, Texture2D<float4> dfg, SamplerState samp, out float hitDistance)
+                         DdgiData dd, RcView rc, Texture2D<float4> dfg, SamplerState samp, out float hitDistance, out HitInfo primary)
 {
+    primary = (HitInfo)0;
+    primary.instance = kInvalid;
     hitDistance = 1e4;
     float3 dir = reflect(-viewDir, normal);
     if (roughness > 0.04)
@@ -157,7 +162,7 @@ float4 traceReflectionSample(RtScene sc, float3 position, float3 geometricNormal
     if (dot(dir, geometricNormal) <= 0.0)
         return float4(0, 0, 0, 0);
     float travelled;
-    float3 radiance = traceSpecularChain(sc, offsetOrigin(position, geometricNormal), dir, float3(1, 1, 1), importance, max(sc.env[0].reflectBounces, 1u), roughness * 0.5, rng, f, dd, rc, dfg, samp, travelled);
+    float3 radiance = traceSpecularChain(sc, offsetOrigin(position, geometricNormal), dir, float3(1, 1, 1), importance, max(sc.env[0].reflectBounces, 1u), roughness * 0.5, rng, f, dd, rc, dfg, samp, travelled, primary);
     if (travelled > 0.0)
         hitDistance = min(travelled, 1e4);
     if (!all(isfinite(radiance)))
@@ -186,12 +191,14 @@ float2 mirrorOffset(uint index, uint count)
 // Average valid incoming radiance separately from ray coverage so rejected rays
 // keep exactly their share of the environment in the split-sum lighting pass.
 float4 traceReflectionEx(RtScene sc, float3 position, float3 geometricNormal, float3 normal, float3 viewDir, float roughness, float importance, uint2 pixel, FrameData f,
-                         DdgiData dd, RcView rc, Texture2D<float4> dfg, SamplerState samp, out float hitDistance, out bool exactMirror, uint2 projection = uint2(0, 1), uint materialFlags = 0u,
+                         DdgiData dd, RcView rc, Texture2D<float4> dfg, SamplerState samp, out float hitDistance, out bool exactMirror, out HitInfo primary, uint2 projection = uint2(0, 1), uint materialFlags = 0u,
                          float3 dpdx = float3(0), float3 dpdy = float3(0))
 {
     // Keep raster reflection strata stable in screen space. The temporal resolve can
     // then accumulate a moving surface without turning every frame into a new
     // independent firefly pattern. Motion and projection still change the hit.
+    primary = (HitInfo)0;
+    primary.instance = kInvalid;
     exactMirror = false;
     Rng rng = makeRng(pixel, 0u);
     float2 shift = float2(0, 0);
@@ -200,7 +207,7 @@ float4 traceReflectionEx(RtScene sc, float3 position, float3 geometricNormal, fl
 #ifndef NOVA_RASTER
     // The denoiser reprojects the virtual distance of one path (1e4 for a miss).
     uint initial = rng.state;
-    float4 reflected = traceReflectionSample(sc, position, geometricNormal, normal, viewDir, roughness, importance, shift, rng, f, dd, rc, dfg, samp, hitDistance);
+    float4 reflected = traceReflectionSample(sc, position, geometricNormal, normal, viewDir, roughness, importance, shift, rng, f, dd, rc, dfg, samp, hitDistance, primary);
     // Rough directions, stochastic opacity, secondary scattering and sampled lights need reconstruction.
     exactMirror = roughness <= 0.04 && reflected.a > 0.0 && initial == rng.state;
     return reflected;
@@ -255,8 +262,10 @@ float4 traceReflectionEx(RtScene sc, float3 position, float3 geometricNormal, fl
                 eye = cameraViewDirection(f, point);
             }
         }
-        float4 ray = traceReflectionSample(sc, origin, geometricNormal, normal, eye, roughness, importance, u, rng, f, dd, rc, dfg, samp, distance);
+        HitInfo candidate;
+        float4 ray = traceReflectionSample(sc, origin, geometricNormal, normal, eye, roughness, importance, u, rng, f, dd, rc, dfg, samp, distance, candidate);
         if (i == 0) hitDistance = distance;
+        if (i == count / 2u) primary = candidate;
         sum += ray;
     }
     return float4(sum.rgb / max(1.0, sum.a), sum.a / float(count));
@@ -268,7 +277,8 @@ float4 traceReflection(RtScene sc, float3 position, float3 geometricNormal, floa
 {
     float hitDistance;
     bool exactMirror;
-    return traceReflectionEx(sc, position, geometricNormal, normal, viewDir, roughness, 1.0, pixel, f, dd, rc, dfg, samp, hitDistance, exactMirror);
+    HitInfo primary;
+    return traceReflectionEx(sc, position, geometricNormal, normal, viewDir, roughness, 1.0, pixel, f, dd, rc, dfg, samp, hitDistance, exactMirror, primary);
 }
 
 /// One bounce of diffuse global illumination: the radiance arriving along one cosine weighted ray (the estimate of irradiance / pi that the
@@ -319,7 +329,8 @@ float4 traceDiffuseGiSample(RtScene sc, float3 position, float3 geometricNormal,
             if (!h.unlit && bsdfIsMetalLike(hb) && sampleSpecularDirection(h, dir, rng, next, nextOrigin))
             {
                 float travelledGi;
-                radiance += traceSpecularChain(sc, nextOrigin, next, specWeight, 0.5, min(env.reflectBounces, 2u), h.s.roughness * 0.5, rng, f, dd, rc, dfg, samp, travelledGi);
+                HitInfo ignored;
+                radiance += traceSpecularChain(sc, nextOrigin, next, specWeight, 0.5, min(env.reflectBounces, 2u), h.s.roughness * 0.5, rng, f, dd, rc, dfg, samp, travelledGi, ignored);
             }
         }
     }

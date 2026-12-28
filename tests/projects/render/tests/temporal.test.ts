@@ -12,6 +12,7 @@ it("exact graphics > temporal resolve preserves linear HDR and caller ownership"
     const previous = texture("r32float"), depthHistory = { depth: previous, jitter: args.jitter };
     try {
         for (const invalid of [{ historyScale: 0 }, { historyScale: 1e-60 }, { historyScale: 1e50 }, { historyScale: NaN },
+            { mirrorMotion: depth }, { mirrorMotion: motion, jitter: "integrated" as const },
             { depthHistory }, { history, depthHistory, jitter: "integrated" as const },
             { history, depthHistory: { ...depthHistory, depth } }, { history, depthHistory: { ...depthHistory, depth: motion } },
             { history, depthHistory: { ...depthHistory, jitter: [0, NaN] as const } },
@@ -30,7 +31,7 @@ it("exact graphics > temporal resolve preserves linear HDR and caller ownership"
         motion.write(new Float32Array(128).fill(0.5 / 8)); depth.write(new Float32Array(64));
         previous.write(new Float32Array(64));
         for (const color of [undefined, history]) {
-            taa.dispatch({ ...args, history: color, depthHistory: color ? depthHistory : undefined });
+            taa.dispatch({ ...args, mirrorMotion: motion, history: color, depthHistory: color ? depthHistory : undefined });
             const image = await output.read(), view = new DataView(image.data);
             for (let c = 0; c < 3; c++) {
                 const actual = view.getUint16(3 * image.rowPitch + 3 * 8 + c * 2, true);

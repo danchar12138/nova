@@ -63,7 +63,11 @@ struct Params
 #endif
     uint flags;   // bit 8: screen space subsurface scattering of skin (nova/sss; rasterizer and hybrid), bit 7: path tracing (mode=pt: the indirect light and the reflections are multi bounce paths, nova/ptcore), bit 6: ray traced diffuse global illumination on (hybrid), bit 5: ray traced ambient occlusion on (hybrid), bit 0: ambient occlusion on, bit 1: ray traced reflections on, bit 2: ray traced local light shadows on, bit 3: ray traced sun shadows on, bit 4: screen space reflections on
     float aoPower;
+#ifdef NOVA_MIRROR_MOTION
+    DescriptorHandle<RWTexture2D<float2>> mirrorMotion; // point TAA only, shares the spatial projection slot
+#else
     uint2 projection; // spatial shading ordinal and count (coverage gets the ordinal from the mask)
+#endif
 };
 ConstantBuffer<Params> p : register(b0);
 
@@ -328,6 +332,9 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
 {
     axialDepth = 0;
     velocity = 0;
+#ifdef NOVA_MIRROR_MOTION
+    p.mirrorMotion[id.xy] = 0;
+#endif
     uint hy = hybridTableOf();
     bool sigma = false;
 #ifndef NOVA_RASTER
@@ -641,12 +648,41 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
                 float distance;
                 float4 incoming;
                 bool exactMirror;
+                HitInfo primary;
+                primary.instance = kInvalid;
 #ifdef NOVA_RESOLVE_PT
                 if (pathTracingOn())
-                    incoming = ptSpecular(sc, position, geometricNormal, normal, viewDir, roughness, id.xy, f, rtDfg, rtSampler, p.env[0].ptBounces - 1u, makeRcView(), distance, exactMirror);
+                    incoming = ptSpecular(sc, position, geometricNormal, normal, viewDir, roughness, id.xy, f, rtDfg, rtSampler, p.env[0].ptBounces - 1u, makeRcView(), distance, exactMirror, primary);
                 else
 #endif
-                    incoming = traceReflectionEx(sc, position, geometricNormal, normal, viewDir, roughness, importance, id.xy, f, rtDdgi[0], makeRcView(), rtDfg, rtSampler, distance, exactMirror, projection, ss.materialFlags, ss.dpdx, ss.dpdy);
+                    incoming = traceReflectionEx(sc, position, geometricNormal, normal, viewDir, roughness, importance, id.xy, f, rtDdgi[0], makeRcView(), rtDfg, rtSampler, distance, exactMirror, primary, projection, ss.materialFlags, ss.dpdx, ss.dpdy);
+#ifdef NOVA_MIRROR_MOTION
+                if (layer == 0u && primary.instance != kInvalid && roughness <= 0.04 && s.metalness > 0.95 && dot(normal, geometricNormal) > 0.9999 && !traceCoat)
+                {
+                    InstanceData target = sc.instances[primary.instance];
+                    // Project the virtual image across each frame's own plane. Subtract the
+                    // actual current projection, including any off-center ray within the pixel.
+                    Triangle tri = loadTriangle(target, primary.prim);
+                    float3 b = float3(1.0-primary.b12.x-primary.b12.y, primary.b12);
+                    float3 hit = interp3(tri.w0, tri.w1, tri.w2, b);
+                    float3 local = interp3(tri.v0.position, tri.v1.position, tri.v2.position, b);
+                    if (target.prevVertexBuffer != kInvalid)
+                    {
+                        uint3 idx = rawBuffer(target.indexBuffer).Load3(primary.prim * 12);
+                        ByteAddressBuffer vertices = rawBuffer(target.prevVertexBuffer);
+                        local = interp3(asfloat(vertices.Load3(idx.x*16)), asfloat(vertices.Load3(idx.y*16)), asfloat(vertices.Load3(idx.z*16)), b);
+                    }
+                    float3 old = mul(target.prevWorld, float4(local,1)).xyz;
+                    float3 prevImage = old - 2.0 * ss.previousPlane.xyz * dot(ss.previousPlane, float4(old,1));
+                    float4 prev = mul(f.prevViewProj, float4(prevImage,1));
+                    float4 now = mul(f.viewProj, float4(position + reflect(hit-position, geometricNormal),1));
+                    if (prev.w > 1e-4 && now.w > 1e-4)
+                    {
+                        float2 offset = motionVector(f, now.xy / now.w, prev) - motionUv;
+                        if (all(isfinite(offset))) p.mirrorMotion[id.xy] = clamp(offset,-2.0,2.0);
+                    }
+                }
+#endif
                 exactReflections = exactReflections && exactMirror;
                 if (hy == kInvalid) incoming.a *= 1.0 - smoothstep(0.5, 0.65, roughness);
                 if (layer == 0u) { reflection = incoming; reflectionDistance = distance; }
@@ -956,7 +992,12 @@ void main(uint3 id : SV_DispatchThreadID)
         hdr[id.xy] = sum / float(samples[0].count);
     }
 #else
-    resolveSample(id, p.projection, f, p.visibility.Load(int3(id.xy, 0)), center, color, motion, axialDepth);
+#ifdef NOVA_MIRROR_MOTION
+    uint2 projection = uint2(0,1);
+#else
+    uint2 projection = p.projection;
+#endif
+    resolveSample(id, projection, f, p.visibility.Load(int3(id.xy, 0)), center, color, motion, axialDepth);
     p.output[id.xy] = color;
 #ifndef NOVA_LOOK_DATA
     p.motion[id.xy] = motion;

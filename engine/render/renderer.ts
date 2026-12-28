@@ -111,9 +111,11 @@ const COVERAGE_HAZE = 0x40000000;
 // Keep these view-local fields in the same sparse update as MATERIAL_PER_SAMPLE.
 const MATERIAL_REFLECTION_OVERRIDE = 1 << 12;
 const MATERIAL_VIEW_MASK = MATERIAL_PER_SAMPLE | MATERIAL_REFLECTION_OVERRIDE | (63 << 26);
-const TRACE_HAIR = 512, TRACE_SKIN_EYE = 4096, SCREEN_SSS = 256, CAMERA_GLASS = 1;
+const TRACE_HAIR = 512, TRACE_SKIN_EYE = 4096, SCREEN_SSS = 256, CAMERA_GLASS = 1, CAMERA_MIRROR = 2;
 function cameraFeatures(m: Material): number {
     let mask = isRefractive(m) ? CAMERA_GLASS : 0;
+    if (m instanceof MeshStandardMaterial && m.metalness > .95 && (m.roughness <= .04 || m.roughnessMap)) mask |= CAMERA_MIRROR;
+    if (m instanceof OpenPBRMaterial && m.baseMetalness > .95 && (m.specularRoughness <= .04 || m.specularRoughnessMap || m.metalRoughnessMap)) mask |= CAMERA_MIRROR;
     if (m instanceof OpenPBRMaterial) {
         if (m.shadingModel === "hair") mask |= TRACE_HAIR;
         if (m.shadingModel === "eye" || m.shadingModel === "skin") mask |= TRACE_SKIN_EYE;
@@ -333,7 +335,7 @@ export class Renderer {
     antialiasing: "taa" | "none" | { jitter: "halton" | readonly [number, number]; temporalBlend?: number }
         | ProjectionShifts | { coverage: ProjectionShifts; perSample?: readonly Material[]; temporalBlend?: number }
         | { samples: ProjectionShifts; temporalBlend: number } = "taa";
-    /** Reduce temporal ghosting during disocclusion behind moving occluders (遮挡解除、运动拖影、残影) in point TAA. Off by default.
+    /** Reduce temporal ghosting during disocclusion behind moving occluders (遮挡解除、运动拖影、残影) in point TAA.
      * Rotates one extra depth32float attachment (4 bytes/render pixel) without an extra pass.
      * Depth comparisons can increase shimmer on foliage, angled surfaces or rapid
      * camera motion. The default is enabled for point TAA so moving occluders do not
@@ -343,6 +345,14 @@ export class Renderer {
      * @example renderer.taaDepthRejection = true;
      */
     taaDepthRejection = true;
+    /** Track moving reflections independently of the receiving surface (镜面倒影、运动拖影).
+     * Native point TAA with ray traced reflections automatically projects the first opaque hit
+     * across both mirror planes. Flat metal only (metalness > .95, roughness <= .04, no separate coat).
+     * Layered effects and subpixel edges can still shimmer. Disable to compare or supply custom motion
+     * to {@link TemporalResolve}. Inspect {@link Renderer.mirrorMotion} after rendering.
+     * @example renderer.taaMirrorMotion = false;
+     */
+    taaMirrorMotion = true;
     /**
      * Adapts the exposure to the scene brightness (off by default, like Three.js). When on, `toneMappingExposure` becomes an
      * exposure compensation and the scene's average luminance is moved toward mid grey over about 1 / `autoExposureSpeed` seconds.
@@ -430,6 +440,14 @@ export class Renderer {
     private hasHair = false;
     private hasEye = false;
     private hasGlass = false;
+    private mirrorGuide: GpuTexture | null = null;
+    /** Borrowed reflected motion relative to the visible receiver, in previous minus current UV.
+     * @effect 镜面倒影运动重投影。Native point TAA adds this to surface motion for flat smooth metals.
+     * Borrow until the next render or resize. RG16F, 4 bytes/render pixel when active, null otherwise.
+     * Zero for unsupported hits including blended layers. See {@link TemporalInputs.mirrorMotion}.
+     * @example const guide = renderer.mirrorMotion;
+     */
+    get mirrorMotion(): GpuTexture | null { return this.mirrorGuide; }
     private hasLocalLights = false;
     private sssFocal = 1;
     private sssTargets: [GpuTexture, GpuTexture] | null = null;
@@ -998,6 +1016,7 @@ export class Renderer {
             flag("render.radianceCache", () => this.radianceCache.enabled, (v) => { this.radianceCache.enabled = v; }, "path tracer radiance cache (paths end in a world-space cache instead of being cut off)"),
             flag("render.pt.accumulate", () => this.pt.accumulate, (v) => { this.pt.accumulate = v; }, "path tracer static accumulation"),
             flag("render.frustumCulling", () => this.frustumCulling, (v) => { this.frustumCulling = v; }, "camera frustum culling for visibility and forward draws"),
+            flag("render.taaMirrorMotion", () => this.taaMirrorMotion, (v) => { this.taaMirrorMotion = v; }, "reproject moving mirror reflections, 4 extra bytes per render pixel"),
             flag("render.taaDepthRejection", () => this.taaDepthRejection, (v) => { this.taaDepthRejection = v; }, "point TAA disocclusion test, 4 extra bytes per render pixel"),
             flag("render.taa", () => this.antialiasing === "taa" || (typeof this.antialiasing === "object" && "jitter" in this.antialiasing), (v) => { this.antialiasing = v ? "taa" : "none"; }, "standalone TAA, setting replaces spatial sampling. See Renderer.antialiasing to combine them"),
         ];
@@ -1567,6 +1586,9 @@ export class Renderer {
             /** Project budget, independent of the active rendering path. */
             reflectionSamplesRequested: this.reflectionSamples,
             /** Requested scene-linear cap per realtime ray sample. Zero disables it. */
+            taaMirrorMotion: this.taaMirrorMotion,
+            mirrorMotion: this.mirrorGuide !== null,
+            mirrorMotionBytes: this.mirrorGuide ? this.renderWidth * this.renderHeight * 4 : 0,
             raySampleLimitRequested: this.raySampleLimit,
             /** Float32 submitted to realtime shaders, null in reference mode. Does not prove any ray exceeded it. */
             raySampleLimit: reference ? null : this.frameFloats[105]!,
@@ -1768,6 +1790,7 @@ export class Renderer {
         this.pixelsReady = false;
         this.releaseCoverage();
         this.history.releaseRenderSize();
+        this.mirrorGuide?.dispose(); this.mirrorGuide = null;
         this.targets.disposeRenderTargets();
     }
 
@@ -1809,6 +1832,7 @@ export class Renderer {
         }
         this.resolveDefines = this.resolveCreateMs = this.resolvePrepared = null;
         this.depthRevision++;
+        if (typeof this.taaMirrorMotion !== "boolean") throw new NovaError("NV-RENDER-0001", "taaMirrorMotion expects a boolean");
         if (typeof this.taaDepthRejection !== "boolean") throw new NovaError("NV-RENDER-0001", "taaDepthRejection expects a boolean");
         this.depthRequested = this.taaDepthRejection;
         this.beginSamples();
@@ -1893,6 +1917,7 @@ export class Renderer {
         this.fullSunMaps?.dispose();
         this.shadowReset?.dispose();
         this.history.releaseRenderSize();
+        this.mirrorGuide?.dispose(); this.mirrorGuide = null;
         this.targets.dispose();
         this.dfg.dispose();
         this.temporalResolve?.dispose();
@@ -2529,6 +2554,13 @@ export class Renderer {
         new Uint32Array(this.envData.buffer)[30] = this.causticWanted ? this.caustics.tableIndex : 0xffffffff;
         new Uint32Array(this.envData.buffer)[27] = Math.max(0, Math.min(16, Math.floor(this.reflectionBounces)));
         this.prepareRayPasses(primary);
+        if (this.taaMirrorMotion && (primary & CAMERA_MIRROR) && this.reflectionsActive && !(this.modeName === "pt" && this.pt.accumulate) && this.temporal && !this.shifts && !this.debugView &&
+            this.upscalerName !== "fsr" && this.upscalerName !== "dlss" && this.temporalWeight !== 1) {
+            this.mirrorGuide ??= createTexture({width:this.renderWidth,height:this.renderHeight,format:"rg16float",
+                usage:TextureUsage.Sampled | TextureUsage.Storage,name:"nova mirror motion"});
+        } else {
+            this.mirrorGuide?.dispose(); this.mirrorGuide = null;
+        }
         this.sigmaSun = this.modeName === "hybrid" && this.hasGeometry && this.sunRayActive && !this.rayReconstruction && f[95]! > 0 && !this.debugView && !this.lookData;
         new Uint32Array(this.envData.buffer)[20] = this.hybridLike && this.hasGeometry ? (this.hybridTargets ??= new HybridTargets()).ensure(
             this.renderWidth, this.renderHeight, this.sigmaSun ? f.subarray(92, 95) : null) : 0xffffffff;
@@ -3064,6 +3096,7 @@ export class Renderer {
         if ((!this.reflectionsActive && !this.rtGiActive) || Math.floor(this.reflectionBounces) > 0) defines.push("NOVA_NO_CHAIN_OFF");
         if (clay) defines.push("NOVA_CLAY");
         if (this.shareShading) defines.push("NOVA_COVERAGE");
+        if (this.mirrorGuide) defines.push("NOVA_MIRROR_MOTION");
         if (this.lookData) defines.push("NOVA_LOOK_DATA");
         if (!plain) this.resolveDefines = Object.freeze(defines);
         const key = JSON.stringify(defines);
@@ -3107,7 +3140,7 @@ export class Renderer {
             motion: this.motion.uav, dfg: this.dfg, linearClamp: this.linearClamp, env: this.envBuffer, exposureState: this.exposureState, shadow: this.shadows.dataBuffer,
             ao: this.aoActive ? this.ao.texture : this.dfg, flags: (layerChannels << 28) | (this.integrateSky ? 16384 : 0) | (this.sampleMaterialIds.size ? 8192 : 0) | (this.aoActive ? 1 : 0) | (this.reflectionsActive ? 2 : 0) | (this.traceActive && this.localShadowCasters ? 4 : 0) | (this.sunRayActive ? 8 : 0) | (this.ssrActive ? 16 : 0) | (this.currentSsr ? 32768 : 0) | (this.rtaoActive ? 32 : 0) | (this.rtGiActive ? 64 : 0) | (this.modeName === "pt" ? 128 : 0) | (sss ? SCREEN_SSS : 0) | (this.traceModels ? this.traceModels | (this.hairTraceHalf ? 1024 : 0) | (this.hairTraceReset ? 2048 : 0) | (Math.max(1, Math.min(255, Math.round(this.hairTracing.frames))) << 16) | ((this.hairTracing.stride - 1) << 24) : 0), aoPower: this.ao.intensity,
             ...(this.traceActive ? { tlas: this.accel.tlas } : {}),
-            projection: [projectionIndex, this.shifts?.length ?? 1],
+            ...(this.mirrorGuide ? { mirrorMotion: this.mirrorGuide.uav } : { projection: [projectionIndex, this.shifts?.length ?? 1] }),
         };
         if (this.currentSsr) {
             // No reflection lookup, no projection advance, no history feedback into the source.
@@ -3391,7 +3424,7 @@ export class Renderer {
             const { output, history, scale } = this.history.select(source, this.temporalWeight, fixed, auto, this.debugView, this.reducing);
             resolved = output;
             (this.temporalResolve ??= new TemporalResolve()).dispatch({
-                current: this.hdr, history, depth: this.depth, motion: this.motion, output: resolved,
+                current: this.hdr, history, depth: this.depth, motion: this.motion, mirrorMotion: this.mirrorGuide ?? undefined, output: resolved,
                 depthHistory: history ? this.history.depthHistory : undefined,
                 historyScale: scale ?? 1, exposureState: history && auto ? this.exposureState : undefined,
                 jitter: this.shifts ? "integrated" : this.jitter, blend: this.temporalWeight,
@@ -3466,6 +3499,7 @@ export class Renderer {
             width, height, renderWidth: this.renderWidth, renderHeight: this.renderHeight, frame, time: time.elapsed, deltaTime: time.delta,
             frameBuffer: this.frameBuffer!, env: this.envBuffer!, depth, motion, exposure: this.exposureState,
             depthHistory: this.history.depthHistory,
+            mirrorMotion: this.mirrorGuide ?? undefined,
             sample: index === undefined ? undefined : { index, count: this.shifts?.length ?? 1, shiftPx: [this.jitter[0], this.jitter[1]] },
             focal: this.projFocal, perspective: this.perspective, camera: this.physicalCamera,
             acquire: (w = width, h = height) => res.acquire(w, h),

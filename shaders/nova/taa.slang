@@ -17,9 +17,10 @@ struct Params
     uint autoExposure;
     DescriptorHandle<StructuredBuffer<float4>> exposureState;
     uint reset;      // 1: no valid history
-    uint hasHistoryDepth;
+    uint guides; // bit 0: previous depth, bit 1: relative mirror motion
     DescriptorHandle<Texture2D<float>> historyDepth;
     float2 historyJitter;
+    DescriptorHandle<Texture2D<float2>> mirrorMotion;
 };
 ConstantBuffer<Params> p : register(b0);
 
@@ -211,7 +212,7 @@ void main(uint3 id : SV_DispatchThreadID)
     float3 extent = 1.5 * sqrt(variance);
 
     float2 mv = p.motion.Load(int3(motionPixel, 0));
-    if (p.hasHistoryDepth != 0)
+    if ((p.guides & 1u) != 0)
     {
         // A neighbour's dilated velocity can drag the hidden background with the foreground.
         // Test the center's unjittered reprojection against the actual previous depth sample.
@@ -238,6 +239,13 @@ void main(uint3 id : SV_DispatchThreadID)
                 if (distinct && supportedPatch(p.depth, motionPixel, closest, 3)) mv = own;
             }
         }
+    }
+    bool continuous = localClosest - farthest <= 0.025 * localClosest;
+    float2 reflected = 0;
+    if (continuous && (p.guides & 2u) != 0)
+    {
+        reflected = p.mirrorMotion.Load(int3(base,0));
+        mv += reflected;
     }
     float2 huv = uv + mv;
     float3 result = current;
@@ -290,7 +298,6 @@ void main(uint3 id : SV_DispatchThreadID)
         // Preserve jittered coverage across silhouettes. Only test point samples on a
         // continuous guide, using the original 3x3 statistics before axial widening.
         float rejection = 0.0;
-        bool continuous = localClosest - farthest <= 0.025 * localClosest;
         if (p.integrated != 0 || (continuous && t > 0.0))
         {
             float2 center = (float2(base) + 0.5 - p.jitter) / float2(p.renderSize) + mv;
@@ -313,6 +320,20 @@ void main(uint3 id : SV_DispatchThreadID)
         else alpha = lerp(alpha, 1.0, rejection);
         // A single fraction in linear RGB avoids losing dim HDR channels to YCoCg cancellation.
         float weight = (1.0 - alpha) * t;
+        if ((p.guides & 2u) != 0 && continuous && any(localVariance > 0.0))
+        {
+            // A reflected silhouette can move across a continuous receiver. Limit stale
+            // history near velocity breaks while retaining jitter coverage for narrow lines.
+            float divergence = 0.0;
+            for (int side=0; side<4; side++)
+            {
+                int2 offset = side < 2 ? int2(1,0) : int2(0,1);
+                int2 r = clamp(base + ((side&1)==0 ? offset : -offset),int2(0,0),int2(p.renderSize)-1);
+                float2 dv = (p.mirrorMotion.Load(int3(r,0))-reflected)*float2(p.renderSize);
+                divergence = max(divergence,dot(dv,dv));
+            }
+            weight = lerp(weight,min(weight,0.78),smoothstep(0.0025,0.0625,divergence));
+        }
         result = current * (1.0 - weight) + prior * weight;
     }
     p.output[id.xy] = float4(clamp(result, 0.0, 65504.0), 1.0);
