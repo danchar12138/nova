@@ -128,6 +128,7 @@ export class AudioBus {
      * @effect 整组声音在指定时间内逐渐变响或变轻，目标音量为零时淡出至无声。The group grows louder or quieter over the chosen duration, fading to silence if the target is zero.
      * @example audio.bus("music").fade(0, 2); // Two-second fade for the music group. */
     fade(volume: number, seconds: number): void {
+        if (![volume, seconds].every(v => Number.isFinite(Math.fround(v)))) throw new RangeError(`bus ${this.name} needs finite volume and fade duration`);
         this.vol = Math.max(0, volume);
         this.apply(seconds);
     }
@@ -207,21 +208,24 @@ export class AudioSource {
     get position(): Vec3 | null { return this.pos; }
     set position(p: Vec3 | null) {
         if (!p) return;
-        this.pos = p;
         native.audioSetPosition(this.handle, p);
+        this.pos = p;
     }
     /** Adjust one playing source's volume (单个音源音量). Linear gain, not a loudness measurement.
      * For background music assigned to the music bus, {@link AudioBus.volume} controls the whole group.
      * @effect 调小正在播放的声音而不影响其他声源。Turn down a single playing sound without affecting the others.
      * @example const source = audio.play(sound, { bus: "music" }); source.volume = 0.5;
      */
+    get volume(): number { return this.info.volume; }
     set volume(v: number) { native.audioSetVolume(this.handle, v); }
+    /** Actual source playback speed multiplier. */
+    get pitch(): number { return this.info.pitch; }
     set pitch(v: number) { native.audioSetPitch(this.handle, v); }
     /** The values the mixer applies right now. */
     get info(): Required<SourceInfo> {
         const i = native.audioSourceInfo(this.handle);
         return {
-            playing: !!i.playing, bearing: i.bearing ?? 0, elevation: i.elevation ?? 0, distance: i.distance ?? 0, attenuation: i.attenuation ?? 1,
+            volume: i.volume ?? 1, pitch: i.pitch ?? 1, playing: !!i.playing, bearing: i.bearing ?? 0, elevation: i.elevation ?? 0, distance: i.distance ?? 0, attenuation: i.attenuation ?? 1,
             occlusion: i.occlusion ?? 0, gain: i.gain ?? 1, pan: i.pan ?? 0,
         };
     }
@@ -346,8 +350,10 @@ export class AudioSystem {
     /** True when sound reaches a sound card. */
     get hasDevice(): boolean { return native.audioHasDevice(); }
 
+    private masterVolume = 1;
     /** Master volume (1 = unchanged). */
-    set volume(v: number) { native.audioSetMasterVolume(v); }
+    get volume(): number { return this.masterVolume; }
+    set volume(v: number) { native.audioSetMasterVolume(v); this.masterVolume = Math.max(0, Math.fround(v)); }
 
     /** Synthesizes a sine tone of `frequency` Hz and `seconds` length with a short fade in and out (mono). */
     createTone(frequency: number, seconds: number, name = `tone ${frequency} Hz`): Sound {
@@ -396,8 +402,8 @@ export class AudioSystem {
 
     /** Set the listener pose (听者位置和朝向) in world space, with forward and up directions. */
     setListener(position: Vec3, forward: Vec3 = [0, 0, -1], up: Vec3 = [0, 1, 0]): void {
-        this.listenerPos = position;
         native.audioSetListener({ position, forward, up });
+        this.listenerPos = position;
     }
 
     /** Hear spatial audio from the camera (听者跟随镜头). `update()` applies its pose. Pass null to stop following.
@@ -406,26 +412,26 @@ export class AudioSystem {
      */
     follow(camera: Camera | null): void { this.camera = camera; }
 
-    private updateOcclusion(source: AudioSource): void {
-        const p = source.position;
-        const physics = this.physics;
-        if (!physics || !p) return;
-        const l = this.listenerPos;
-        const d: Vec3 = [p[0] - l[0], p[1] - l[1], p[2] - l[2]];
-        const dist = Math.hypot(d[0], d[1], d[2]);
-        if (dist < 0.1) { native.audioSetOcclusion(source.handle, 0); return; }
-        const dir: Vec3 = [d[0] / dist, d[1] / dist, d[2] / dist];
-        // Count the surfaces between listener and source (up to 4); each blocks 60 %.
-        let travelled = 0, blockers = 0;
-        let origin: Vec3 = l;
-        while (blockers < 4) {
-            const hit = physics.raycast(origin, dir, dist - travelled - 0.05, this.occlusionMask !== undefined ? { layerMask: this.occlusionMask } : {});
-            if (!hit) break;
-            blockers++;
-            travelled += hit.distance + 0.02;
-            origin = [l[0] + dir[0] * travelled, l[1] + dir[1] * travelled, l[2] + dir[2] * travelled];
+    /** Occlusion [0,1] along a world segment, using the same geometry and mask as the mixer.
+     * Supply any listener, including one unrelated to the camera. No physics means no blockers.
+     * Replace this method on the instance to share a custom solver between gameplay and mixing.
+     * @example const obstruction = audio.occlusionAt(position, listener);
+     */
+    occlusionAt(position: Vec3, listener: Vec3 = this.listenerPos): number {
+        if (!this.physics) return 0;
+        const distance = Math.hypot(position[0]-listener[0], position[1]-listener[1], position[2]-listener[2]);
+        if (distance < 0.1) return 0;
+        const options = this.occlusionMask === undefined ? {} : { layerMask: this.occlusionMask };
+        let blockers = 0;
+        for (const hit of this.physics.segmentHits(listener, position, options)) {
+            if (hit.distance >= distance - 0.05) break;
+            if (++blockers === 2) return 1;
         }
-        native.audioSetOcclusion(source.handle, Math.min(1, blockers * 0.6));
+        return blockers * 0.6;
+    }
+
+    private updateOcclusion(source: AudioSource): void {
+        if (source.position) native.audioSetOcclusion(source.handle, this.occlusionAt(source.position));
     }
 
     /** Once per frame: moves the listener to the camera, recomputes occlusion, frees finished sources. */
@@ -463,7 +469,7 @@ export class AudioSystem {
             if (!s.playing) continue;
             const i = s.info;
             console.log(`[audio] ${JSON.stringify({
-                source: s.name, bearing: +i.bearing.toFixed(1), elevation: +i.elevation.toFixed(1), distance: +i.distance.toFixed(2),
+                source: s.name, handle: s.handle, volume: i.volume, pitch: i.pitch, bearing: +i.bearing.toFixed(1), elevation: +i.elevation.toFixed(1), distance: +i.distance.toFixed(2),
                 attenuation: +i.attenuation.toFixed(3), occlusion: +i.occlusion.toFixed(2), gain: +i.gain.toFixed(3), pan: +i.pan.toFixed(3),
             })}`);
         }

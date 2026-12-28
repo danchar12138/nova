@@ -750,6 +750,8 @@ export interface ReverbDesc {
 }
 
 export interface SourceInfo {
+  volume?: number;
+  pitch?: number;
   playing?: boolean;
   /** degrees: 0 straight ahead, +90 to the right, +-180 behind */
   bearing?: number;
@@ -1244,6 +1246,11 @@ export interface Native {
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   physicsRaycast(origin: [number, number, number], direction: [number, number, number], maxDistance: number, layerMask: number, ignoreBody: number): RayHit;
+  /**
+   * First hit per distinct body, nearest first, with the same filters as physicsRaycast.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsRaycastBodies(origin: [number, number, number], direction: [number, number, number], maxDistance: number, layerMask: number, ignoreBody: number): RayHit[];
   /**
    * Closest hit of a sphere swept along `direction` (see physicsRaycast).
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.

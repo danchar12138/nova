@@ -111,8 +111,24 @@ Result<void> audioSetOcclusion(uint32_t source, double occlusion) { return withA
 Result<void> audioSetVolume(uint32_t source, double volume) { return withAudio([&](audio::Audio& a) { return a.setVolume(source, static_cast<float>(volume)); }); }
 Result<void> audioSetPitch(uint32_t source, double pitch) { return withAudio([&](audio::Audio& a) { return a.setPitch(source, static_cast<float>(pitch)); }); }
 Result<audio::SourceInfo> audioSourceInfo(uint32_t source) { return withAudio([&](audio::Audio& a) { return a.info(source); }); }
-Result<void> audioSetListener(const audio::ListenerDesc& listener) { return withAudio([&](audio::Audio& a) -> Result<void> { a.setListener(listener); return {}; }); }
-Result<void> audioSetMasterVolume(double volume) { return withAudio([&](audio::Audio& a) -> Result<void> { a.setMasterVolume(static_cast<float>(volume)); return {}; }); }
+Result<void> audioSetListener(const audio::ListenerDesc& listener) {
+    const auto finite = [](float v) { return std::isfinite(v); };
+    if (!std::ranges::all_of(listener.position, finite) || !std::ranges::all_of(listener.forward, finite) ||
+        !std::ranges::all_of(listener.up, finite))
+        return makeError(err::AUDIO_1, "listener pose must be finite");
+    return withAudio([&](audio::Audio& a) -> Result<void> {
+        a.setListener(listener);
+        return {};
+    });
+}
+Result<void> audioSetMasterVolume(double volume) {
+    if (!std::isfinite(static_cast<float>(volume)))
+        return makeError(err::AUDIO_1, "master volume must be finite");
+    return withAudio([&](audio::Audio& a) -> Result<void> {
+        a.setMasterVolume(static_cast<float>(volume));
+        return {};
+    });
+}
 Result<void> audioUpdate() { return withAudio([&](audio::Audio& a) -> Result<void> { a.update(); return {}; }); }
 Result<uint32_t> audioActive() { return withAudio([&](audio::Audio& a) -> Result<uint32_t> { return a.activeSources(); }); }
 Result<uint32_t> audioBus(const std::string& name, uint32_t parent) { return withAudio([&](audio::Audio& a) { return a.bus(name, parent); }); }

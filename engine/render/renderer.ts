@@ -640,6 +640,7 @@ export class Renderer {
      * See {@link ScreenSpaceReflections.source} for current-frame shading and the extra pass cost. */
     readonly ssr = new ScreenSpaceReflections();
     private ssrActive = false;
+    private ssrRoute = "inactive";
     private currentSsr = false;
     private ssrPasses = 0;
     private refractive = false;
@@ -1535,6 +1536,10 @@ export class Renderer {
             ssrSource: this.ssrActive && this.ssr.historyBound ? (this.currentSsr ? "current" : "previous") : null,
             /** Additional opaque shading dispatches submitted to obtain current-frame screen reflections. */
             ssrSourcePasses: this.ssrPasses,
+            /** SSR scheduling decision and upper bounds per shaded surface, not measured hits or isolated GPU time. */
+            ssrRoute: reference ? "reference" : this.ssrRoute,
+            ssrRayBudget: this.ssrActive ? this.ssr.samples : 0,
+            ssrStepsPerRay: this.ssrActive ? this.ssr.maxSteps : 0,
             volumetricFog: reference || this.lookData ? null : !!this.fogState?.enabled,
             /** Current grid contribution on valid reprojection. 1 disables reuse, null outside real-time fog. */
             fogCurrentWeight: !reference && !this.lookData && this.fogState?.enabled && !this.fogState.reference
@@ -2762,7 +2767,9 @@ export class Renderer {
         this.transmissionActive = rt && this.hybridLike && !!(primary & CAMERA_GLASS);
         this.traceActive = this.reflectionsActive || this.sunRayActive || this.rtaoActive || this.rtGiActive || this.transmissionActive
             || (rt && (this.localShadowCasters || (this.hybridLike && this.restirDI.active)));
-        const ssr = screen && !this.debugView && this.ssr.enabled && !this.reflectionsActive && this.perspective && this.hasGeometry;
+        this.ssrRoute = !screen ? "outside-screen-path" : this.debugView ? "debug" : !this.ssr.enabled ? "disabled" :
+            this.reflectionsActive ? "ray-traced" : !this.perspective ? "orthographic" : !this.hasGeometry ? "empty" : "screen";
+        const ssr = this.ssrRoute === "screen";
         const current = ssr && this.ssr.source === "current";
         if (current && this.modeName !== "raster")
             throw new NovaError("NV-RENDER-0001", "ssr.source=current requires raster when screen reflections are active");

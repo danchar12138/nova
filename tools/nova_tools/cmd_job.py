@@ -106,11 +106,11 @@ def publish(path, data):
 def run_started(root, project, pid, config, options):
     folder = Path(options['run-dir']).resolve() if 'run-dir' in options else project / '.nova'
     enabled = config != 'shipping' and options.get('ctl') not in ('0', 'false', 'off')
-    publish(root / 'engine.json', dict(pid=pid, config=config, ctl_file=str(folder / 'ctl.json') if enabled else None))
+    publish(root / 'engine.json', dict(pid=pid, config=config, ctl_file=str(folder / f'ctl-{pid}.json') if enabled else None))
 
 
 def run_control(root):
-    # ctl.json can belong to an earlier or concurrent foreground run. Never route
+    # Never route
     # commands via a mutable project pointer after identifying this child.
     info = root / 'engine.json'
     try:

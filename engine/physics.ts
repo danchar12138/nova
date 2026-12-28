@@ -448,6 +448,20 @@ export class Physics {
         return this.toHit(native.physicsRaycast(origin, direction, maxDistance, options.layerMask ?? 0xffff, options.ignore?.id ?? 0));
     }
 
+    /** Closest contact per body on a world segment in metres, sorted nearest first. Shares raycast layers,
+     * sensors and body identity. Filter the result for project-specific hits or propagation. A compound
+     * counts once even if several parts intersect. An empty segment returns no hits.
+     * @example const target = world.segmentHits(start, end).find(hit => hit.body === selected);
+     */
+    segmentHits(start: Vec3, end: Vec3, options: { layerMask?: number; ignore?: RigidBody } = {}): Hit[] {
+        const d: Vec3 = [end[0]-start[0], end[1]-start[1], end[2]-start[2]];
+        const length = Math.hypot(...d);
+        if (![...start, ...end, length].every(n => Number.isFinite(Math.fround(n)))) throw new RangeError("expected finite segment");
+        if (!length) return [];
+        const dir: Vec3 = [d[0]/length, d[1]/length, d[2]/length];
+        return native.physicsRaycastBodies(start, dir, length, options.layerMask ?? 0xffff, options.ignore?.id ?? 0).map(h => this.toHit(h)!);
+    }
+
     /** Closest hit of a sphere swept along `direction` (use it for cameras and thick rays, 镜头避障、墙体遮挡检测). */
     sweepSphere(origin: Vec3, direction: Vec3, maxDistance: number, radius: number, options: { layerMask?: number; ignore?: RigidBody } = {}): Hit | null {
         return this.toHit(native.physicsSweepSphere(origin, direction, maxDistance, radius, options.layerMask ?? 0xffff, options.ignore?.id ?? 0));

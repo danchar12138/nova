@@ -12,6 +12,7 @@ import statistics
 import time
 from pathlib import Path
 
+from .contracts import read_json
 from .common import EXIT_ENV, EXIT_ERROR, EXIT_USAGE, REPO, log, summary
 from .engine_run import default_seed, exe_path, run_engine
 from .contracts import native_options
@@ -136,7 +137,7 @@ def main(args):
         f.write(json.dumps({"unix": int(time.time()), **out}) + "\n")
     limits = {}
     try:
-        limits = json.loads((project / "nova.json").read_text(encoding="utf-8")).get("bench", {})
+        limits = read_json(project / 'nova.json').get("bench", {})
     except (OSError, ValueError):
         pass
     exceeded = [k for k, v in limits.items() if k.startswith("gpu_ms_") and out["gpu_ms"].get(k[len("gpu_ms_"):], 0) > v]

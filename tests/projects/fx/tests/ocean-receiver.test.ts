@@ -12,6 +12,16 @@ function halfToFloat(value: number): number {
 }
 
 describe("FFT ocean receiver lighting", () => {
+    it("shares the standalone FFT textures without a camera or shading pass", () => {
+        const ocean = new Ocean(4, 0, [0,0,0], [0,0,0]);
+        try {
+            expect(() => ocean.updateWaves(1, NaN)).toThrow("deltaTime");
+            const fields = ocean.updateWaves(1, 1/60);
+            expect(fields.length).toBe(2);
+            expect(fields[0]!.displacement.width).toBe(256);
+            expect(ocean.updateWaves(1, 1/60)[1]!.slope).toBe(fields[1]!.slope);
+        } finally { ocean.dispose(); }
+    });
     it("rejects invalid inputs, missing receiver data and excess live impulses", () => {
         const o = new Ocean(0, 0, [0, 0, 0], [0, 0, 0]);
         expect(o.foam).toBe(0);

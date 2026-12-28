@@ -130,7 +130,7 @@ SsrResult sampleSsr(ByteAddressBuffer table, float2 size, SsrHit hit, float4 pc,
     uint prevColor = table.Load((kSsrMaxLevels + 1) * 4);
     if (prevColor == kInvalid) return r;
     float4 shift = asfloat(table.Load4((kSsrMaxLevels + 4) * 4));
-    float exposure = asfloat(table.Load((kSsrMaxLevels + 8) * 4));
+    float exposure = asfloat(table.Load((kSsrMaxLevels + 9) * 4));
     if (!(exposure > 0)) return r;
     float2 puv = (pc.xy / pc.w) * float2(0.5, -0.5) + 0.5 + shift.xy / size;
     if (!all(puv >= 0.0 && puv <= 1.0)) return r;
@@ -151,23 +151,22 @@ SsrResult sampleSsr(ByteAddressBuffer table, float2 size, SsrHit hit, float4 pc,
     }
     if (sum.a <= 1e-4) return r;
     float2 edge = saturate((0.5 - abs(puv - 0.5)) * 8.0);
-    r.color = float4(sum.rgb / (sum.a * exposure), edge.x * edge.y * hit.weight);
+    r.color = float4(sum.rgb / (sum.a * exposure), edge.x * edge.y * hit.weight * saturate(sum.a));
     return r;
 }
 
 /// Reflection of a surface: one ray sampled from the GGX visible normals (like the ray traced reflections), marched in screen space.
 /// Zero weight on miss. The caller chooses the lighting fallback.
-SsrHit ssrReflectionHit(ByteAddressBuffer table, FrameData f, float3 position, float3 geometricNormal, float3 normal, float3 viewDir, float roughness, uint2 pixel)
+SsrHit ssrReflectionHit(ByteAddressBuffer table, FrameData f, float3 position, float3 geometricNormal, float3 normal, float3 viewDir, float roughness, float2 stratum)
 {
     SsrHit none = (SsrHit)0;
-    Rng rng = makeRng(pixel, f.frameIndex);
     float3 dir = reflect(-viewDir, normal);
     if (roughness > 0.04)
     {
         float3 tn, tb;
         orthonormalBasis(normal, tn, tb);
         float3 ve = float3(dot(viewDir, tn), dot(viewDir, tb), dot(viewDir, normal));
-        float3 hl = sampleGgxVndf(ve, roughness * roughness, float2(nextFloat(rng), nextFloat(rng)));
+        float3 hl = sampleGgxVndf(ve, roughness * roughness, stratum);
         dir = reflect(-viewDir, tn * hl.x + tb * hl.y + normal * hl.z);
     }
     if (dot(dir, geometricNormal) <= 0.0)

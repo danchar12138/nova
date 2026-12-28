@@ -6,7 +6,7 @@ import { checkShifts, type ProjectionShifts } from "./spatial";
 
 const MAX_LEVELS = 8;
 // The header is refreshed for every projection. The capture pass owns the following float32.
-const HEADER_WORDS = MAX_LEVELS + 8;
+const HEADER_WORDS = MAX_LEVELS + 9;
 
 function checkTexture(t: GpuTexture, depth: boolean): void {
     const formats = depth ? ["r32float", "depth32float"] : ["rgba16float"];
@@ -54,7 +54,12 @@ export class ScreenSpaceReflections {
     source: "previous" | "current" = "previous";
     /** Ray length in meters. */
     maxDistance = 60;
-    /** Steps of the hierarchical march per pixel (8 to 128). */
+    /** GGX strata per rough surface. One samples the centre, 2..4 spread across the lobe.
+     * Smooth mirrors always trace once. Cost scales with rays and maxSteps.
+     * @example renderer.ssr.samples = 2;
+     */
+    samples = 4;
+    /** Steps of the hierarchical march per ray (8 to 128). */
     maxSteps = 48;
 
     private levels: GpuTexture[] = [];
@@ -88,6 +93,8 @@ export class ScreenSpaceReflections {
 
     /** @internal Check requests before modifying any view history. */
     validate(): void {
+        if (!Number.isInteger(this.samples) || this.samples < 1 || this.samples > 4)
+            throw new NovaError("NV-RENDER-0001", "ScreenSpaceReflections.samples requires an integer in 1..4");
         if (typeof this.enabled !== "boolean" || (this.source !== "current" && this.source !== "previous"))
             throw new NovaError("NV-RENDER-0001", "render.ssr needs boolean enabled and source current or previous");
         if (typeof this.maxDistance !== "number" || !Number.isFinite(Math.fround(this.maxDistance)) || !(Math.fround(this.maxDistance) > 0) ||
@@ -134,6 +141,7 @@ export class ScreenSpaceReflections {
         const params = new Float32Array(table.buffer);
         params[MAX_LEVELS + 3] = this.maxDistance;
         params.set(this.shifts, MAX_LEVELS + 4);
+        table[MAX_LEVELS + 8] = this.samples;
         this.table!.write(table);
         this.table!.sampledTextures = this.haveColor ? [depth, ...this.levels, this.color!] : [depth, ...this.levels];
         // The built-in resolve reads the table indirectly through EnvData.

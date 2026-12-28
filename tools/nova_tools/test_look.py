@@ -9,10 +9,27 @@ from PIL import Image
 from .cmd_look import UsageError, validate_annotations
 from .look_image import features
 from .look_report import compare
-from .look_scene import flow_spectrum
+from .look_scene import flow_spectrum, temporal_changes
 
 
 class LookTests(unittest.TestCase):
+    def test_region_preserves_pixel_location_and_frame_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            frames = []
+            for n in (41, 42, 43):
+                path = Path(tmp) / f'frame-{n}.png'
+                image = Image.new('RGB', (64, 64))
+                if n == 42:
+                    image.putpixel((17, 23), (255, 255, 255))
+                image.save(path)
+                frames.append((n, path))
+            measured = temporal_changes(frames, [15, 21, 4, 4])
+            self.assertEqual(measured['peak_at'], dict(frame=42, x=17, y=23))
+            self.assertEqual(measured['pixels_over_20_per_pair'], 1)
+            self.assertEqual(temporal_changes(frames, [0,0,15,15])['peak_delta'], 0)
+            with self.assertRaises(ValueError):
+                temporal_changes(frames, [0,0,65,1])
+
     def test_constant_and_clipped(self):
         m = features(np.zeros((96, 128, 3), dtype=np.float32))
         self.assertIsNone(m["spectrum"]["slope"])

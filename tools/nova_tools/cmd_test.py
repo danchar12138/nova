@@ -111,6 +111,8 @@ def run_ts_tests(project, root=REPO, config="dev", text_filter="", timeout=None,
                   '  writeFile(dir+"report.json",JSON.stringify(report)); quit(); });']
         (folder / "entry.ts").write_text("\n".join(lines) + "\n", encoding="utf-8")
         flags = [f"entry={relative}/entry.ts", "headless=1", "hot=0", "seed=1"]
+        if config != "shipping":
+            flags.append("ctl=0")
         if upscaler:
             flags.append(f"upscaler={upscaler}")
 

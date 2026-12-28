@@ -1,4 +1,5 @@
 """Connect requirements to current declarations and verifiable effects."""
+from .contracts import read_json
 import re
 import subprocess
 
@@ -150,7 +151,7 @@ def build_map(lookup, discovery_rows, names=(), *, all_members=False, project=No
         import json
         refs = result.pop('references', {'status':'unavailable'})
         try:
-            spec = json.loads((project / 'nova.json').read_text(encoding='utf8'))
+            spec = read_json(project / 'nova.json')
             entry = spec.get('entry', 'src/main.ts') if isinstance(spec, dict) else None
             if not isinstance(entry, str) or not entry or not (project / entry).is_file():
                 raise ValueError('check nova.json and the configured entry')

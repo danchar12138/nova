@@ -28,6 +28,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from .contracts import read_json
 from . import exe_resources
 from .assessment import run_coverage, technical_assessment
 from .common import EXIT_ENV, EXIT_ERROR, EXIT_USAGE, REPO, log, summary
@@ -476,7 +477,7 @@ def package_inventory(root):
 
 def package(opts, probes=(), binding=None):
     project = opts["project"]
-    spec = json.loads((project / "nova.json").read_text(encoding="utf-8"))
+    spec = read_json(project / 'nova.json')
     config = graphics_config(spec)
     out, name = destination(opts, spec)
     pkg = spec.get("package", {})
@@ -901,7 +902,7 @@ def main(args):
         from . import package_soak
         exes = []
         for project in [opts["project"]] + [Path(p).resolve() for p in opts["also"]]:
-            spec = json.loads((project / "nova.json").read_text(encoding="utf-8"))
+            spec = read_json(project / 'nova.json')
             name = spec.get("name") or project.name
             exe = project / ".nova" / "package" / name / f"{name}.exe"
             if not exe.exists():

@@ -141,9 +141,9 @@ class ProjectJobs(unittest.TestCase):
             job.run_started(self.root, self.project, 44, 'dev', options)
             pipe = r'\\.\pipe\nova-44'
             for pid, name in ((23, pipe), (44, 'wrong')):
-                job.publish(folder / 'ctl.json', dict(pipe=name, pid=pid))
+                job.publish(folder / 'ctl-44.json', dict(pipe=name, pid=pid))
                 self.assertNotIn('ctl_args', self.call('probe', 'status'))
-            job.publish(folder / 'ctl.json', dict(pipe=pipe, pid=44))
+            job.publish(folder / 'ctl-44.json', dict(pipe=pipe, pid=44))
             row = self.invoke('job', 'list', str(self.project))['jobs'][0]
             result = self.invoke(*row['status_args'])
             self.assertEqual(result['ctl_args'], ['ctl', '--pipe', pipe, 'time.get'])

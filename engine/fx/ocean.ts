@@ -151,6 +151,36 @@ export class Ocean extends PostEffect {
         };
     }
 
+    /** Advance the two FFT wave fields without drawing a water surface or requiring a camera.
+     * Borrowed GPU textures (displacement and slope/foam) are overwritten on subsequent updates.
+     * Use the same frame id for custom shading and apply. Only the first call advances time and foam.
+     * @example const waves = ocean.updateWaves(ctx.frame, ctx.deltaTime);
+     */
+    updateWaves(frame: number, deltaTime: number): readonly { displacement: GpuTexture; slope: GpuTexture; patchSize: number }[] {
+        this.validate();
+        if (!Number.isSafeInteger(frame) || frame < 0 || !Number.isFinite(deltaTime)) throw new RangeError("invalid wave frame or deltaTime");
+        this.ensure();
+        if (frame !== this.lastFrame) {
+            const dt = Math.min(Math.max(deltaTime, 0), 0.1) * this.timeScale;
+            this.clock += dt;
+            for (let i = 0; i < 2; i++) {
+                const c = this.cascades[i]!;
+                const key = `${this.patchSize[i]}|${this.windSpeed}|${this.windDirection}|${this.seed}`;
+                const block = this.fftBlock(i, dt);
+                if (key !== c.key) {
+                    this.pipe("nova/ocean_fft.slang", "genH0").dispatchThreads(block, [N, N]);
+                    c.key = key;
+                }
+                this.pipe("nova/ocean_fft.slang", "spectrum").dispatchThreads(block, [N, N]);
+                this.pipe("nova/ocean_fft.slang", "ifftRows").dispatch(block, [N]);
+                this.pipe("nova/ocean_fft.slang", "ifftCols").dispatch(block, [N]);
+                this.pipe("nova/ocean_fft.slang", "foam").dispatchThreads(block, [N, N]);
+            }
+            this.lastFrame = frame;
+        }
+        return this.cascades.map((c, i) => ({ displacement: c.disp, slope: c.slope, patchSize: this.patchSize[i]! }));
+    }
+
     apply(ctx: PostContext, input: GpuTexture): GpuTexture {
         this.validate();
         if (!ctx.perspective) throw new NovaError("NV-RENDER-0001", "Ocean requires a perspective camera");
@@ -158,22 +188,7 @@ export class Ocean extends PostEffect {
         if (this.caustics > 0 && !(rays?.dfg && rays.linearClamp)) {
             throw new NovaError("NV-RENDER-0001", "Ocean caustics require ray queries, scene instances and receiver shading resources");
         }
-        this.ensure();
-        const dt = ctx.frame !== this.lastFrame ? Math.min(Math.max(ctx.deltaTime, 0), 0.1) * this.timeScale : 0;
-        if (ctx.frame !== this.lastFrame) { this.clock += dt; this.lastFrame = ctx.frame; }
-        for (let i = 0; i < 2; i++) {
-            const c = this.cascades[i]!;
-            const key = `${this.patchSize[i]}|${this.windSpeed}|${this.windDirection}|${this.seed}`;
-            const block = this.fftBlock(i, dt);
-            if (key !== c.key) {
-                this.pipe("nova/ocean_fft.slang", "genH0").dispatchThreads(block, [N, N]);
-                c.key = key;
-            }
-            this.pipe("nova/ocean_fft.slang", "spectrum").dispatchThreads(block, [N, N]);
-            this.pipe("nova/ocean_fft.slang", "ifftRows").dispatch(block, [N]);
-            this.pipe("nova/ocean_fft.slang", "ifftCols").dispatch(block, [N]);
-            this.pipe("nova/ocean_fft.slang", "foam").dispatchThreads(block, [N, N]);
-        }
+        this.updateWaves(ctx.frame, ctx.deltaTime);
         const [c0, c1] = this.cascades as [Cascade, Cascade];
         const shadeReceivers = !!(rays?.dfg && rays.linearClamp);
         let receivers: GpuTexture | null = null;
@@ -236,6 +251,7 @@ export class Ocean extends PostEffect {
     dispose(): void {
         for (const c of this.cascades) for (const t of [c.h0, c.specA, c.specB, c.tmpA, c.tmpB, c.disp, c.slope]) t.dispose();
         this.cascades = [];
+        this.lastFrame = -1;
         this.params?.dispose();
         this.causticMap?.dispose();
         this.causticMap = null;

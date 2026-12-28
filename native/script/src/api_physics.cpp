@@ -116,6 +116,13 @@ Result<physics::RayHit> physicsRaycast(const std::array<float, 3>& origin, const
     return g_world->raycast(origin, direction, static_cast<float>(maxDistance), layerMask, ignoreBody);
 }
 
+Result<std::vector<physics::RayHit>> physicsRaycastBodies(const std::array<float, 3>& origin,
+                                                          const std::array<float, 3>& direction, double maxDistance,
+                                                          uint32_t layerMask, uint32_t ignoreBody) {
+    NOVA_NEED_WORLD();
+    return g_world->raycastBodies(origin, direction, static_cast<float>(maxDistance), layerMask, ignoreBody);
+}
+
 Result<physics::RayHit> physicsSweepSphere(const std::array<float, 3>& origin, const std::array<float, 3>& direction, double maxDistance, double radius, uint32_t layerMask, uint32_t ignoreBody) {
     NOVA_NEED_WORLD();
     return g_world->sweepSphere(origin, direction, static_cast<float>(maxDistance), static_cast<float>(radius), layerMask, ignoreBody);

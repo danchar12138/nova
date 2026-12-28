@@ -238,3 +238,32 @@ def flow_spectrum(paths, fps):
     return {"box": box(int(xs[keep].min())-r, int(ys[keep].min())-r, int(xs[keep].max())+r+1, int(ys[keep].max())+r+1, prev.shape),
             "frames": len(paths), "fps": fps, "bin_width_hz": float(freq[1]), "tracking_coverage": float(keep.mean()),
             "median_flow_192px_per_frame": float(np.median(np.linalg.norm(flow, axis=2))), "bands": bands}
+
+
+def temporal_changes(frames, region):
+    """Screen-space SDR luma differences, including intentional motion. Keep two crops at a time."""
+    x, y, w, h = region
+    previous = size = None
+    total = changed = brightness = 0
+    peak = -1
+    for number, path in frames:
+        with Image.open(path) as image:
+            if size is None:
+                size = image.size
+            if image.size != size or x < 0 or y < 0 or min(w, h) <= 0 or x+w > size[0] or y+h > size[1]:
+                raise ValueError(f'inconsistent frames or out-of-bounds region at {path}')
+            current = np.asarray(image.crop((x, y, x+w, y+h)).convert('L'), dtype=np.int16)
+        brightness += int(current.sum())
+        if previous is not None:
+            delta = np.abs(current - previous)
+            total += int(delta.sum())
+            changed += int(np.count_nonzero(delta > 20))
+            if delta.max() > peak:
+                peak = int(delta.max())
+                row, col = np.unravel_index(delta.argmax(), delta.shape)
+                location = dict(frame=number, x=x+int(col), y=y+int(row))
+        previous = current
+    pairs = len(frames) - 1
+    return dict(region=region, pairs=pairs, mean_luma=brightness/(len(frames)*w*h), mean_absolute_delta=total/(pairs*w*h),
+                pixels_over_20_per_pair=changed/pairs, peak_delta=peak, peak_at=location,
+                scope='fixed screen pixels, 8-bit SDR luma, includes camera and object motion')

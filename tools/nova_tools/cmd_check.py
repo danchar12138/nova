@@ -2,6 +2,7 @@ from pathlib import Path
 import json
 import re
 
+from .contracts import read_json
 from .common import EXIT_ENV, EXIT_ERROR, EXIT_OK, EXIT_USAGE, REPO, log, run, summary
 
 
@@ -84,8 +85,7 @@ def check_nova_json(project, context=None):
     if not path.exists():
         return []
     try:
-        raw = path.read_text(encoding="utf-8")
-        doc = json.loads(raw)
+        raw, doc = read_json(path, with_text=True)
     except (OSError, UnicodeError) as exc:
         return [{"file": path.as_posix(), "line": 1, "column": 1, "severity": "error", "code": "NOVA-JSON",
                  "message": f"cannot read nova.json as UTF-8: {exc}"}]

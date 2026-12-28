@@ -9,6 +9,7 @@ import struct
 import time
 from pathlib import Path
 
+from .contracts import read_json
 from .assessment import run_coverage
 from .common import EXIT_ENV, EXIT_ERROR, EXIT_USAGE, REPO, log, summary
 from .engine_run import EngineStartError, RunningEngine, default_seed, exe_path, run_engine
@@ -308,7 +309,7 @@ def main(args):
     if cohort and not shots:
         return summary("review", "usage-error", EXIT_USAGE, message="--cohort requires --shots")
     try:
-        config = json.loads((project / "nova.json").read_text(encoding="utf-8"))
+        config = read_json(project / 'nova.json')
     except ValueError as exc:
         log(f"nova.json is not valid JSON: {exc}")
         return summary("review", "error", EXIT_ERROR, message=str(exc))

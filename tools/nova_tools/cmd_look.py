@@ -81,6 +81,8 @@ def inputs(target, only):
 
 def markdown(report):
     lines = ["# nova look", "", "Boxes: normalized `[left, top, right, bottom]`, top-left origin.", ""]
+    if report.get("temporal_changes"):
+        lines.extend(["## Screen-space luma changes", "", json.dumps(report["temporal_changes"]), ""])
     if report["cohort"]:
         lines.extend([f"Calibration cohort: `{report['cohort']}`. Within-cohort does not mean photorealistic.", ""])
     for s in report["shots"]:
@@ -98,7 +100,7 @@ def markdown(report):
 
 def command_parser():
     p = Parser(prog="nova look", description=__doc__, allow_abbrev=False)
-    p.add_argument("input", type=Path, help="an SDR image or a nova shots capture manifest")
+    p.add_argument("input", type=Path, help="an SDR image, frames directory or a nova shots capture manifest")
     p.add_argument("--ref", type=Path, help="SDR reference photo; only compare shared statistics")
     p.add_argument("--out", type=Path, help="write full JSON report here (otherwise included in stdout summary)")
     p.add_argument("--table", type=Path, help="also write the self-assessment as Markdown")
@@ -107,6 +109,7 @@ def command_parser():
     p.add_argument("--cohort", help="path to explicit project metric limits JSON")
     p.add_argument("--strict", action="store_true", help="exit 3 when a selected calibrated metric is outside its interval or unavailable")
     p.add_argument("--frames", type=Path, help="nova record storage=separate directory (consecutive frame-NNNN.png, one shot only)")
+    p.add_argument("--region", nargs=4, type=int, metavar=("X", "Y", "W", "H"), help="measure full-resolution luma changes in a pixel rectangle across --frames")
     p.add_argument("--fps", type=float, default=60, help="actual cadence of the sequence in frames per second")
     return p
 
@@ -118,6 +121,14 @@ def main(args):
         if opts.strict and not opts.cohort:
             raise UsageError("--strict needs --cohort")
         target = opts.input.resolve()
+        if target.is_dir():
+            if opts.frames:
+                raise UsageError("choose one frame directory")
+            opts.frames = target
+            target = min((f for f in target.glob('frame-*.png') if re.fullmatch(r'frame-\d+\.png', f.name)),
+                         key=lambda f: int(f.stem[6:]), default=None)
+            if target is None:
+                raise UsageError("expected numbered frame-NNNN.png images")
         shots, size = inputs(target, opts.only)
         brief = read_json(opts.brief) if opts.brief else {}
         palette = brief.get("palette") if isinstance(brief, dict) else None
@@ -131,6 +142,8 @@ def main(args):
                             not re.fullmatch(r"#[0-9a-fA-F]{6}", c) for c in palette)):
             raise UsageError("brief palette must be a nonempty array of #RRGGBB swatches")
         frames = []
+        if opts.region and not opts.frames:
+            raise UsageError("--region requires --frames")
         if opts.frames:
             if len(shots) != 1 or not math.isfinite(opts.fps) or not 1 <= opts.fps <= 240:
                 raise UsageError("--frames needs one shot and fps in 1..240")
@@ -149,7 +162,7 @@ def main(args):
     try:
         from .look_image import features, read_image
         from .look_report import compare, score_rows
-        from .look_scene import flow_spectrum, geometry, read_data
+        from .look_scene import flow_spectrum, geometry, read_data, temporal_changes
         from PIL import ImageCms
     except ImportError as exc:
         log("nova look requires NumPy and Pillow: use nova.cmd with the bundled analysis tools")
@@ -159,6 +172,7 @@ def main(args):
         limits = cohort_limits(opts.cohort) if opts.cohort else {}
         ref = features(read_image(opts.ref), palette=palette) if opts.ref else None
         motion = flow_spectrum([f for _, f in frames], opts.fps) if frames else None
+        changes = temporal_changes(frames, opts.region) if opts.region else None
         by_shot = []
         for shot in shots:
             images = shot["images"]
@@ -172,6 +186,8 @@ def main(args):
                             "self_assessment": rows})
         report = {"version": 1, "input": str(target), "reference": str(opts.ref.resolve()) if opts.ref else None,
                   "reference_metrics": ref, "cohort": opts.cohort, "shots": by_shot}
+        if changes:
+            report["temporal_changes"] = changes
         missed = sum(row["status"] != "within-cohort" for shot in by_shot for row in shot["self_assessment"] if row["metric"] in limits)
         encoded = json.dumps(report, ensure_ascii=False, allow_nan=False, indent=2)
         if opts.out:

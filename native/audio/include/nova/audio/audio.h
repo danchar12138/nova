@@ -52,6 +52,8 @@ struct ReverbDesc {
 
 // @struct
 struct SourceInfo {
+    float volume = 1.0f;
+    float pitch = 1.0f;
     bool playing = false;
     float bearing = 0.0f;                   // degrees: 0 straight ahead, +90 to the right, +-180 behind
     float elevation = 0.0f;                 // degrees: +90 straight up

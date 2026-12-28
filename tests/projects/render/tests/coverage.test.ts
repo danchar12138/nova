@@ -838,6 +838,9 @@ it("exact graphics > independent screen reflections trace without color and samp
     try {
         depth.write(new Float32Array(1024).fill(.05));
         color.write(new Uint16Array(4096).fill(0x4000)); // all four channels = 2
+        ssr.samples = 5;
+        expect(() => ssr.build(depth)).toThrow("samples");
+        ssr.samples = 2;
         const ray = await query();
         expect(ssr.historyBound).toBe(false);
         expect(Math.abs(ray[0]!-16)).toBeLessThan(.1);
@@ -939,6 +942,8 @@ it("exact graphics > current screen reflections show first frame, changing radia
         r.render(scene,camera);
         const shot = r.graphicsSnapshot()!;
         expect(shot.ssrRequestedSource).toBe(r.ssr.source);
+        expect(shot.ssrRayBudget).toBe(shot.ssr ? r.ssr.samples : 0);
+        expect(shot.ssrRoute === "screen").toBe(shot.ssr);
         expect(shot.ssrSource).toBe(passes ? "current" : null);
         expect(shot.ssrSourcePasses).toBe(passes);
         expect(shot.ssrHistoryBound).toBe(false);

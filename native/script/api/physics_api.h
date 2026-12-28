@@ -96,6 +96,12 @@ Result<std::vector<physics::ContactEvent>> physicsDrainEvents();
 Result<physics::RayHit> physicsRaycast(const std::array<float, 3>& origin, const std::array<float, 3>& direction, double maxDistance, uint32_t layerMask, uint32_t ignoreBody);
 
 // @fn
+/// First hit per distinct body, nearest first, with the same filters as physicsRaycast.
+Result<std::vector<physics::RayHit>> physicsRaycastBodies(const std::array<float, 3>& origin,
+                                                          const std::array<float, 3>& direction, double maxDistance,
+                                                          uint32_t layerMask, uint32_t ignoreBody);
+
+// @fn
 /// Closest hit of a sphere swept along `direction` (see physicsRaycast).
 Result<physics::RayHit> physicsSweepSphere(const std::array<float, 3>& origin, const std::array<float, 3>& direction, double maxDistance, double radius, uint32_t layerMask, uint32_t ignoreBody);
 

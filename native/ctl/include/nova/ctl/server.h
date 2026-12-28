@@ -27,7 +27,7 @@ struct Request {
 
 class Server {
 public:
-    /// Starts listening on \\.\pipe\nova-<pid> and writes <novaDir>/ctl.json {"pipe":..., "pid":...}.
+    /// Starts listening on \\.\pipe\nova-<pid> and writes <novaDir>/ctl-<pid>.json {"pipe":..., "pid":...}.
     static Result<std::unique_ptr<Server>> start(const std::filesystem::path& novaDir);
     ~Server();
     Server(const Server&) = delete;

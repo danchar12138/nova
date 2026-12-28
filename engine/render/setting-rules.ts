@@ -23,7 +23,7 @@ const rays = integer(1, 65535 * 32);
  */
 export const renderGroups = {
     ao: { enabled: flag, radius: positive, intensity: nonnegative, falloff: { ...nonnegative, max: 1 }, slices: integer(1, 4), steps: integer(2, 16) },
-    ssr: { enabled: flag, source: { choices: ["previous", "current"] }, maxDistance: positive, maxSteps: integer(8, 128) },
+    ssr: { enabled: flag, source: { choices: ["previous", "current"] }, maxDistance: positive, maxSteps: integer(8, 128), samples: integer(1, 4) },
     reference: { maxBounces: integer(0, Math.floor(0xfffffffe / 3)), maxRadiance: nonnegative },
     gi: { enabled: flag, cascades: integer(1, 3), spacing: positive, cascadeScale: positive,
         counts: { ...integer(1), length: 3 }, raysPerProbe: rays, tracedRaysPerProbe: rays,

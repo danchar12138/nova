@@ -1964,9 +1964,13 @@ bool fromJs(Ctx& c, v8::Local<v8::Value> v, audio::SourceInfo& out, const std::s
     if (v->IsUndefined()) return true;
     if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
     v8::Local<v8::Object> obj = v.As<v8::Object>();
-    static const char* const known[] = {"playing", "bearing", "elevation", "distance", "attenuation", "occlusion", "gain", "pan"};
+    static const char* const known[] = {"volume", "pitch", "playing", "bearing", "elevation", "distance", "attenuation", "occlusion", "gain", "pan"};
     if (!checkKnownFields(c, obj, known, what)) return false;
     v8::Local<v8::Value> f;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "volume")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.volume, what + ".volume")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "pitch")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.pitch, what + ".pitch")) return false;
     if (!obj->Get(c.context, fromUtf8(c.isolate, "playing")).ToLocal(&f)) return false;
     if (!f->IsUndefined() && !fromJs(c, f, out.playing, what + ".playing")) return false;
     if (!obj->Get(c.context, fromUtf8(c.isolate, "bearing")).ToLocal(&f)) return false;
@@ -1988,6 +1992,8 @@ bool fromJs(Ctx& c, v8::Local<v8::Value> v, audio::SourceInfo& out, const std::s
 
 v8::Local<v8::Value> toJs(Ctx& c, const audio::SourceInfo& v) {
     v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
+    setField(c, obj, "volume", toJs(c, v.volume));
+    setField(c, obj, "pitch", toJs(c, v.pitch));
     setField(c, obj, "playing", toJs(c, v.playing));
     setField(c, obj, "bearing", toJs(c, v.bearing));
     setField(c, obj, "elevation", toJs(c, v.elevation));
@@ -3725,6 +3731,30 @@ void fn_physicsRaycast(const v8::FunctionCallbackInfo<v8::Value>& args) {
     uint32_t a4{};
     if (!fromJs(c, args[4], a4, "physicsRaycast(ignoreBody)")) return;
     auto r = api::physicsRaycast(a0, a1, a2, a3, a4);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_physicsRaycastBodies(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 5) {
+        typeError(c, "physicsRaycastBodies(origin, direction, maxDistance, layerMask, ignoreBody) needs 5 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    std::array<float, 3> a0{};
+    if (!fromJs(c, args[0], a0, "physicsRaycastBodies(origin)")) return;
+    std::array<float, 3> a1{};
+    if (!fromJs(c, args[1], a1, "physicsRaycastBodies(direction)")) return;
+    double a2{};
+    if (!fromJs(c, args[2], a2, "physicsRaycastBodies(maxDistance)")) return;
+    uint32_t a3{};
+    if (!fromJs(c, args[3], a3, "physicsRaycastBodies(layerMask)")) return;
+    uint32_t a4{};
+    if (!fromJs(c, args[4], a4, "physicsRaycastBodies(ignoreBody)")) return;
+    auto r = api::physicsRaycastBodies(a0, a1, a2, a3, a4);
     if (!r) {
         throwResultError(c, r.error());
         return;
@@ -5736,6 +5766,7 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "physicsReadActive"), v8::Function::New(context, fn_physicsReadActive).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "physicsDrainEvents"), v8::Function::New(context, fn_physicsDrainEvents).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "physicsRaycast"), v8::Function::New(context, fn_physicsRaycast).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "physicsRaycastBodies"), v8::Function::New(context, fn_physicsRaycastBodies).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "physicsSweepSphere"), v8::Function::New(context, fn_physicsSweepSphere).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "physicsOverlapSphere"), v8::Function::New(context, fn_physicsOverlapSphere).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "physicsCreateConstraint"), v8::Function::New(context, fn_physicsCreateConstraint).ToLocalChecked()).Check();

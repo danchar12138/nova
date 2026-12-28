@@ -178,6 +178,8 @@ struct Audio::Impl {
     void refresh(Source& s) {
         SourceInfo& i = s.info;
         const PlayDesc& d = s.desc;
+        i.volume = d.volume;
+        i.pitch = d.pitch;
         i.occlusion = s.occlusion;
         if (!d.spatial) {
             i.bearing = i.elevation = i.distance = 0.0f;
@@ -265,6 +267,8 @@ namespace {
 Result<std::unique_ptr<Sound>> makeSound(std::vector<float> samples, uint32_t sampleRate, uint32_t channels, const std::string& name) {
     if (channels == 0 || channels > 8 || sampleRate < 8000 || sampleRate > 384000) return makeError(err::AUDIO_1, std::format("sound '{}': {} channels at {} Hz is not supported", name, channels, sampleRate));
     if (samples.empty() || samples.size() % channels != 0) return makeError(err::AUDIO_1, std::format("sound '{}': {} samples do not fit {} channels", name, samples.size(), channels));
+    if (!std::ranges::all_of(samples, [](float v) { return std::isfinite(v); }))
+        return makeError(err::AUDIO_1, std::format("sound '{}' has nonfinite PCM samples", name));
     auto s = std::make_unique<Sound>();
     s->frames = samples.size() / channels;
     s->pcm = std::make_shared<const std::vector<float>>(std::move(samples));
@@ -341,6 +345,12 @@ Result<double> Audio::soundDuration(uint32_t sound) const {
 Result<uint32_t> Audio::play(const PlayDesc& desc) {
     Impl& d = *impl_;
     if (!d.engineReady) return makeError(err::AUDIO_1, "the audio engine is not running");
+    if (!std::isfinite(desc.volume) || !std::isfinite(desc.pitch) || !std::isfinite(desc.minDistance) ||
+        !std::isfinite(desc.maxDistance) || !std::isfinite(desc.rolloff) || desc.rolloff < 0 ||
+        !std::ranges::all_of(desc.position, [](float v) { return std::isfinite(v); }))
+        return makeError(
+            err::AUDIO_1,
+            std::format("sound {} requires finite playback parameters and nonnegative rolloff", desc.sound));
     auto it = d.sounds.find(desc.sound);
     if (it == d.sounds.end()) return makeError(err::HANDLE_1, std::format("sound {} does not exist", desc.sound));
     Sound& snd = *it->second;
@@ -357,6 +367,8 @@ Result<uint32_t> Audio::play(const PlayDesc& desc) {
     }
     auto src = std::make_unique<Source>();
     src->desc = desc;
+    src->desc.volume = std::max(desc.volume, 0.0f);
+    src->desc.pitch = std::clamp(desc.pitch, 0.1f, 10.0f);
     src->data = snd.pcm;
     ma_audio_buffer_config bc = ma_audio_buffer_config_init(ma_format_f32, snd.channels, snd.frames, snd.pcm->data(), nullptr);
     bc.sampleRate = snd.sampleRate;
@@ -394,24 +406,32 @@ Result<void> Audio::stop(uint32_t source) {
 
 Result<void> Audio::setPosition(uint32_t source, const std::array<float, 3>& position) {
     NOVA_WITH_SOURCE(source);
+    if (!std::ranges::all_of(position, [](float v) { return std::isfinite(v); }))
+        return makeError(err::AUDIO_1, std::format("source {} position must be finite", source));
     s->desc.position = position;
     impl_->apply(*s);
     return {};
 }
 Result<void> Audio::setOcclusion(uint32_t source, float occlusion) {
     NOVA_WITH_SOURCE(source);
+    if (!std::isfinite(occlusion))
+        return makeError(err::AUDIO_1, std::format("source {} occlusion must be finite", source));
     s->occlusion = std::clamp(occlusion, 0.0f, 1.0f);
     impl_->apply(*s);
     return {};
 }
 Result<void> Audio::setVolume(uint32_t source, float volume) {
     NOVA_WITH_SOURCE(source);
+    if (!std::isfinite(volume))
+        return makeError(err::AUDIO_1, std::format("source {} volume must be finite", source));
     s->desc.volume = std::max(volume, 0.0f);
     impl_->apply(*s);
     return {};
 }
 Result<void> Audio::setPitch(uint32_t source, float pitch) {
     NOVA_WITH_SOURCE(source);
+    if (!std::isfinite(pitch))
+        return makeError(err::AUDIO_1, std::format("source {} pitch must be finite", source));
     s->desc.pitch = std::clamp(pitch, 0.1f, 10.0f);
     impl_->apply(*s);
     return {};
@@ -465,6 +485,8 @@ Result<uint32_t> Audio::bus(const std::string& name, uint32_t parent) {
 Result<void> Audio::setBusGain(uint32_t bus, float gain, float rampSeconds) {
     Impl& d = *impl_;
     if (bus >= d.buses.size()) return makeError(err::HANDLE_1, std::format("audio bus {} does not exist", bus));
+    if (!std::isfinite(gain) || !std::isfinite(rampSeconds))
+        return makeError(err::AUDIO_1, "bus gain and ramp time must be finite");
     const ma_uint64 frames = static_cast<ma_uint64>(std::max(rampSeconds, 0.0f) * static_cast<float>(d.rate));
     ma_sound_set_fade_in_pcm_frames(d.buses[bus]->group.get(), -1.0f, std::max(gain, 0.0f), std::max<ma_uint64>(frames, 1));
     return {};
@@ -473,6 +495,9 @@ Result<void> Audio::setBusGain(uint32_t bus, float gain, float rampSeconds) {
 Result<void> Audio::setBusReverb(uint32_t bus, const ReverbDesc& reverb) {
     Impl& d = *impl_;
     if (bus >= d.buses.size()) return makeError(err::HANDLE_1, std::format("audio bus {} does not exist", bus));
+    if (!std::isfinite(reverb.wet) || !std::isfinite(reverb.room) || !std::isfinite(reverb.damping) ||
+        !std::isfinite(reverb.rampSeconds))
+        return makeError(err::AUDIO_1, "reverb parameters must be finite");
     Bus& b = *d.buses[bus];
     if (!b.reverb) {
         if (reverb.wet <= 0.0f) return {};   // nothing to insert yet

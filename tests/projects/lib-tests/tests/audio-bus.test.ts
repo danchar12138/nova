@@ -1,6 +1,6 @@
 // Mixer buses (volume, mute, ducking) and reverb (fixed and zones), checked on the offline mix: no sound card, so every number is reproducible.
 import { describe, expect, it } from "nova/test";
-import { AudioSystem } from "nova";
+import { AudioSystem, Physics } from "nova";
 
 const RATE = 48000;
 const rms = (x: Float32Array, from = 0, to = x.length / 2): number => {
@@ -11,6 +11,44 @@ const rms = (x: Float32Array, from = 0, to = x.length / 2): number => {
 const settle = (audio: AudioSystem): void => { audio.update(); audio.render(RATE / 2); };   // let 20 ms ramps finish
 
 describe("audio buses", () => {
+    it("round trips source parameters and rejects nonfinite changes before mixing", () => {
+        const audio = new AudioSystem({device:false});
+        const tone = audio.createSound(new Float32Array(8192).fill(0.1), RATE, 1);
+        const source = audio.play(tone, { volume: 0.25 });
+        source.volume += 0.25;
+        source.pitch += 0.5;
+        expect(source.volume).toBe(0.5);
+        expect(source.pitch).toBe(1.5);
+        expect(() => { source.volume = NaN; }).toThrow("volume");
+        expect(() => { source.pitch = Infinity; }).toThrow("pitch");
+        expect(() => { audio.volume = NaN; }).toThrow("volume");
+        expect(() => { audio.bus("sfx").volume = NaN; }).toThrow("volume");
+        expect(() => audio.play(tone, { volume: NaN })).toThrow("finite");
+        expect(source.volume).toBe(0.5);
+        expect(audio.render(512).every(Number.isFinite)).toBe(true);
+    });
+    it("shares segment bodies, listener occlusion and the spatial mix", () => {
+        const physics = new Physics({autoStep:false});
+        try {
+            const audio = new AudioSystem({device:false, physics});
+            const wall = physics.addBody({shape:"sphere", motion:"static", radius:0.3, position:[2,0,0]});
+            const second = physics.addBody({shape:"sphere", motion:"static", radius:0.3, position:[4,0,0]});
+            const hits = [...physics.segmentHits([0,0,0], [6,0,0])];
+            expect(hits.length).toBe(2);
+            expect(physics.segmentHits([0,0,0], [6,0,0], {ignore:wall})[0]?.body).toBe(second);
+            expect(physics.segmentHits([0,0,0], [6,0,0], {layerMask:0}).length).toBe(0);
+            expect(hits[0]?.body).toBe(wall);
+            expect(hits[1]?.body).toBe(second);
+            expect(Math.abs(hits[1]!.distance-3.7)).toBeLessThan(0.001);
+            expect(audio.occlusionAt([6,0,0])).toBe(1);
+            expect(audio.occlusionAt([6,0,0],[5,0,0])).toBe(0);
+            const source = audio.play(audio.createSound(new Float32Array(4096), RATE, 1), {position:[3,0,0]});
+            expect(Math.abs(source.info.occlusion-0.6)).toBeLessThan(0.001);
+            audio.occlusionAt = () => 0.25;
+            audio.update();
+            expect(source.info.occlusion).toBe(0.25);
+        } finally { physics.dispose(); }
+    });
     it("copies the selected interleaved float view and preserves its exact offline mix", () => {
         const audio = new AudioSystem({device:false});
         const samples = Float32Array.from({length:4098},(_,i)=>i%2 ? 0.25 : -0.125);

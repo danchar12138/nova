@@ -15,6 +15,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from .contracts import read_json
 from .common import EXIT_CHECK_FAILED, EXIT_ENV, EXIT_ERROR, EXIT_USAGE, REPO, log, summary
 from .engine_run import exe_path, run_engine
 
@@ -100,7 +101,7 @@ def main(args):
         log("build the engine first: nova build")
         return summary("sim", "not-built", EXIT_ENV)
     try:
-        cfg = json.loads((project / "nova.json").read_text(encoding="utf-8"))
+        cfg = read_json(project / 'nova.json')
     except (OSError, ValueError) as exc:
         return summary("sim", "usage-error", EXIT_USAGE, message=str(exc))
     if not isinstance(cfg, dict) or not isinstance(cfg.get("sim", {}), dict):

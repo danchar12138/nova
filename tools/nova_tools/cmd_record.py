@@ -15,6 +15,7 @@ import time
 import wave
 from pathlib import Path
 
+from .contracts import read_json
 from . import media_process, record_audio
 from .assessment import run_coverage, technical_assessment
 
@@ -979,7 +980,7 @@ def capture(rest, destination):
     speed = next((a[6:] for a in passthrough if a.startswith('speed=')), '1')
     probe = 'probe' in opts
     pipeline = opts.get('pipeline', 'auto')
-    config = json.loads((project / 'nova.json').read_text(encoding='utf-8-sig'))
+    config = read_json(project / 'nova.json')
     render = config.get('render') if isinstance(config, dict) else None
     hdr_mode = next((a[4:] for a in passthrough if a.startswith('hdr=')), render.get('hdr') if isinstance(render, dict) else None)
     can_stream = not probe and pipeline == 'auto' and hdr_mode not in ('on', 'pq')

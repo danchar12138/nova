@@ -139,7 +139,7 @@ Result<std::unique_ptr<Server>> Server::start(const std::filesystem::path& novaD
     self->impl_ = std::make_unique<Impl>();
     Impl& d = *self->impl_;
     d.pipe = std::format("\\\\.\\pipe\\nova-{}", GetCurrentProcessId());
-    d.infoFile = novaDir / "ctl.json";
+    d.infoFile = novaDir / std::format("ctl-{}.json", GetCurrentProcessId());
     nlohmann::json info = {{"pipe", d.pipe}, {"pid", GetCurrentProcessId()}};
     std::error_code ec;
     std::filesystem::create_directories(novaDir, ec);

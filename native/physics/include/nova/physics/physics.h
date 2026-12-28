@@ -189,6 +189,8 @@ public:
     std::vector<ContactEvent> drainEvents();
 
     RayHit raycast(const std::array<float, 3>& origin, const std::array<float, 3>& direction, float maxDistance, uint32_t layerMask, uint32_t ignoreBody) const;
+    std::vector<RayHit> raycastBodies(const std::array<float, 3>& origin, const std::array<float, 3>& direction,
+                                      float maxDistance, uint32_t layerMask, uint32_t ignoreBody) const;
     RayHit sweepSphere(const std::array<float, 3>& origin, const std::array<float, 3>& direction, float maxDistance, float radius, uint32_t layerMask, uint32_t ignoreBody) const;
     std::vector<uint32_t> overlapSphere(const std::array<float, 3>& center, float radius, uint32_t layerMask) const;
 

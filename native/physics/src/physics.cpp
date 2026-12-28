@@ -44,6 +44,7 @@
 #include <format>
 #include <mutex>
 #include <thread>
+#include <unordered_set>
 
 #include "nova/core/clock.h"
 #include "nova/core/log.h"
@@ -530,6 +531,15 @@ struct World::Impl : public ContactListener, public PhysicsStepListener {
         bodies.remove(handle);
     }
 
+    RayHit rayHit(const RRayCast& ray, const RayCastResult& best, Vec3 dir, float maxDistance) const {
+        const RVec3 point = ray.GetPointOnRay(best.mFraction);
+        Vec3 normal = Vec3::sAxisY();
+        BodyLockRead lock(system.GetBodyLockInterfaceNoLock(), best.mBodyID);
+        if (lock.Succeeded())
+            normal = lock.GetBody().GetWorldSpaceSurfaceNormal(best.mSubShapeID2, point);
+        return makeHit(best.mBodyID, best.mSubShapeID2, best.mFraction * maxDistance, point, normal, dir);
+    }
+
     RayHit makeHit(const BodyID id, SubShapeID face, float distance, RVec3 point, Vec3 normal, Vec3 dir) const {
         RayHit h;
         h.hit = true;
@@ -847,12 +857,29 @@ RayHit World::raycast(const std::array<float, 3>& origin, const std::array<float
     RayCastResult result;
     const BodyRec* ign = d.rec(ignoreBody);
     if (!d.system.GetNarrowPhaseQuery().CastRay(ray, result, DefaultBroadPhaseLayerFilter(d.objVsBp, 0), MaskFilter(layerMask), QueryBodyFilter(ign ? ign->id : BodyID()))) return {};
-    const RayCastResult& best = result;
-    const RVec3 point = ray.GetPointOnRay(best.mFraction);
-    Vec3 normal = Vec3::sAxisY();
-    BodyLockRead lock(d.system.GetBodyLockInterfaceNoLock(), best.mBodyID);
-    if (lock.Succeeded()) normal = lock.GetBody().GetWorldSpaceSurfaceNormal(best.mSubShapeID2, point);
-    return d.makeHit(best.mBodyID, best.mSubShapeID2, best.mFraction * maxDistance, point, normal, dir);
+    return d.rayHit(ray, result, dir, maxDistance);
+}
+
+std::vector<RayHit> World::raycastBodies(const std::array<float, 3>& origin, const std::array<float, 3>& direction,
+                                         float maxDistance, uint32_t layerMask, uint32_t ignoreBody) const {
+    const Impl& d = *impl_;
+    Vec3 dir = toVec(direction);
+    if (!(dir.LengthSq() > 1.0e-12f) || !(maxDistance > 0.0f))
+        return {};
+    dir = dir.Normalized();
+    RRayCast ray(RVec3(origin[0], origin[1], origin[2]), dir * maxDistance);
+    const BodyRec* ign = d.rec(ignoreBody);
+    AllHitCollisionCollector<CastRayCollector> hits;
+    d.system.GetNarrowPhaseQuery().CastRay(ray, RayCastSettings{}, hits, DefaultBroadPhaseLayerFilter(d.objVsBp, 0),
+                                           MaskFilter(layerMask), QueryBodyFilter(ign ? ign->id : BodyID()));
+    hits.Sort();
+    std::vector<RayHit> out;
+    std::unordered_set<uint32_t> seen;
+    for (const auto& hit : hits.mHits) {
+        if (seen.insert(hit.mBodyID.GetIndexAndSequenceNumber()).second)
+            out.push_back(d.rayHit(ray, hit, dir, maxDistance));
+    }
+    return out;
 }
 
 RayHit World::sweepSphere(const std::array<float, 3>& origin, const std::array<float, 3>& direction, float maxDistance, float radius, uint32_t layerMask, uint32_t ignoreBody) const {

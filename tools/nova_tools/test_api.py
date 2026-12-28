@@ -571,6 +571,7 @@ class SourceEvidenceTests(unittest.TestCase):
             path.write_text(json.dumps(data), encoding='utf-16')
             client = connect.return_value
             client.call.return_value = {}
+            client.pipe = "test-pipe"
             with redirect_stdout(io.StringIO()):
                 self.assertEqual(cmd_ctl.main(SimpleNamespace(rest=['state.restore', 'snapshot=@' + str(path)])), 0)
             client.call.assert_called_once_with('state.restore', {'snapshot': data['value']})

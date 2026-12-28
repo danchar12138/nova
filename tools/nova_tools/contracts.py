@@ -11,8 +11,10 @@ class UsageError(ValueError):
     pass
 
 
-def read_json(path):
-    return json.loads(path.read_text(encoding='utf-8-sig'))
+def read_json(path, *, with_text=False):
+    text = path.read_text(encoding='utf-8-sig')
+    value = json.loads(text)
+    return (text, value) if with_text else value
 
 
 class Parser(argparse.ArgumentParser):

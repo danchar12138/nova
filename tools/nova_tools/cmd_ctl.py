@@ -6,7 +6,7 @@
     nova ctl set render.mode=pt render.debug=normal     (shorthand for param.set; `nova ctl param.list` shows the names)
     nova ctl list
 
-The project directory is where the game was started (the pipe name is in <project>/.nova/ctl.json); it defaults to the
+The project directory is where the game was started (the pipe name is in <project>/.nova/ctl-<pid>.json); it defaults to the
 current directory. The answer is the last stdout line: {"nova":"ctl","result":"ok","method":...,"value":...}.
 """
 
@@ -25,7 +25,7 @@ def command_parser():
     p = Parser(prog='nova ctl', description='Offline list or live control. Use nova ctl METHOD -h for the fields.')
     target = p.add_mutually_exclusive_group()
     target.add_argument('--project', default='.')
-    target.add_argument('--pipe')
+    target.add_argument('--pipe', help='Select the named pipe printed for a specific instance when several are running')
     p.add_argument('method', nargs='?', default='list')
     p.add_argument('params', nargs='*', metavar='key=value')
     return p
@@ -122,4 +122,4 @@ def main(args):
         return summary("ctl", "error", EXIT_ERROR, method=method, error=str(e), code=e.nv_code, rpc_code=e.code)
     if method in ("graphics.get", "scene.render") and value is None:
         return summary("ctl", "unavailable", EXIT_ERROR, method=method, message="no presented frame")
-    return summary("ctl", "ok", 0, method=method, value=value)
+    return summary("ctl", "ok", 0, method=method, value=value, pipe=client.pipe)

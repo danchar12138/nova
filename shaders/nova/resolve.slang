@@ -623,33 +623,46 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
     if (ssrPossible() && reflection.a == 0.0 && s.roughness < 0.65 && p.env[0].ssr != kInvalid)
     {
         ByteAddressBuffer table = rawBuffer(p.env[0].ssr);
-        SsrHit hit = ssrReflectionHit(table, f, position, geometricNormal, s.normal, viewDir, s.roughness, id.xy);
-        if (hit.weight > 0.0 && (p.flags & 32768u) != 0)
+        // Integrate the visible GGX lobe with deterministic strata. Misses retain their share of
+        // environment lighting. No pixel hash or frame phase to crawl across the surface.
+        uint rays = s.roughness > 0.04 ? table.Load((kSsrMaxLevels + 8) * 4) : 1u;
+        float4 integral = 0;
+        [loop]
+        for (uint ray = 0; ray < rays; ++ray)
         {
-            // The opaque color and Hi-Z are in the same projection. Use the actual hit texel,
-            // avoiding interpolation across silhouettes and a second application of jitter.
-            float2 uv = (floor(hit.pixel) + 0.5) * f.screen.zw;
-            float4 clip = float4(uv * float2(2,-2) + float2(-1,1), hit.depth, 1.0);
-            reflection = sampleSsr(table, f.screen.xy, hit, clip, float2(0,0)).color;
-        }
-        else if (hit.weight > 0.0)
-        {
-            // Motion is still being written by this dispatch. The immutable visibility layer matches Hi-Z.
-#ifdef NOVA_COVERAGE
-            uint2 key = loadCoverageID(p.coverage[p.coverage[0].count - 1], uint2(hit.pixel));
-#else
-            uint2 key = p.visibility.Load(int3(uint2(hit.pixel), 0));
-#endif
-            if (key.x != 0)
+            float radius2 = rays == 1 ? 0.0 : (rays == 4 ? ((ray & 1u) == 0 ? 0.25 : 0.75) : 0.5);
+            float2 stratum = float2(radius2, (float(ray) + 0.5) / float(rays));
+            float4 sampleHit = 0;
+            SsrHit hit = ssrReflectionHit(table, f, position, geometricNormal, s.normal, viewDir, s.roughness, stratum);
+            if (hit.weight > 0.0 && (p.flags & 32768u) != 0)
             {
-                SurfaceTriangle tri = surfaceTriangle(key, f, ssrNdc(hit, f.screen.xy), p.instances, p.env[0].virtualGeometry);
-                float4 c0 = previousClip(tri, f, tri.previous0);
-                float4 c1 = previousClip(tri, f, tri.previous1);
-                float4 c2 = previousClip(tri, f, tri.previous2);
-                float4 pc = c0 * tri.bary.lambda.x + c1 * tri.bary.lambda.y + c2 * tri.bary.lambda.z;
-                reflection = sampleSsr(table, f.screen.xy, hit, pc, ssrDepthSlope(c0, c1, c2, f.screen.xy)).color;
+                // The opaque color and Hi-Z are in the same projection. Use the actual hit texel,
+                // avoiding interpolation across silhouettes and a second application of jitter.
+                float2 uv = (floor(hit.pixel) + 0.5) * f.screen.zw;
+                float4 clip = float4(uv * float2(2,-2) + float2(-1,1), hit.depth, 1.0);
+                sampleHit = sampleSsr(table, f.screen.xy, hit, clip, float2(0,0)).color;
             }
+            else if (hit.weight > 0.0)
+            {
+                // Motion is still being written by this dispatch. The immutable visibility layer matches Hi-Z.
+#ifdef NOVA_COVERAGE
+                uint2 key = loadCoverageID(p.coverage[p.coverage[0].count - 1], uint2(hit.pixel));
+#else
+                uint2 key = p.visibility.Load(int3(uint2(hit.pixel), 0));
+#endif
+                if (key.x != 0)
+                {
+                    SurfaceTriangle tri = surfaceTriangle(key, f, ssrNdc(hit, f.screen.xy), p.instances, p.env[0].virtualGeometry);
+                    float4 c0 = previousClip(tri, f, tri.previous0);
+                    float4 c1 = previousClip(tri, f, tri.previous1);
+                    float4 c2 = previousClip(tri, f, tri.previous2);
+                    float4 pc = c0 * tri.bary.lambda.x + c1 * tri.bary.lambda.y + c2 * tri.bary.lambda.z;
+                    sampleHit = sampleSsr(table, f.screen.xy, hit, pc, ssrDepthSlope(c0, c1, c2, f.screen.xy)).color;
+                }
+            }
+            integral += float4(sampleHit.rgb * sampleHit.a, sampleHit.a);
         }
+        reflection = float4(integral.rgb / max(integral.a, 1e-6), integral.a / float(rays));
         reflection.a *= 1.0 - smoothstep(0.5, 0.65, s.roughness);
     }
     LightingResources res;

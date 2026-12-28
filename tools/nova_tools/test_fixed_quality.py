@@ -14,6 +14,29 @@ from .engine_run import EngineStartError
 
 
 class FixedQuality(unittest.TestCase):
+    def test_instances_are_unambiguous_and_ignore_stale_files(self):
+        with tempfile.TemporaryDirectory() as root, patch('os.listdir', return_value=['nova-12', 'nova-13']):
+            folder = Path(root) / '.nova'
+            folder.mkdir()
+            for pid in (12, 13, 14):
+                (folder / f'ctl-{pid}.json').write_text(json.dumps(dict(pid=pid, pipe=rf'\\.\pipe\nova-{pid}')))
+            with self.assertRaisesRegex(CtlError, 'Multiple instances'):
+                CtlClient.pipe_for_project(root)
+            self.assertEqual(CtlClient.pipe_for_project(root, 12), r'\\.\pipe\nova-12')
+            (folder / 'ctl-13.json').unlink()
+            self.assertEqual(CtlClient.pipe_for_project(root), r'\\.\pipe\nova-12')
+
+    def test_bom_preserves_config_and_check_locations(self):
+        from .contracts import read_json
+        from .cmd_check import check_nova_json
+        with tempfile.TemporaryDirectory() as root:
+            project = Path(root)
+            (project / 'main.ts').touch()
+            path = project / 'nova.json'
+            path.write_text('{"entry":"main.ts"}', encoding='utf-8-sig')
+            self.assertEqual(read_json(path), {'entry':'main.ts'})
+            self.assertEqual(check_nova_json(project), [])
+
     def test_dead_child_stops_before_pipe_lookup(self):
         child = SimpleNamespace(poll=lambda: 4, returncode=4)
         with patch.object(CtlClient, "pipe_for_project") as lookup, self.assertRaises(CtlError):

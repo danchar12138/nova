@@ -26,10 +26,26 @@ class CtlClient:
         self._handle = None
 
     @staticmethod
-    def pipe_for_project(project):
-        info = Path(project) / ".nova" / "ctl.json"
-        data = json.loads(info.read_text(encoding="utf-8"))
-        return data["pipe"]
+    def pipe_for_project(project, pid=None):
+        folder = Path(project) / '.nova'
+        entries = [folder / f'ctl-{pid}.json'] if pid else folder.glob('ctl-*.json')
+        live = set(os.listdir('\\\\.\\pipe\\')) if os.name == 'nt' else None
+        matches = []
+        for info in entries:
+            try:
+                data = json.loads(info.read_text(encoding='utf8'))
+                child = data['pid']
+                name = f'nova-{child}'
+                if (type(child) is int and child > 0 and info.name == f'ctl-{child}.json'
+                        and data['pipe'] == rf'\\.\pipe\{name}' and (live is None or name in live)):
+                    matches.append(data['pipe'])
+            except (OSError, ValueError, TypeError, KeyError):
+                continue
+        if len(matches) > 1:
+            raise CtlError(-1, 'Multiple instances. Select nova ctl --pipe PIPE METHOD from ' + ', '.join(sorted(matches)))
+        if not matches:
+            raise ValueError('no live control pipe')
+        return matches[0]
 
     @classmethod
     def connect_project(cls, project, timeout=30.0, wait=15.0, process=None):
@@ -40,13 +56,13 @@ class CtlClient:
             try:
                 if process is not None and process.poll() is not None:
                     raise CtlError(-1, f"engine exited before opening ctl (exit {process.returncode})")
-                pipe = cls.pipe_for_project(project)
+                pipe = cls.pipe_for_project(project, process.pid if process is not None else None)
                 if process is not None and pipe != rf"\\.\pipe\nova-{process.pid}":
                     raise ValueError("waiting for this run's ctl pipe")
                 client = cls(pipe, timeout)
                 client.open()
                 return client
-            except (OSError, ValueError, KeyError) as e:  # not started yet, or a stale ctl.json
+            except (OSError, ValueError, KeyError) as e:  # not started yet, or a stale instance file
                 last = e
                 time.sleep(0.05)
         raise CtlError(-1, f"cannot connect to the engine of {project}: {last}")
