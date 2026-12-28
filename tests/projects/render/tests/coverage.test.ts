@@ -1131,6 +1131,50 @@ it("accumulation view > traced hair and skin retain radiance across exposure, bl
     }
 });
 
+it("exact graphics > hybrid sun preserves overlapping penumbrae when the dominant edge changes", async () => {
+    if (!SceneAccel.supported) return;
+    const r = view(), scene = new Scene(), camera = new PerspectiveCamera(8,1,.01,20);
+    r.mode = "hybrid"; r.resize(99,99); r.antialiasing = "none";
+    r.rayTracedReflections = r.rayTracedGi = r.ssr.enabled = false;
+    r.rayTracedShadows = true;
+    const receiver = new Mesh(new PlaneGeometry(2,2),new MeshPhysicalMaterial({roughness:1,specularIntensity:0}));
+    const caster = new MeshBasicMaterial({side:DoubleSide});
+    const near = new Mesh(new PlaneGeometry(2,2),caster), far = new Mesh(new PlaneGeometry(2,2),caster);
+    const sun = new DirectionalLight(0xffffff,Math.PI);
+    receiver.receiveShadow = near.castShadow = far.castShadow = near.rayOnly = far.rayOnly = sun.castShadow = true;
+    sun.position.z = 2; camera.position.z = 3; sun.angularSize = .1;
+    far.position.set(1.04,0,3); scene.add(receiver,near,far,sun);
+    // Each parallel edge clips the same solar disc. The stricter angular limit wins.
+    // The circular segment approximation neglects the <0.4% projection distortion at 0.05 rad.
+    const step = 6 * Math.tan(4*Math.PI/180) / 99;
+    try {
+        for (const offset of [0,.06]) {
+            near.position.set(1+offset,0,1);
+            const expected = Array.from({length:99},(_,x) => {
+                const p = (x-49)*step;
+                const u = Math.max(-1,Math.min(1,Math.min(offset-p,(.04-p)/3)/Math.tan(.05)));
+                return (Math.acos(-u)+u*Math.sqrt(1-u*u))/Math.PI;
+            });
+            let error = 0, variation = 0, count = 0, previous: Float32Array | undefined;
+            for (let frame=0;frame<24;frame++) {
+                r.render(scene,camera);
+                const rgb = (await r.sceneColor.readFloats("rgb")).pixels;
+                if (frame<11) continue;
+                if (previous) for (let y=18;y<81;y++) for (let x=18;x<81;x++) {
+                    const i = 3*(y*99+x);
+                    error += Math.abs(rgb[i]!-expected[x]!);
+                    variation += Math.abs(rgb[i]!-previous[i]!);
+                    count++;
+                }
+                previous = rgb;
+            }
+            console.log(JSON.stringify({offset, error:error/count, variation:variation/count}));
+            expect(error/count).toBeLessThan(.028);
+            expect(variation/count).toBeLessThan(.032);
+        }
+    } finally { r.dispose(); }
+});
+
 it("exact graphics > hybrid sun reconstructs a disc edge, releases moving blockers and resets history", async () => {
     if (!SceneAccel.supported) return;
     const r = view(), scene = new Scene(), camera = new PerspectiveCamera(8,1,.01,20);

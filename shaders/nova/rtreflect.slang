@@ -447,10 +447,23 @@ float traceSunShadowSample(RtScene sc, float3 position, float3 geometricNormal, 
     float halfSin = sin(0.5 * f.sunDirection.w);
     float3 t, bt;
     orthonormalBasis(axis, t, bt);
-    float oneMinusCos = nextFloat(rng) * (2.0 * halfSin * halfSin);
+    float2 u;
+    u.x = nextFloat(rng);
+    u.y = nextFloat(rng);
+    if (reconstruct)
+    {
+        // A jittered lattice in solid angle and azimuth. Spatial increments minimize
+        // low-frequency error over rotated disc cuts. Advance both coordinates each
+        // frame, in fixed point so the sequence does not freeze at large frame indices.
+        uint2 phase = pixel.x * uint2(0x88a7ec04u, 0xc2339c51u)
+                    + pixel.y * uint2(0x593bc48bu, 0x74489babu)
+                    + f.frameIndex * uint2(0x626b327du, 0xe85fb3ebu) + pcgHash(projection);
+        u = frac(float2(phase >> 8u) / 16777216.0 + (u - 0.5) * 0.08);
+    }
+    float oneMinusCos = u.x * (2.0 * halfSin * halfSin);
     float cosT = 1.0 - oneMinusCos;
     float sinT = sqrt(max(0.0, oneMinusCos * (2.0 - oneMinusCos)));
-    float phi = 2.0 * kPi * nextFloat(rng);
+    float phi = 2.0 * kPi * u.y;
     float3 l = normalize(t * (sinT * cos(phi)) + bt * (sinT * sin(phi)) + axis * cosT);
     if (dot(l, geometricNormal) <= 0.0)
         return 0.0;

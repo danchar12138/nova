@@ -729,7 +729,10 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
         if (separateSun)
         {
             hybridUav(hy, kHybridPenumbra)[id.xy] = float4(penumbra, 0, 0, 0);
-            hybridUav(hy, kHybridSun)[id.xy] = float4(hs.sun * mapVisibility, 0);
+            float clipW = abs(mul(f.viewProj, float4(position, 1)).w);
+            float radius = penumbra * abs(f.proj[1][1]) * (0.5 * f.screen.y) / max(clipW, 1e-6);
+            float guide = penumbra == 65504.0 ? -1.0 : min(radius, 32.0);
+            hybridUav(hy, kHybridSun)[id.xy] = float4(hs.sun * mapVisibility, guide);
         }
         if (causticMapPossible() && hs.diffuseAlbedo.x + hs.diffuseAlbedo.y + hs.diffuseAlbedo.z > 1e-4)
         {

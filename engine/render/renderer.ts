@@ -598,6 +598,8 @@ export class Renderer {
     /** Last hybrid SIGMA input before reconstruction, null when inactive. Borrow until next render or resize.
      * R16F metres, half the nearest accepted caster distance times tan(solar angular radius), capped at 32768.
      * 65504 means sky or no guide, zero includes back-facing receivers. Excludes cascaded map occluders.
+     * Hybrid lighting corrects overlapping broad penumbrae with a depth-gated 9x9 visibility residual after SIGMA.
+     * The original guide remains unfiltered here. Inspect sceneColor for the resulting light.
      * @example
      * const radii = await renderer.sunPenumbra?.readFloats();
      * @effect 读取太阳阴影降噪前的半影半径，检查最近遮挡距离如何影响软阴影过渡。Inspect the sun shadow penumbra radius from the nearest occluder before SIGMA reconstruction.
