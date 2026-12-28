@@ -259,6 +259,7 @@ type PackedEntry = { gpu: GpuGeometry; layout: number; channels: number[]; index
 
 // Fixed operations on a geometry cache. A different edit pattern must not require a new recording.
 const geometryPipelines = {
+    cutout: { file: "nova/cutout.slang", name: "nova cutout positions" },
     scatter: { file: "nova/scatter.slang", name: "nova geometry patches" },
     gather: { file: "nova/position_history.slang", name: "nova position history" },
     extract: { file: "nova/vertex_channels.slang", name: "nova vertex channels" },
@@ -437,6 +438,17 @@ export class GpuGeometryCache {
             if (vertices.byteLength <= 8 * 1024 * 1024) this.xyzReadback = vertices;
         } else if (vertices.byteLength <= 32 * 1024 * 1024) this.vertexReadback = vertices;
         if (indices && indices.byteLength <= 16 * 1024 * 1024) this.indexReadback = indices;
+    }
+
+    /** @internal Transform immutable triangle bounds into the current pose before BLAS build or refit. */
+    projectCutout(source: GpuGeometry, output: GpuGeometry, first: number, end: number): void {
+        const pipeline = this.geometryPipeline("cutout");
+        const limit = pipeline.threadGroup[0]*65535, triangles = output.indexCount/3;
+        for (let base = first; base < end; base += limit) {
+            pipeline.dispatchThreads({ vertices:source.vertices, indices:source.indices, output:output.vertices.uav, base, end, triangles },
+                [Math.min(limit,end-base)]);
+        }
+        this.geometryPipeline("touch").dispatch({buffer:output.vertices},[1]);
     }
 
     private gatherPositions(vertices: GpuBuffer, history: GpuBuffer, ranges: Range[], cpuEdit = true): void {

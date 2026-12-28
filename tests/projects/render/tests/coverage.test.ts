@@ -1,4 +1,4 @@
-import { AmbientLight, Atmosphere, BufferAttribute, BufferUsage, Color, CoverageSamples, DataTexture, DirectionalLight, DoubleSide, HairMaterial, InstancedMesh, MeshPhysicalMaterial, SceneAccel, ScreenSpaceReflections, SkinMaterial, Mesh, MeshBasicMaterial, MeshStandardMaterial, PointLight,
+import { AmbientLight, Atmosphere, BakedGeometry, DeformedGeometry, SkinnedMesh, BufferGeometry, BufferAttribute, BufferUsage, Color, CoverageSamples, DataTexture, DirectionalLight, DoubleSide, HairMaterial, InstancedMesh, MeshPhysicalMaterial, SceneAccel, ScreenSpaceReflections, SkinMaterial, Mesh, MeshBasicMaterial, MeshStandardMaterial, PointLight,
     type GpuTexture, type PostContext, PostEffect, OrthographicCamera, PerspectiveCamera, PlaneGeometry, Renderer, Scene, SpatialResolve, TextureUsage,
     createBuffer, createComputePipeline, createTexture } from "nova";
 import { expect, it } from "nova/test";
@@ -1169,10 +1169,12 @@ it("exact graphics > ray cutouts preserve hard shadow coverage, share inputs and
         expect(r.graphicsSnapshot()!.rayCutoutBytes).toBe(0);
         expect(await sample(true)).toEqual(full);
         expect(r.graphicsSnapshot()!.rayCutoutBytes).toBe(120);
-        expect(r.graphicsSnapshot()!.rayCutoutUploadBytes).toBe(120);
+        expect(r.graphicsSnapshot()!.rayCutoutUploadBytes).toBe(48);
+        expect(r.graphicsSnapshot()!.rayCutoutUpdatedTriangles).toBe(2);
         a.position.x = .1;
         const moved = await sample(true);
         expect(r.graphicsSnapshot()!.rayCutoutUploadBytes).toBe(0);
+        expect(r.graphicsSnapshot()!.rayCutoutUpdatedTriangles).toBe(0);
         const movedAgain = await sample(true);
         expect(movedAgain.filter((x,i)=>x!==moved[i]).length).toBe(0);
         const movedFull = await sample(false);
@@ -1191,7 +1193,10 @@ it("exact graphics > ray cutouts preserve hard shadow coverage, share inputs and
         positions.array[0] = positions.array[0]! + .05;
         positions.markUpdated(0);
         const edited = await sample(true);
-        expect(r.graphicsSnapshot()!.rayCutoutUploadBytes).toBe(120);
+        expect(r.graphicsSnapshot()!.rayCutoutUploadBytes).toBe(0);
+        expect(r.graphicsSnapshot()!.rayCutoutUpdatedTriangles).toBe(2);
+        expect(r.accelStats.blasRefits).toBe(1);
+        expect(r.accelStats.blasBuilds).toBe(0);
         expect(edited).toEqual(await sample(false));
         map.repeat = [2,1]; map.offset = [0,0]; material.needsUpdate = true;
         const tile = await sample(true);
@@ -1211,5 +1216,102 @@ it("exact graphics > ray cutouts preserve hard shadow coverage, share inputs and
         expect(r.graphicsSnapshot()!.rayCutoutBytes).toBe(0);
         expect(solid).toEqual(await sample(false));
         expect(solid.filter(x=>x===0).length).toBeGreaterThan(full.filter(x=>x===0).length);
+    } finally { r.dispose(); }
+});
+
+it("exact graphics > ray cutouts follow independent GPU poses and hold without rebuilding", async () => {
+    if (!SceneAccel.supported) return;
+    const r = view(), scene = new Scene(), camera = new PerspectiveCamera(20,1,.01,20);
+    r.mode = "hybrid"; r.resize(64,64); r.antialiasing = "none";
+    r.rayTracedReflections = r.rayTracedGi = r.ssr.enabled = false;
+    r.rayTracedShadows = true;
+    const bytes = new Uint8Array(64*64*4);
+    for (let y=14;y<50;y++) for (let x=22;x<39;x++) bytes[(y*64+x)*4+3]=255;
+    const map = new DataTexture(bytes,64,64);
+    map.channel = 1;
+    const material = new MeshBasicMaterial({map,alphaTest:.5,side:DoubleSide});
+    const vertices = new Float32Array(64), deltas = new Float32Array(32);
+    for (let i=0;i<4;i++) {
+        const x=i%2, y=i>>1;
+        vertices.set([x-.5,y-.5,0,0,0,1,0,0,1,0,0,1,x,y],16*i);
+        deltas[8*i]=.25;
+    }
+    const base = new BakedGeometry(vertices,Uint32Array.of(0,1,2,1,3,2),[-.5,-.5,0],[.5,.5,0]);
+    const make = (weights:number[]) => new SkinnedMesh(new DeformedGeometry(base,{weights,deltas,count:1,node:-1}),material,null,null);
+    const weights = [0], a = make(weights), b = make([-1]);
+    const sun = new DirectionalLight(0xffffff,Math.PI);
+    const ground = new Mesh(new PlaneGeometry(2,2),new MeshPhysicalMaterial({color:0xffffff,roughness:1,specularIntensity:0}));
+    ground.receiveShadow = sun.castShadow = a.castShadow = a.rayOnly = b.castShadow = b.rayOnly = true;
+    a.position.z = b.position.z = 1; sun.position.z = 2; camera.position.z = 3;
+    sun.angularSize = 0; scene.add(a,b,sun,ground);
+    const sample = async () => {
+        r.render(scene,camera);
+        return (await linearSceneRgb(r)).filter((_,i) => i%3 === 0).map(x => x>.5 ? 1 : 0);
+    };
+    try {
+        const first = await sample();
+        expect(r.graphicsSnapshot()!.rayCutoutUpdatedTriangles).toBe(4);
+        expect(r.graphicsSnapshot()!.rayCutoutBytes).toBe(240);
+        expect(Object.keys(base.attributes)).toEqual([]);
+        weights[0]=1;
+        const moved = await sample();
+        expect(r.graphicsSnapshot()!.rayCutoutUpdatedTriangles).toBe(2);
+        expect(r.graphicsSnapshot()!.rayCutoutUploadBytes).toBe(0);
+        expect(r.accelStats.blasRefits).toBe(1);
+        expect(moved.filter((x,i)=>x!==first[i]).length).toBeGreaterThan(150);
+        expect(await sample()).toEqual(moved);
+        expect(r.graphicsSnapshot()!.rayCutoutUpdatedTriangles).toBe(0);
+        expect(r.accelStats.blasRefits).toBe(0);
+        a.trimRayCutouts = b.trimRayCutouts = false;
+        expect(await sample()).toEqual(moved);
+        weights[0]=0;
+        expect(await sample()).toEqual(first);
+    } finally { r.dispose(); a.deformedGeometry.dispose(); b.deformedGeometry.dispose(); }
+});
+
+it("exact graphics > sparse ray cutouts update distant index ranges and keep other triangles", async () => {
+    if (!SceneAccel.supported) return;
+    const r = view(), scene = new Scene(), camera = new PerspectiveCamera(20,1,.01,20);
+    r.mode = "hybrid"; r.resize(64,64); r.antialiasing = "none";
+    r.rayTracedReflections = r.rayTracedGi = r.ssr.enabled = false;
+    r.rayTracedShadows = true;
+    const bytes = new Uint8Array(64*64*4);
+    for (let y=10;y<54;y++) for (let x=15;x<43;x++) bytes[(y*64+x)*4+3]=255;
+    const map = new DataTexture(bytes,64,64), g = new BufferGeometry();
+    const xyz:number[] = [], uv:number[] = [], index:number[] = [];
+    for(let i=0;i<64;i++) {
+        const x = i===19 ? -.25 : i===59 ? .25 : i+2;
+        xyz.push(x-.2,-.3,0, x+.2,-.3,0, x-.2,.3,0, x+.2,.3,0);
+        uv.push(0,0,1,0,0,1,1,1);
+    }
+    // First and second halves of every quad are 64 primitives apart.
+    for(let i=0;i<256;i+=4) index.push(i,i+1,i+2);
+    for(let i=0;i<256;i+=4) index.push(i+2,i+1,i+3);
+    const pos = new BufferAttribute(Float32Array.from(xyz),3);
+    g.setAttribute("position",pos).setAttribute("uv",new BufferAttribute(Float32Array.from(uv),2)).setIndex(index);
+    const mask = new Mesh(g,new MeshBasicMaterial({map,alphaTest:.5,side:DoubleSide}));
+    const sun = new DirectionalLight(0xffffff,Math.PI);
+    const ground = new Mesh(new PlaneGeometry(2,2),new MeshPhysicalMaterial({color:0xffffff,roughness:1,specularIntensity:0}));
+    ground.receiveShadow = sun.castShadow = mask.castShadow = mask.rayOnly = true;
+    mask.position.z = 1; sun.position.z = 2; camera.position.z = 3;
+    sun.angularSize = 0; scene.add(mask,sun,ground);
+    const sample = async () => {
+        r.render(scene,camera);
+        return (await linearSceneRgb(r)).filter((_,i) => i%3 === 0).map(x => x>.5 ? 1 : 0);
+    };
+    try {
+        let prev = await sample();
+        for (const i of [19,59]) {
+            for (let j=4*i;j<4*i+4;j++) pos.array[j*3+1]=pos.array[j*3+1]!+.13;
+            pos.markUpdated(4*i,4);
+            const next = await sample();
+            expect(next.filter((x,j)=>x!==prev[j]).length).toBeGreaterThan(70);
+            expect(r.graphicsSnapshot()!.rayCutoutUpdatedTriangles).toBe(80);
+            expect(r.graphicsSnapshot()!.rayCutoutUploadBytes).toBe(0);
+            expect(r.accelStats.blasRefits).toBe(1);
+            prev = next;
+        }
+        mask.trimRayCutouts=false;
+        expect(await sample()).toEqual(prev);
     } finally { r.dispose(); }
 });

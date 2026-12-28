@@ -1,10 +1,12 @@
 import { BufferUsage, createBuffer } from "../gpu";
-import { attributeValue, geometryLayoutVersion, type BufferGeometry } from "../scene/geometry";
+import { attributeValue, collectEdits, geometryLayoutVersion, type BufferAttribute, type BufferGeometry } from "../scene/geometry";
 import { MeshBasicMaterial, MeshStandardMaterial } from "../scene/material";
 import type { Mesh } from "../scene/mesh";
 import type { Texture } from "../scene/texture";
 import { isVirtualTexture } from "../scene/virtualtexture";
-import type { GpuGeometry } from "./gpuscene";
+import type { BakedGeometry } from "../assets/gltf";
+import type { DeformedGeometry } from "../anim";
+import type { GpuGeometry, GpuGeometryCache } from "./gpuscene";
 
 // Only the built-in level-zero alpha test in rtscene is eligible. Keep all nonzero
 // texels (regardless of cutoff or vertex modulation) and a bilinear safety margin.
@@ -30,19 +32,22 @@ function support(t: Texture): Bounds | null {
 // bounds every possible accepted hit from below. Subtracting the three minima
 // leaves a similar triangle, preserving primitive order, winding and source data.
 function compact(g: BufferGeometry, t: Texture, box: Bounds): GpuGeometry | null {
-    const position = g.attributes.position, uv = g.attributes[t.channel ? "uv1" : "uv"];
-    const n = g.indexCount;
-    if (!position || !uv || uv.itemSize !== 2 || uv.count !== position.count || n % 3 || !n) return null;
-    const indices = g.index?.array, vertices = new Float32Array(n*4);
-    const u = [0,0,0], v = [0,0,0], ids = [0,0,0], lower = [0,0,0];
+    const packed = "isBakedGeometry" in g ? g as BakedGeometry : null;
+    const uv = g.attributes[t.channel ? "uv1" : "uv"];
+    const n = g.indexCount, count = g.vertexCount;
+    if ((!packed && (!uv || uv.itemSize !== 2 || uv.count !== count)) || n % 3 || !n) return null;
+    const indices = packed?.bakedIndices ?? g.index?.array, bounds = new Float32Array(n);
+    const offset = t.channel ? 12 : 6;
+    const u = [0,0,0], v = [0,0,0], lower = [0,0,0];
     const c = Math.cos(t.rotation), s = Math.sin(t.rotation);
     let saved = 0;
     for (let i = 0; i < n; i += 3) {
         let inside = true;
         for (let j = 0; j < 3; j++) {
-            const id = ids[j] = indices ? indices[i+j]! : i+j;
-            if (!Number.isInteger(id) || id < 0 || id >= position.count) return null;
-            const x = attributeValue(uv,id*2)*t.repeat[0], y = attributeValue(uv,id*2+1)*t.repeat[1];
+            const id = indices ? indices[i+j]! : i+j;
+            if (!Number.isInteger(id) || id < 0 || id >= count) return null;
+            const x = (packed ? packed.bakedVertices[id*16+offset]! : attributeValue(uv!,id*2))*t.repeat[0];
+            const y = (packed ? packed.bakedVertices[id*16+offset+1]! : attributeValue(uv!,id*2+1))*t.repeat[1];
             const a = u[j] = c*x-s*y+t.offset[0], b = v[j] = s*x+c*y+t.offset[1];
             inside &&= a >= 0 && b >= 0 && a <= 1 && b <= 1;
         }
@@ -61,42 +66,74 @@ function compact(g: BufferGeometry, t: Texture, box: Bounds): GpuGeometry | null
             if (scale < .01) { lower.fill(0); scale = 1; }
         }
         saved += 1-scale*scale;
-        for (let j = 0; j < 3; j++) vertices[n*3+i+j] = lower[j]!;
-        for (let k = 0; k < 3; k++) {
-            const p = position.array;
-            const shift = lower[0]!*p[ids[0]!*3+k]! + lower[1]!*p[ids[1]!*3+k]! + lower[2]!*p[ids[2]!*3+k]!;
-            for (let j = 0; j < 3; j++) vertices[(i+j)*3+k] = shift + scale*p[ids[j]!*3+k]!;
-        }
+        bounds.set(lower,i);
     }
     if (saved < n/3*.1) return null;
     const usage = BufferUsage.AccelInput | BufferUsage.Storage | BufferUsage.CopyDst;
-    const vb = createBuffer({size:vertices.byteLength, usage, name:"cutout positions and barycentric bounds"});
+    const vb = createBuffer({size:n*16, usage, name:"cutout positions and barycentric bounds"});
     try {
-        vb.write(vertices);
+        vb.write(bounds,n*12);
         const ib = createBuffer({size:n*4, usage, name:"cutout indices"});
         try {
             const sequential = new Uint32Array(n);
             for (let i = 0; i < n; i++) sequential[i] = i;
             ib.write(sequential);
-            return {vertices:vb,indices:ib,indexCount:n,vertexCount:n,version:g.version,rayPositionStride:12};
+            return {vertices:vb,indices:ib,indexCount:n,vertexCount:n,version:g.version,rayPositionStride:12,positionRevision:0};
         } catch (e) { ib.dispose(); throw e; }
     } catch (e) { vb.dispose(); throw e; }
+}
+
+// A conservative triangle interval for each 64-vertex block costs eight bytes.
+// Only build it on the first sparse edit. Arbitrary index order remains valid.
+class PositionEdits {
+    private intervals?: Uint32Array;
+    private version = -1;
+    constructor(private readonly positions: BufferAttribute, private readonly indices?: BufferAttribute) {}
+    range(count: number): [number,number] {
+        const edits: {start:number; end:number}[] = [];
+        const previous = this.version;
+        this.version = this.positions.version;
+        if (previous < 0 || !collectEdits(this.positions,previous,edits,true) || !edits.length) return [0,count];
+        const start = edits[0]!.start, end = edits.at(-1)!.end;
+        if (!this.indices) return [Math.floor(start/3),Math.ceil(end/3)];
+        if (end-start >= this.positions.count/2) return [0,count];
+        if (!this.intervals) {
+            const spans = new Uint32Array(Math.ceil(this.positions.count/64)*2);
+            for (let i = 0; i < spans.length; i += 2) spans[i] = count;
+            for (let i = 0; i < count*3; i++) {
+                const k = (this.indices.array[i]! >>> 6)*2, tri = Math.floor(i/3);
+                if (spans[k] === count) spans[k] = tri;
+                spans[k+1] = tri+1;
+            }
+            this.intervals = spans;
+        }
+        let first = count, last = 0;
+        for (let i = start >>> 6; i <= ((end-1) >>> 6); i++) {
+            first = Math.min(first,this.intervals[2*i]!);
+            last = Math.max(last,this.intervals[2*i+1]!);
+        }
+        return [first,last];
+    }
 }
 
 /** @internal Per-view acceleration inputs. The visible and reference mesh stay untouched. */
 export class CutoutCache {
     private bounds = new WeakMap<Texture,{version:number; box:Bounds|null}>();
     private entries = new Map<string,{geo:GpuGeometry|null; live:boolean}>();
+    private edits = new WeakMap<GpuGeometry,PositionEdits>();
+    private poses = new WeakMap<GpuGeometry,{vertices:GpuGeometry["vertices"]; revision:number|undefined}>();
+    triangles = 0;
     bytes = 0;
     uploads = 0;
     begin(): void {
-        this.uploads = 0;
+        this.uploads = this.triangles = 0;
         for (const entry of this.entries.values()) entry.live = false;
     }
     get(mesh: Mesh): GpuGeometry | null {
-        const m = mesh.material, g = mesh.geometry;
+        const m = mesh.material, shape = mesh.geometry;
+        const g = "isDeformedGeometry" in shape ? (shape as DeformedGeometry).source : shape;
         if (!(m.alphaTest > 0) || !mesh.trimRayCutouts || !mesh.traced || mesh.rayProxy || m.transparent || m.stochasticAlbedo ||
-            !(m instanceof MeshStandardMaterial || m instanceof MeshBasicMaterial) || "gpuGeometry" in g || "isBakedGeometry" in g || "isSkinnedMesh" in mesh) return null;
+            !(m instanceof MeshStandardMaterial || m instanceof MeshBasicMaterial) || "gpuGeometry" in g) return null;
         const t = m.map;
         if (!t || isVirtualTexture(t) || t.format !== "rgba8" || !t.data || t.gpuSource || Math.abs(t.rotation) > 7 ||
             Math.max(Math.abs(t.repeat[0]),Math.abs(t.repeat[1]),Math.abs(t.offset[0]),Math.abs(t.offset[1])) > 8) return null;
@@ -106,20 +143,38 @@ export class CutoutCache {
             this.bounds.set(t,bounds);
         }
         if (!bounds.box) return null;
-        // Normal, tangent and colour edits keep their original shader streams. Only
-        // edits to the position, selected UV and triangle indices change the bounds.
+        // UV bounds survive pose and position edits. Separate posed objects may
+        // use the same bind mesh but must never share their output positions.
         const uv = g.attributes[t.channel ? "uv1" : "uv"];
-        const source = `${g.id}/${geometryLayoutVersion(g)}/${g.index?.version}/${g.attributes.position?.version}/${uv?.version}`;
+        const source = "isBakedGeometry" in g ? `${shape.id}/${g.version}` : `${shape.id}/${geometryLayoutVersion(g)}/${g.index?.version}/${uv?.version}`;
         const key = `${source}/${t.id}/${t.version}/${t.channel}/${t.rotation}/${t.repeat}/${t.offset}`;
         let entry = this.entries.get(key);
         if (!entry) {
             const geo = compact(g,t,bounds.box);
             entry = {geo,live:true};
             this.entries.set(key,entry);
-            if (geo) { this.bytes += geo.indexCount*20; this.uploads += geo.indexCount*20; }
+            if (geo) {
+                this.bytes += geo.indexCount*20;
+                this.uploads += geo.indexCount*8;
+                if (shape === g && !("isBakedGeometry" in g))
+                    this.edits.set(geo,new PositionEdits(g.attributes.position!,g.index ?? undefined));
+            }
         }
         entry.live = true;
         return entry.geo;
+    }
+    // Consume the current packed positions only when a ray pass actually runs.
+    // Shared instances and held animation poses need no additional dispatch.
+    update(cache: GpuGeometryCache, source: GpuGeometry, output: GpuGeometry): void {
+        const pose = this.poses.get(output);
+        if (pose?.vertices === source.vertices && pose.revision === source.positionRevision) return;
+        const [first,end] = this.edits.get(output)?.range(output.indexCount/3) ?? [0,output.indexCount/3];
+        if (first < end) {
+            cache.projectCutout(source,output,first,end);
+            output.positionRevision = (output.positionRevision ?? 0)+1;
+            this.triangles += end-first;
+        }
+        this.poses.set(output,{vertices:source.vertices,revision:source.positionRevision});
     }
     sweep(): void {
         for (const [key,entry] of this.entries) if (!entry.live) {

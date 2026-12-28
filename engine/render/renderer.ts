@@ -1423,6 +1423,8 @@ export class Renderer {
             rayCutoutBytes: this.cutouts.bytes,
             /** New cutout input bytes uploaded this frame, separate from geometryUploadBytes. */
             rayCutoutUploadBytes: this.cutouts.uploads,
+            /** Triangles projected on the GPU this frame for initial builds or changed poses. Shared instances count once. */
+            rayCutoutUpdatedTriangles: this.cutouts.triangles,
             /** Interval metadata for geometry and motion, additional to geometryUploadBytes. */
             geometryRangeUploadBytes,
             /** GPU positions written for CPU mesh motion, including initialization. */
@@ -2708,7 +2710,7 @@ export class Renderer {
         this.dfgBuilt = true;
     }
 
-    /** What the last ray update executed. The first local position patch builds an updatable BLAS.
+    /** What the last ray update executed. Tightened cutouts support refitting immediately. For other static meshes the first local position patch builds an updatable BLAS.
      * Further position patches refit it while GPU buffers and indices stay stable. Shading-only
      * patches keep both structures. See {@link BufferAttribute.markUpdated} and {@link Renderer.graphicsSnapshot}. */
     get accelStats(): { tlas: "none" | "update" | "build"; blasBuilds: number; blasRefits: number; skipped: number } {
@@ -2717,6 +2719,9 @@ export class Renderer {
 
     private updateAccel(): void {
         const reference = this.modeName === "reference";   // the reference traces everything (untraced foliage included)
+        if (this.cutouts.bytes) {
+            for (const slot of this.slots) if (slot.rayGeo) this.cutouts.update(this.resources,slot.geo,slot.rayGeo);
+        }
         if (this.refMeshesStamp !== this.accelChanges) {
             this.refMeshes = this.slots.map((slot) => ({ start: slot.start, count: slot.count, geo: slot.rayGeo ?? slot.geo, opaque: slot.opaque, caster: slot.caster, traced: reference || slot.traced, cullBack: slot.cullBack }));
             this.refMeshesStamp = this.accelChanges;

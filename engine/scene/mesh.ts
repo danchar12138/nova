@@ -49,10 +49,11 @@ export class Mesh extends Object3D {
     rayProxy = false;
     /** Automatically tighten playable ray triangles around a static RGBA8 alpha mask. Keeps original
      * raster geometry, primitive IDs and attributes. Disable to compare full geometry or avoid the
-     * extra 60 bytes per triangle and rebuild on position, UV, index or mask edits. Triangles outside
-     * the transformed unit tile stay intact. Ray traversal order and edge rounding can differ.
-     * Check {@link Renderer.sceneSnapshot} and {@link GraphicsSnapshot.rayCutoutBytes}.
-     * @effect 减少植被和透明裁剪面片的无效光追相交。变形、压缩贴图或无法界定的输入使用原几何。 */
+     * extra 60 bytes per triangle. Position and pose changes refit on the GPU. UV, index or mask edits
+     * rebuild the bounds. Triangles outside the transformed unit tile stay intact.
+     * Ray traversal order and edge rounding can differ. Sparse indexed edits cache 8 CPU bytes per 64 vertices.
+     * Check {@link Renderer.sceneSnapshot}, {@link GraphicsSnapshot.rayCutoutBytes} and {@link GraphicsSnapshot.rayCutoutUpdatedTriangles}.
+     * @effect 减少植被和透明裁剪面片的无效光追相交。蒙皮与变形跟随当前姿态，压缩贴图或无法界定的输入使用原几何。 */
     trimRayCutouts = true;
     /**
      * For an untraced shadow caster (`traced = false`): its shadow in the ray traced sun comes from a ray proxy that is in the structure, so the shadow map
