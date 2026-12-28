@@ -599,6 +599,7 @@ function shadeSurface(g: BufferGeometry, creases: Creases, quad: boolean, author
  * Returns a new mesh. Adjacent triangles share topology by vertexId or index, never by coordinates.
  * By default use triangle normals. Set source:"corners" to average existing normals instead, preserving
  * analytic profiles such as {@link EditableMesh.bevelFace}. Crease angles always use geometry.
+ * To round the silhouette itself use {@link EditableMesh.bevelEdges} before smoothing.
  * Split render vertices at explicit crease pairs and angles >= creaseAngle radians. Requires a manifold
  * triangle fan per vertex. Rebuilds tangents if present. Keeps triangle order and polygon groups.
  * @example const shaded = smoothNormals(solid.toGeometry(), {creaseAngle:Math.PI/4});

@@ -103,6 +103,14 @@ it("skin field > cold packed meshes enter each modeling operation without a mate
     check(displaceGeometry(source(),{height:{data:Uint8Array.of(255),width:1,height:1},scale:0.1,maxEdge:0.5}));
 });
 
+it("skin field > spherical junctions preserve affine weights across strip seams", () => {
+    const solid = EditableMesh.fromGeometry(bind(new BoxGeometry(2,2,2)),{polygons:true});
+    solid.bevelEdges("all",.3,6,"round");
+    const g = solid.toGeometry({requireUvArea:true});
+    check(g);
+    expect(EditableMesh.fromGeometry(g,{polygons:true}).isClosed).toBe(true);
+});
+
 it("skin field > rounded strips preserve joint weights across normal and material seams", () => {
     const solid = EditableMesh.fromGeometry(bind(new BoxGeometry(2,2,2)),{polygons:true});
     const ring = solid.bevelFace(4,.1,.2,5);

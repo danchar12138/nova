@@ -1,4 +1,4 @@
-import { BufferAttribute, BufferGeometry, EditableMesh, Physics, Vector3 } from "nova";
+import { BoxGeometry, BufferAttribute, BufferGeometry, EditableMesh, Physics, Vector3 } from "nova";
 import { describe, expect, it } from "nova/test";
 
 function prism(scale = 1) {
@@ -38,6 +38,65 @@ function measure(mesh: EditableMesh) {
 }
 
 describe("selected edge bevel",()=>{
+    it("selects control edges once and rejects unsupported junctions without editing",()=>{
+        const m = EditableMesh.fromGeometry(new BoxGeometry(2,3,4),{polygons:true});
+        m.setMaterial([0],7);
+        const ids = m.bevelEdges("all",.15,5,"round");
+        expect(ids.length).toBe(12*5+8*25);
+        expect(measure(m)>23).toBe(true);
+        expect(ids.slice(60).filter(id=>m.face(id).materialId===7).length).toBe(4*25);
+        const other = prism(), before = measure(other);
+        expect(()=>other.bevelEdges("all",.2,4,"round")).toThrow("perpendicular");
+        expect(()=>other.bevelEdges("all",.2,70000,"round")).toThrow("uint32");
+        expect(()=>other.bevelEdges([[0,1]],.2,4,"round")).toThrow("three selected");
+        expect(measure(other)).toBe(before);
+    });
+
+    it("accepts rotated float32 controls and keeps the spherical UV chart regular",()=>{
+        for (const i of [1,7,13]) {
+            const g = new BoxGeometry(1,2,3).rotateX(.11*i).rotateY(.53*i);
+            const m = EditableMesh.fromGeometry(g,{polygons:true});
+            const ids = m.bevelEdges("all",.12,7,"round");
+            const mesh = m.toGeometry({requireUvArea:true}), {uv,position,faceId} = mesh.attributes;
+            const index = mesh.index!.array;
+            for (let j=0;j<index.length;j+=3) {
+                const a=index[j], b=index[j+1], c=index[j+2];
+                if (faceId.getX(a)<ids[12*7]) continue;
+                const area = Math.abs((uv.getX(b)-uv.getX(a))*(uv.getY(c)-uv.getY(a))-
+                    (uv.getX(c)-uv.getX(a))*(uv.getY(b)-uv.getY(a)));
+                const p = (v:number)=>new Vector3().fromBufferAttribute(position,v);
+                const ratio = area/p(b).sub(p(a)).cross(p(c).sub(p(a))).length();
+                expect(ratio>.55 && ratio<1.001).toBe(true);
+            }
+            expect(measure(m)>5.8).toBe(true);
+        }
+    });
+
+    it("shares analytic spherical junctions with every strip, in either direction",()=>{
+        for (const scale of [1e-4,1,1e4]) for (const n of [2,3,6,9]) {
+            const m = EditableMesh.extrude([[0,0],[4*scale,0],[4*scale,3*scale],[0,3*scale]],2*scale);
+            const edges: [number,number][] = [];
+            for (let i=0;i<6;i++) {
+                const ring = m.face(i).rings[0];
+                ring.forEach((a,k)=>{const b = ring[(k+1)%ring.length]; if (a<b) edges.push(n%2 ? [a,b] : [b,a]);});
+            }
+            const ids = m.bevelEdges(edges,.4*scale,n,"round");
+            expect(ids.length).toBe(12*n+8*n*n);
+            const volume = measure(m)/scale**3;
+            const r = .4, a = 4-2*r, b = 3-2*r, c = 2-2*r;
+            const exact = a*b*c+2*r*(a*b+b*c+c*a)+Math.PI*r*r*(a+b+c)+4*Math.PI*r**3/3;
+            expect(Math.abs(volume-exact) < 2/n**2).toBe(true);
+            const g = m.toGeometry(), {position,normal} = g.attributes;
+            for (let i=0;i<g.vertexCount;i++) {
+                const p = new Vector3().fromBufferAttribute(position,i).multiplyScalar(1/scale);
+                const center = new Vector3(p.x<2?r:4-r,p.y<1.5?r:3-r,p.z<1?r:2-r);
+                const d = p.sub(center);
+                expect(d.length()).toBeCloseTo(r,5);
+                expect(d.normalize().distanceTo(new Vector3().fromBufferAttribute(normal,i)) < 1e-5).toBe(true);
+            }
+        }
+    });
+
     it("trims two connected edges of a trapezoid, counting the shared corner once",()=>{
         for (const scale of [.001,1,1000]) {
             const m = prism(scale).setMaterial([0],17), [a,b,,d] = m.face(0).rings[0];
