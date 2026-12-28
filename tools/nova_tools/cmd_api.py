@@ -95,9 +95,17 @@ def command_rows():
                 yield dict(name=path + '.' + key[2:], kind='option', summary=rule['description'],
                            signature=key, source=origin, lookup_args=route)
 
+def control_rows():
+    from .contracts import CONTROL, help_args, native_fields
+    for method, spec in native_fields(CONTROL).items():
+        yield dict(name='ctl.' + method, kind='control', summary=spec['description'], source=CONTROL,
+                   readOnly=spec.get('readOnly') is True, signature=json.dumps(spec['fields'], ensure_ascii=False),
+                   lookup_args=help_args('ctl', method))
+
+
 def discovery_rows():
     from .cli import RUNTIME, handler, runtime_binding, runtime_options
-    from .contracts import CONTROL, RUN, help_args, native_fields, project_fields, project_source
+    from .contracts import RUN, help_args, project_fields, project_source
     from .cmd_docs import error_catalog
     for code, entry in error_catalog(REPO).items():
         yield dict(name=code, kind='error', summary=entry['message'], hint=entry['hint'],
@@ -121,9 +129,7 @@ def discovery_rows():
                        signature=f'{key}={domain}', lookup_args=help_args(command, key),
                        qualified_only=not custom and command != 'run',
                        source=f'tools/nova_tools/cmd_{command}.py' if key in module.EXTRA else RUN)
-    for method, spec in native_fields(CONTROL).items():
-        yield dict(name='ctl.' + method, kind='control', summary=spec['description'], source=CONTROL,
-                   signature=json.dumps(spec['fields'], ensure_ascii=False), lookup_args=help_args('ctl', method))
+    yield from control_rows()
     for section, fields in project_fields().items():
         for key, rule in fields.items():
             if 'removed' in rule:
@@ -173,6 +179,8 @@ def typescript_lookup(query, **options):
         from .api_discovery import search_plan
         options['discovery'] = list(discovery_rows())
         options['plans'] = [search_plan(q.strip()) for q in queries]
+    elif query and not options.get('outline'):
+        options['controls'] = list(control_rows())
     payload = json.dumps({**options, "query": query, "batchLimit": BATCH_LIMIT,
                           "entry": str((library / "index.ts").resolve()),
                           "tsconfig": str((REPO / "engine" / "tsconfig.base.json").resolve()),
@@ -201,7 +209,7 @@ def command_parser():
     p.add_argument('--json', action='store_true', help='JSON is already the default')
     p.add_argument('words', nargs='*', metavar='QUERY')
     p.add_argument('--all', action='store_true', help='full generated capability and tool map with static project uses')
-    p.add_argument('--project', metavar='DIR', help='project to include, defaults to cwd or paired project')
+    p.add_argument('--project', metavar='DIR', help='include static use sites for the map, query or task. Defaults to cwd or paired project')
     p.add_argument('--members', metavar='SYMBOL', help='page through direct members, including inherited API')
     p.add_argument('--source', action='store_true', help='include implementation and available live execution evidence')
     p.add_argument('--task', type=Path, metavar='FILE', help='discover capabilities from a UTF-8 task file')
@@ -248,17 +256,23 @@ def main(args):
             options.setdefault('limit', 5)
             options.update(search=True, outcomes=True)
         elif task is not None or evaluation is not None or natural:
-            if wide or options or project is not None:
-                raise UsageError('task discovery takes QUERY or --task FILE without map or pagination options')
+            if wide or options or (evaluation is not None and project is not None):
+                raise UsageError('use QUERY or --task FILE with optional --project DIR, or --evaluate JSON alone')
             from .api_discovery import discover_content, evaluate
             if evaluation is not None:
                 result = evaluate(evaluation, typescript_lookup)
-            elif task is not None:
-                result = discover_task(task)
             else:
-                if not query:
+                from functools import partial
+                from .api_sources import source_project
+                from .api_discovery import discover
+                directory = source_project(project)
+                resolve = partial(typescript_lookup, project=str(directory)) if directory else typescript_lookup
+                if task is not None:
+                    result = discover(Path(task), resolve)
+                elif query:
+                    result = discover_content(query.encode('utf-8'), '<inline>', resolve)
+                else:
                     raise UsageError('expected nonempty task text')
-                result = discover_content(query.encode('utf-8'), '<inline>', typescript_lookup)
             return summary('api', result.pop('status', 'ok'), 0, **result)
         elif not options and (wide or not words or project is not None):
             if len(words) > BATCH_LIMIT:

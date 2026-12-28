@@ -68,6 +68,9 @@ function create(rows, wordsOf, locationOf) {
                     if (links.length === 4) break;
                 }
                 if (!links.length || (spans.length > 1 && span === query && links.length < 2)) continue;
+                // A short fragment needs two independent literal anchors. Keep weak noun-only
+                // searches on their normal declaration path.
+                if (chinese && query.length < 8 && covered.length && links.filter(l=>l.word === l.term).length < 2) continue;
                 // Ordinary API summaries need corroboration. A noun or a boilerplate
                 // phrase by itself says nothing about the requested change.
                 if (!row.effect && links.length < 2 && row.kind !== 'option') continue;

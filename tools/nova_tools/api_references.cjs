@@ -115,4 +115,32 @@ function usage(index, rows, names, all) {
         uses_engine_entry:index.imported, syntax_errors:index.syntaxErrors, total:active.length,
         sites:selected, omitted:active.length-selected.length};
 }
-module.exports = {index,select,usage};
+// Match inherited declarations by compiler coordinates. A constructor is a useful
+// inspection site for an implicit default, never evidence that the member was set.
+function bindCandidates(index, rows) {
+    const byName = new Map(), constructors = new Map();
+    const identity = r => key(r.source,r.line,r.column);
+    const site = (row, role) => row && index.uses[identity(row)]?.examples.find(e => !e.rank && (!role || e.role === role));
+    for (const row of rows) {
+        byName.set(row.name,row);
+        if (row.kind !== 'ClassDeclaration') continue;
+        const use = site(row,'new');
+        if (use) constructors.set(row.name,use);
+    }
+    const owners = new Map();
+    for (const row of rows) {
+        const owner = row.name.split('.')[0];
+        if (constructors.has(owner) && row.kind === 'PropertyDeclaration' && !owners.has(identity(row))) owners.set(identity(row),owner);
+    }
+    return hit => {
+        const row = byName.get(hit.name);
+        if (!row || row.source !== hit.source) return;
+        const owner = owners.get(identity(row));
+        const direct = site(row);
+        const use = direct || constructors.get(owner);
+        if (!use) return;
+        hit.project_site = {path:use.path, line:use.line, role:use.role};
+        if (!direct) hit.project_site.owner_only = owner;
+    };
+}
+module.exports = {index,select,usage,bindCandidates};

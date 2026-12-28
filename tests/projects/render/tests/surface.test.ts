@@ -209,6 +209,17 @@ it("standalone stages > specular footprint follows normal edits and keeps shared
         expect(broad).toBeGreaterThan(.2);
         expect(r.graphicsSnapshot()!.normalVarianceMaterials).toBe(1);
         expect(r.graphicsSnapshot()!.specularAAMaterials).toBe(1);
+        const binding = () => (r.sceneSnapshot().meshes as {submitted: {materialId:number, primary:string, specularAA:boolean, normalVariance:boolean}}[])[0]!.submitted;
+        expect(binding().materialId).toBe(m.id);
+        expect(binding().primary).toBe("visibility");
+        expect(binding().normalVariance).toBe(true);
+        m.specularAA=false;
+        expect(binding().specularAA).toBe(true);
+        m.needsUpdate=true;
+        expect(await sample()).toBeCloseTo(.06,3);
+        expect(binding().specularAA).toBe(false);
+        expect(binding().normalVariance).toBe(false);
+        m.specularAA=true;
         m.normalScale.set(0,0); m.needsUpdate=true;
         expect(await sample()).toBeCloseTo(.06,3);
         m.normalScale.set(1,1); m.needsUpdate=true;
@@ -235,6 +246,10 @@ it("standalone stages > specular footprint filters independent coat normals in v
     async function peak(aa:boolean) {
         m.specularAA=aa; m.needsUpdate=true; r.render(scene,camera);
         expect(r.graphicsSnapshot()!.normalVarianceMaterials).toBe(aa ? 1 : 0);
+        const row=(r.sceneSnapshot().meshes as {submitted:{primary:string, coatNormalVariance:boolean, normalVariance:boolean}}[])[0]!.submitted;
+        expect(row.primary).toBe(m.transparent ? "forward" : "visibility");
+        expect(row.coatNormalVariance).toBe(aa);
+        expect(row.normalVariance).toBe(false);
         return (await r.sceneColor.readFloats("rgb")).pixels[3*(32*65+32)]!;
     }
     try {

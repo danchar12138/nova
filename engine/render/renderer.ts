@@ -60,7 +60,7 @@ import { VirtualTextureSystem } from "./vtex";
 import { bindParams, type ParamBinding } from "../debug";
 import { PerspectiveCamera } from "../scene/camera";
 import {
-    growBuffer, worldSphere, FRAME_DATA_FLOATS, type GpuGeometry, type VertexSelection, GpuSceneResources, INSTANCE_FLOATS, LIGHT_FLOATS, MATERIAL_FLAGS, MATERIAL_FLOATS, MATERIAL_PER_SAMPLE, isRefractive, packInstance,
+    growBuffer, worldSphere, FRAME_DATA_FLOATS, type GpuGeometry, type VertexSelection, GpuSceneResources, INSTANCE_FLOATS, LIGHT_FLOATS, MATERIAL_FLAGS, MATERIAL_FLOATS, MATERIAL_PER_SAMPLE, MATERIAL_SPECULAR_AA, isRefractive, packInstance,
 } from "./gpuscene";
 
 /** Pass through exposed scene colour (SDR clamps to [0,1]). */
@@ -716,6 +716,7 @@ export class Renderer {
     private readonly sampleRequests = new Set<Material>();
     private readonly sampleMaterialIds = new Set<number>();
     private materialFlags = new Uint32Array(0);
+    private normalFilters = new Uint8Array(0);
     private shifts: [number, number][] | null = null;
     private readonly sampleProjection = new Matrix4();
     private readonly sampleView = new Matrix4();
@@ -1269,6 +1270,9 @@ export class Renderer {
 
     /** Inspect current objects of the last packed mesh list. `imageAxes` samples triangle zero only.
      * `rayCutout` identifies packed meshes using tightened acceleration inputs. See {@link Mesh.trimRayCutouts}.
+     * `submitted` reads the last GPU table by material ID. Compare `specularAA` and base/coat variance
+     * bindings with current material properties. Binding alone does not prove visibility or pixel contribution.
+     * Ray hits use authored roughness. Live via {@link ctl.scene.render}.
      * Attributes list materialized arrays. Optional `audit` scans source triangles once per geometry on this page.
      * @example console.log(renderer.sceneSnapshot(0, 20));
      */
@@ -1278,12 +1282,19 @@ export class Renderer {
         }
         if (typeof audit !== "boolean") throw new NovaError("NV-RENDER-0001", "expected boolean audit");
         const reports = new Map<number, GeometryAudit>();
-        return { total: this.lastDrawables.length, offset, meshes: this.lastDrawables.slice(offset, offset + limit).map((mesh, i) => {
+        return { frame: this.info.frame, total: this.lastDrawables.length, offset, meshes: this.lastDrawables.slice(offset, offset + limit).map((mesh, i) => {
             const slot = this.slots[offset + i]!, mat = mesh.material;
+            const flags = this.materialFlags[slot.materialIndex]!, modes = this.normalFilters[slot.materialIndex]!;
+            const submitted = {
+                materialId: slot.materialId,
+                primary: this.lastGraphics?.reference ? "reference" : slot.forward ? "forward" : (slot.flags & 32) ? "visibility" : "none",
+                specularAA: !!(flags & MATERIAL_SPECULAR_AA), normalVariance: !!(modes & 3), coatNormalVariance: !!(modes & 12),
+                perSample: !!(flags & MATERIAL_PER_SAMPLE),
+            };
             if (audit && !reports.has(mesh.geometry.id)) reports.set(mesh.geometry.id, auditGeometry(mesh.geometry));
             return { ...(audit ? { audit: reports.get(mesh.geometry.id) } : {}),
                 id: mesh.id, name: mesh.name, geometry: mesh.geometry.id, attributes: Object.keys(mesh.geometry.attributes), imageAxes: this.imageAxes(mesh),
-                material: inspectMaterialSupport(mat), textures: Object.keys(mat).filter(key => /^(map|.*Map)$/.test(key) && !!Reflect.get(mat, key)),
+                submitted, material: inspectMaterialSupport(mat), textures: Object.keys(mat).filter(key => /^(map|.*Map)$/.test(key) && !!Reflect.get(mat, key)),
                 transparent: mat.transparent, alphaTest: mat.alphaTest, castShadow: slot.caster, rayOnly: mesh.rayOnly,
                 rayCutout: !!slot.rayGeo, rayEligible: this.lastGraphics?.reference === true || slot.traced, instanceStart: slot.start, instances: slot.count };
         }) };
@@ -2097,6 +2108,7 @@ export class Renderer {
             this.layoutChanges++;
             this.materialBuffer = table.materials;
             this.materialFlags = table.flags;
+            this.normalFilters = table.normalFilters;
             this.materialSignature = signature;
         } else if (hadOverrides || this.sampleMaterialIds.size || this.reflectionBindings.size) {
             // View-local changes need only a flags word. No material repack, instance edits or acceleration rebuild.

@@ -61,6 +61,9 @@ export function isRefractive(material: Material): boolean {
 export const MATERIAL_FLOATS = 136;
 /** @internal Word offset of MaterialData.flags, shared with sparse renderer updates. */
 export const MATERIAL_FLAGS = 16;
+/** @internal Same primary filtering bit as kMatSpecularAA in nova.common. */
+export const MATERIAL_SPECULAR_AA = 1 << 13;
+const NORMAL_FILTER_MODES = 135;
 /** @internal Bit read only during coverage resolve. */
 export const MATERIAL_PER_SAMPLE = 1 << 11;
 /**
@@ -783,6 +786,7 @@ export class GpuSceneResources extends GpuGeometryCache {
         const programs = rayPrograms(list);
         const data = new Float32Array(Math.max(1, list.length) * MATERIAL_FLOATS);
         const words = new Uint32Array(data.buffer), packedFlags = new Uint32Array(list.length);
+        const normalFilters = new Uint8Array(list.length);
         this.specularAAMaterials = this.normalVarianceMaterials = 0;
         this.materialImages.clear();
         this.hasVirtualSlots = this.hasAntiTile = false;
@@ -790,15 +794,16 @@ export class GpuSceneResources extends GpuGeometryCache {
             this.packMaterial(m, data, words, i, m instanceof SlangMaterial && m.raySurface ? programs.tags.get(m.raySurface.entry) : 0);
             const word = i * MATERIAL_FLOATS + MATERIAL_FLAGS;
             packedFlags[i] = words[word] = flags ? flags(m, words[word]!) : words[word]!;
-            if (packedFlags[i]! & (1 << 13)) ++this.specularAAMaterials;
-            if (words[i * MATERIAL_FLOATS + 135]) ++this.normalVarianceMaterials;
+            if (packedFlags[i]! & MATERIAL_SPECULAR_AA) ++this.specularAAMaterials;
+            normalFilters[i] = words[i * MATERIAL_FLOATS + NORMAL_FILTER_MODES]!;
+            if (normalFilters[i]) ++this.normalVarianceMaterials;
         });
         this.table = growBuffer(this.table, data.byteLength, "nova materials", MATERIAL_FLOATS * 4);
         this.table.sampledTextures = [...this.materialImages];
         this.table.write(data);
         this.materialIndex.clear();
         list.forEach((m, i) => this.materialIndex.set(m.id, i));
-        return { materials: this.table, count: list.length, flags: packedFlags, rayDefines: programs.defines };
+        return { materials: this.table, count: list.length, flags: packedFlags, normalFilters, rayDefines: programs.defines };
     }
 
     /** Upload an explicit list of casters or depth surfaces. Includes every submitted instance regardless of
@@ -1071,10 +1076,10 @@ export class GpuSceneResources extends GpuGeometryCache {
         }
         if (material.transparent) flags |= 1;
         if (material.vertexColors) flags |= 4;
-        if ((material instanceof MeshStandardMaterial || material instanceof OpenPBRMaterial) && material.specularAA) flags |= 1 << 13;
-        const baseFilter = flags & (1 << 13) ? normalFootprintMode(slots[TEX_NORMAL]) : 0;
-        const coatFilter = (flags & (1 << 13)) && material instanceof MeshPhysicalMaterial ? normalFootprintMode(material.clearcoatNormalMap) : 0;
-        outU[f + 135] = baseFilter | (coatFilter << 2);
+        if ((material instanceof MeshStandardMaterial || material instanceof OpenPBRMaterial) && material.specularAA) flags |= MATERIAL_SPECULAR_AA;
+        const baseFilter = flags & MATERIAL_SPECULAR_AA ? normalFootprintMode(slots[TEX_NORMAL]) : 0;
+        const coatFilter = (flags & MATERIAL_SPECULAR_AA) && material instanceof MeshPhysicalMaterial ? normalFootprintMode(material.clearcoatNormalMap) : 0;
+        outU[f + NORMAL_FILTER_MODES] = baseFilter | (coatFilter << 2);
         if (material.vertexAlpha) flags |= 512;   // kMatVertexAlpha
         if (material instanceof MeshPhysicalMaterial) {
             const coat = material.clearcoatNormalMap;

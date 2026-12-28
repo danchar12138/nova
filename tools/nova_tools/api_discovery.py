@@ -208,6 +208,8 @@ OBSERVERS = {'physics': 'DebugView.physics', 'anim': 'DebugView.skeleton', 'nav'
 
 
 def observer(row):
+    if row.get('observe'):
+        return row['observe']
     if row.get('kind') == 'error':
         return 'ctl.log.tail'
     if row.get('kind') == 'setting':
@@ -223,7 +225,7 @@ def observer(row):
 
 
 def candidate(row):
-    result = {k: row[k] for k in ('name', 'source', 'line', 'lookup_args', 'signature', 'summary', 'example', 'hint', 'via', 'terms', 'similarity', 'test_site', 'static_calls') if row.get(k)}
+    result = {k: row[k] for k in ('name', 'source', 'line', 'lookup_args', 'signature', 'summary', 'example', 'hint', 'via', 'terms', 'similarity', 'test_site', 'static_calls', 'project_site') if row.get(k)}
     if row.get('via') and row.get('alignment'):
         result['alignment'] = row['alignment']
     result['availability'] = availability(row)
@@ -276,14 +278,17 @@ def discover_content(data, origin, lookup, *, preview=False):
         return dict(result, status='no-match')
     merged = {}
     resolve_tasks([(pieces, result, merged)], lookup)
-    roots = list(dict.fromkeys(hit['name'].split('.')[0] for item in result['items']
+    # Keep the actionable member when the effect matched a property inherited by multiple classes.
+    entries = list(dict.fromkeys(hit['name'] if item.get('via') == 'effect' else hit['name'].split('.')[0] for item in result['items']
                               for hit in item.get('implementation',[]) if hit.get('availability') == 'declared'
                               and hit.get('source','').startswith('engine/')))
-    if roots:
-        result['next']['expand'] = ['api',*roots[:5]]
+    if entries:
+        result['next']['expand'] = ['api',*entries[:5]]
     # This is a lexical coverage check, not an assertion that a goal was fulfilled.
     states = {item['status'] for item in result['items']}
     gaps = result.get('unresolved_clauses') or result.get('effect_window_limited') or states & {'no-match', 'ambiguous'}
+    if result.get('project', {}).get('status') in ('partial', 'unavailable'):
+        gaps = True
     result['status'] = 'no-match' if states == {'no-match'} else 'partial' if gaps else 'ok'
     return result
 
@@ -385,6 +390,8 @@ def resolve_tasks(tasks, lookup):
         chunk = requests[start:start + 64]
         batch = lookup([piece[1] for piece, _, _ in chunk], search=True, limit=5, targets=targets)
         for (piece, result, merged), row in zip(chunk, batch['results'], strict=True):
+            if 'references' in batch:
+                result['project'] = dict(**batch['references'], scope='Static tsconfig sites only. owner_only locates construction, not a member use or runtime execution.')
             append_items(result, merged, [piece], dict(targets=batch['targets'], results=[row]))
 
 

@@ -587,6 +587,29 @@ class SourceEvidenceTests(unittest.TestCase):
 
 
 class TaskDiscoveryTests(unittest.TestCase):
+    def test_effect_leads_to_inherited_member_readonly_observer_and_static_site(self):
+        from functools import partial
+        from .api_discovery import discover_content
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root/'tsconfig.json').write_text(json.dumps({'extends': (cmd_api.REPO/'engine/tsconfig.base.json').as_posix(), 'include':['*.ts']}))
+            source = root/'main.ts'
+            source.write_text('import {MeshPhysicalMaterial as M} from "nova";\nconst paint = new M();\nconst fake={specularAA:true}; fake.specularAA=false;')
+            def inspect():
+                result = discover_content('金属高光闪烁'.encode(), '<inline>', partial(cmd_api.typescript_lookup, project=folder))
+                item = next(r for r in result['items'] if r.get('via') == 'effect')
+                hit = item['implementation'][0]
+                self.assertIn(hit['name'], result['next']['expand'])
+                self.assertEqual(item['verification'][0]['name'], 'ctl.scene.render')
+                return hit['project_site']
+            self.assertEqual(inspect(), dict(path='main.ts',line=2,role='new',owner_only='MeshPhysicalMaterial'))
+            source.write_text(source.read_text()+'\npaint.specularAA=false;')
+            self.assertEqual(inspect(), dict(path='main.ts',line=4,role='reference'))
+            exact = lookup('MeshPhysicalMaterial.specularAA')['matches'][0]
+            self.assertEqual(exact['next']['observe'], ['ctl','scene.render','-h','--json'])
+            with patch.object(cmd_api, 'control_rows', return_value=[]):
+                self.assertNotIn('observe', lookup('MeshPhysicalMaterial.specularAA')['matches'][0]['next'])
+
     def test_discovery_links_to_composable_operations_without_claiming_coverage(self):
         from .api_discovery import discover_content
         result = discover_content(b'EditableMesh.boolean', '<inline>', cmd_api.typescript_lookup)

@@ -119,6 +119,12 @@ for (const row of rows) {
     if (!children.has(name)) children.set(name, []);
     children.get(name).push(row);
 }
+function linkedObserver(doc = "") {
+    for (const [, name] of doc.matchAll(/\{@link(?:code|plain)?\s+(ctl\.[\w.]+)(?=[\s|}])/g)) {
+        const target = publicRows.get(name);
+        if (target?.kind === 'control' && target.readOnly) return name;
+    }
+}
 function detail(row) {
     const related = references(row.signature).filter(n => n !== row.name && (seen.has(n) || (roots.has(n) && /^[A-Z]/.test(n))));
     // Follow declaration-local JSDoc links only when the target is actually queryable.
@@ -128,6 +134,8 @@ function detail(row) {
     const owner = ownerOf(row.name), fields = children.get(row.name) || [];
     const next = {module:["api", "--module", group(row)], source:["api", row.name, "--source"]};
     if (row.name === "InputEvent" || group(row) === "input") next.replay = ["run", "input", "-h", "--json"];
+    const observation = linkedObserver(row.doc);
+    if (observation) next.observe = publicRows.get(observation).lookup_args;
     const result = {...row, related, next};
     // Inline compact option records at their point of use, retaining the full declarations as authority.
     const inputs = {};
@@ -453,7 +461,7 @@ function semantic(text, scored, base, limit, covered, evidence) {
     }
 }
 // Resolve vocabulary against this invocation's index, never against a saved list of APIs.
-const publicRows = new Map([...byName, ...(input.discovery || []).map(row => [row.name, row])]);
+const publicRows = new Map([...byName, ...(input.discovery || input.controls || []).map(row => [row.name, row])]);
 const identifiers = new Map([...publicRows].map(([name, row]) => [name.toLowerCase(), row]));
 for (const row of input.discovery || []) {
     if (row.kind === 'control') identifiers.set(row.name.slice(4),row);
@@ -467,6 +475,7 @@ function card(row, expanded=false) {
     const example = expanded && doc.match(/@example\s+([^@]+)/)?.[1]?.trim();
     return {
         name:row.name, kind:row.kind, module:row.module, source:row.source, line:row.line,
+        observe: input.targets ? linkedObserver(doc) : undefined,
         lookup_args:["api",row.name], type_users:row.type_users?.slice(0,3),
         test_site:input.targets || input.outcomes ? row.test_site : undefined,
         static_calls:input.targets || input.outcomes ? row.static_calls?.slice(0,3) : undefined,
@@ -908,7 +917,7 @@ function query(text, index=0) {
         ...card(row, !!input.targets || !!via), matched, matched_forms, similarity, via_types, via
     }));
     if (joint && (input.outcomes || input.targets) && !offset && !direct.length && !base.unresolved &&
-        !base.clarify && !scored[0]?.exact && (phrase.length >= 8 || /[，,、]/.test(phrase) || (!scored.length && phrase.length >= 5))) {
+        !base.clarify && !scored[0]?.exact && (phrase.length >= 8 || /\p{Script=Han}{4,}/u.test(phrase) || /[，,、]/.test(phrase) || (!scored.length && phrase.length >= 5))) {
         matchEffects ??= require('./api_effects.cjs').create(publicRows.values(),text=>wordsOf(text).filter(w=>!contextWords.has(w)),locationOf);
         const used = new Set(matches.filter(m => m.via || m === matches[0]).map(m=>m.name));
         // Preserve a class named as separate words, even if a field has more
@@ -931,7 +940,10 @@ function query(text, index=0) {
             }
             if (alternate.length) base.alternatives = alternate.slice(0,2);
         }
-        const effects = matchEffects(phrase, vectors?.similarity, used, matches.flatMap(m=>m.matched || []))
+        // Only the leading ordinary result is shown by task discovery. Hidden lower-ranked
+        // matches cannot claim vocabulary and suppress a better supported effect.
+        const visible = matches.filter(m => used.has(m.name));
+        const effects = matchEffects(phrase, vectors?.similarity, used, visible.flatMap(m=>m.matched || []))
             .filter(e=>!base.insufficient_evidence || e.alignment.filter(([x,y])=>x===y).length>=3);
         if (base.alternatives && base.match_type === 'no-match') base.match_type = 'approximate';
         if (effects.length) {
@@ -1014,6 +1026,9 @@ else if (Array.isArray(input.query)) {
 if (input.targets) {
     const targets = new Set(input.targets);
     for (const item of result.results || []) {
+        for (const hit of [...(item.effects || []), ...(item.matches || []), ...(item.semantic?.suggestions || [])]) {
+            if (hit.observe) targets.add(hit.observe);
+        }
         for (const route of item.intents || []) {
             for (const name of [...route.implementation,...route.verification]) targets.add(name);
         }
@@ -1021,14 +1036,23 @@ if (input.targets) {
     result.targets = Object.fromEntries([...targets].filter(name => publicRows.has(name))
         .map(name => [name, card(publicRows.get(name),true)]));
 }
-if (input.project && (input.outline || result.mode === "search")) {
+if (input.project && (input.outline || result.mode === "search" || input.targets)) {
     try {
         const config = path.join(input.project, "tsconfig.json");
         const indexer = require.resolve("./api_references.cjs");
         const uses = load(path.join(input.project, ".nova/cache/api.refs"), indexer, config,
             (build, ts) => build.index(ts, config, rootPath));
-        result.references = input.outline ? require(indexer).usage(uses, rows, input.outline.names, input.outline.all) :
-            require(indexer).select(uses, rows, result, input.query);
+        if (input.targets) {
+            const attach = require(indexer).bindCandidates(uses, rows);
+            for (const item of result.results) {
+                for (const hit of [...(item.effects || []), ...(item.matches || []), ...(item.semantic?.suggestions || []), ...(item.alternatives || [])]) attach(hit);
+            }
+            for (const hit of Object.values(result.targets)) attach(hit);
+            result.references = {status:uses.syntaxErrors || !uses.imported ? 'partial' : 'ok', files:uses.files};
+        } else {
+            result.references = input.outline ? require(indexer).usage(uses, rows, input.outline.names, input.outline.all) :
+                require(indexer).select(uses, rows, result, input.query);
+        }
     } catch (error) {
         result.references = {status:"unavailable", reason:error.message.slice(0,240)};
     }

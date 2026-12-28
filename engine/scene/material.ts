@@ -155,11 +155,11 @@ export class MeshStandardMaterial extends Material {
      * @effect 表面越粗糙，反光越分散，高光边缘越柔和。A rougher surface spreads reflections out and softens the edges of highlights.
      */
     roughness = 1;
-    /** Default true. Filter primary raster highlights (base and coat) using curvature and approximate normal variance.
+    /** Filter primary raster highlights (base and coat) using curvature and approximate normal variance by default.
      * Automatic linear RGBA8 normal mips use private alpha for isotropic variation. Sharing with color may allocate a second image.
      * Other inputs get curvature only. Ray hits keep authored values. Set false for raw shading, then mark needsUpdate.
-     * See graphicsSnapshot().normalVarianceMaterials for bound material counts.
-     * @effect 曲面远景高光闪烁。Smooth sharp specular changes across a pixel on curved geometry. */
+     * Check {@link Renderer.sceneSnapshot} or {@link ctl.scene.render} per mesh and {@link GraphicsSnapshot.normalVarianceMaterials} totals.
+     * @effect 减少视角移动时曲面和法线贴图引起的高光闪烁，稳定金属表面与清漆层的反光。Reduce specular shimmer and aliasing from normal maps and curved surfaces as the camera moves, including clear coat highlights. */
     specularAA = true;
     metalness = 0;
     map: Texture | null = null;
@@ -315,11 +315,11 @@ export class OpenPBRMaterial extends Material {
     specularWeight = 1;
     specularColor = new Color(1, 1, 1);
     specularRoughness = 0.3;
-    /** Default true. Filter primary raster highlights (base and coat) using curvature and approximate normal variance.
+    /** Filter primary raster highlights (base and coat) using curvature and approximate normal variance by default.
      * Automatic linear RGBA8 normal mips use private alpha for isotropic variation. Sharing with color may allocate a second image.
      * Other inputs get curvature only. Ray hits keep authored values. Set false for raw shading, then mark needsUpdate.
-     * See graphicsSnapshot().normalVarianceMaterials for bound material counts.
-     * @effect 曲面远景高光闪烁。Smooth sharp specular changes across a pixel on curved geometry. */
+     * Check {@link Renderer.sceneSnapshot} or {@link ctl.scene.render} per mesh and {@link GraphicsSnapshot.normalVarianceMaterials} totals.
+     * @effect 减少视角移动时曲面和法线贴图引起的高光闪烁，稳定金属表面与清漆层的反光。Reduce specular shimmer and aliasing from normal maps and curved surfaces as the camera moves, including clear coat highlights. */
     specularAA = true;
     specularIor = 1.5;
     /** 0..1: stretches the highlight along `anisotropyAngle` (OpenPBR specular_roughness_anisotropy). */
