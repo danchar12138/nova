@@ -435,7 +435,7 @@ interface CutPolygon {
 // share a triangular lattice with the circular strip ends, including both UV seams.
 function roundJunction(id: number, fan: number[], source: Face[], polygons: CutPolygon[],
                        vertices: Vector3[], origin: number[], skin: JointWeights[] | undefined,
-                       width: number, n: number, channels: Layout, radial: boolean) {
+                       width: number, n: number, channels: Layout, radial: boolean, directed: Map<Face,Map<number,Face>>) {
     const faces = fan.filter(i=>i < source.length);
     const fail = (): never => invalid(null,`round junction at vertex ${id} needs three ${radial ? "convex edges with clearance" : "perpendicular convex edges or a shared {radius}"}`);
     if (faces.length !== 3 || fan.length !== 3+3*n) fail();
@@ -469,7 +469,8 @@ function roundJunction(id: number, fan: number[], source: Face[], polygons: CutP
         for (let t=0; t<parent.triangles.length; t+=3) {
             if (Math.min(...faceWeights(parent,t,x,y)) < -1e-7) continue;
             const sample: Face = {...parent,rings:[[v]],cornerNormals:undefined,data:undefined};
-            transfer(sample,[point],parent,base,t,channels,channels,undefined,skin,skin);
+            if (!directed.has(parent)) transfer(sample,[point],parent,base,t,channels,channels,undefined,skin,skin);
+            else sample.texcoords = [[x,y]]; // Temporary plane only. Restore actual triangle samples after clipping.
             Object.assign(contact[0],{id:v,uv:sample.texcoords![0],normal:sample.cornerNormals?.[0],data:sample.data?.[0]});
             poly.changed = true;
             return v;
@@ -482,7 +483,8 @@ function roundJunction(id: number, fan: number[], source: Face[], polygons: CutP
         return source[face].rings[0].includes(a) ? b : a;
     });
     const grid: number[][] = [];
-    const parent = source[faces[0]], data = parent.data?.[parent.rings.flat().indexOf(id)];
+    const panel = source[faces[0]], parent = directed.get(panel)?.get(id) ?? panel;
+    const data = parent.data?.[parent.rings.flat().indexOf(id)];
     // Fix the boundary to the uniform-angle strips, then relax the interior on
     // the unit sphere. Update simultaneously for invariance under face ordering.
     const profiles = axes.map((_,k)=>{
@@ -522,7 +524,7 @@ function roundJunction(id: number, fan: number[], source: Face[], polygons: CutP
                     weights.mix(skin[end],Math.max(t,0));
                 }
                 if (remaining < -tolerance) invalid(null,`round junction at vertex ${id} exceeds skin interpolation domain`);
-                skin.push(weights.mix(skin[id],Math.max(0,remaining)));
+                skin[vertices.length-1] = weights.mix(skin[id],Math.max(0,remaining));
             }
         }
         grid.push(row);
@@ -576,9 +578,119 @@ function roundJunction(id: number, fan: number[], source: Face[], polygons: CutP
     }
 }
 
+// Keep the original triangulation as independent attribute domains. Clipping each
+// domain against the inset boundary also splits the matching edge on its strip.
+function restoreDomains(points: Vector3[], source: Face[], groups: number[][], cut: ReturnType<typeof cutEdges>,
+                        channels: Layout, skin?: JointWeights[]) {
+    const {vertices,faces,skin:weights} = cut;
+    const restored = new Array<Face>(source.length);
+    // The temporary cage uses a different diagonal. Resample skin at contacts
+    // from the true triangle, then verify shared vertices across source domains.
+    const sampled: JointWeights[] | undefined = weights && [];
+    // Directed reverse edges are unique in a manifold. Only these strips need rebuilding.
+    const splits = new Map<number,Map<number,number[]>>();
+    const key = (a:number,b:number)=>`${Math.min(a,b)}-${Math.max(a,b)}`;
+    for (const [i,group] of groups.entries()) {
+        const face = faces[i];
+        if (group.length === 1) { restored[group[0]] = face; continue; }
+        const ring = face.rings[0], base = vertices[ring[0]];
+        const extent = Math.max(...ring.map(v=>vertices[v].distanceTo(base)));
+        const tolerance = Math.max(extent*2**-22,...ring.map(v=>{
+            const p=vertices[v];
+            return Math.max(Math.abs(p.x),Math.abs(p.y),Math.abs(p.z))*2**-23;
+        }));
+        const rails = ring.map((a,k)=>{
+            const b = ring[(k+1)%ring.length], axis = vertices[b].clone().sub(vertices[a]).normalize();
+            const inward = face.normal.clone().cross(axis);
+            const side = (p:Vector3)=>p.clone().sub(vertices[a]).dot(inward);
+            if (ring.some(v=>side(vertices[v]) < -tolerance)) invalid(group[0],"triangulated round bevel requires convex planar panels");
+            const ids:number[] = [];
+            return {a,b,axis,side,ids};
+        });
+        const intersections = new Map<string,number>();
+        for (const id of group) {
+            const parent = source[id], triangle = parent.rings[0];
+            let polygon = triangle.map(v=>points[v]);
+            for (const {side} of rails) polygon = clip(polygon,side);
+            const ids:number[] = [];
+            for (const p of polygon) {
+                // Compare in panel coordinates. On rotated thin solids the source
+                // triangle and fitted plane differ by float32 roundoff along the normal.
+                let v = ring.find((_,j)=>Math.abs(rails[j].side(p))<=tolerance &&
+                    Math.abs(rails[(j+rails.length-1)%rails.length].side(p))<=tolerance);
+                if (v === undefined) {
+                    const rail = rails.find(r=>Math.abs(r.side(p))<=tolerance);
+                    if (!rail) {
+                        const original = triangle.find(v=>p===points[v]);
+                        if (original === undefined) invalid(id,"unresolved interior point on triangulated panel");
+                        if (ids.at(-1)!==original) ids.push(original);
+                        continue;
+                    }
+                    const edge = triangle.findIndex((a,k)=>{
+                        const d = points[triangle[(k+1)%3]].clone().sub(points[a]).normalize();
+                        return Math.abs(d.cross(p.clone().sub(points[a])).dot(parent.normal))<=tolerance;
+                    });
+                    if (edge<0) invalid(id,"cannot locate diagonal on inset boundary");
+                    const label = key(rail.a,rail.b)+":"+key(triangle[edge],triangle[(edge+1)%3]);
+                    v = intersections.get(label);
+                    if (v === undefined) {
+                        const along = p.clone().sub(vertices[rail.a]).dot(rail.axis);
+                        v = vertices.push(vertices[rail.a].clone().addScaledVector(rail.axis,along))-1;
+                        intersections.set(label,v);
+                        rail.ids.push(v);
+                    }
+                }
+                if (ids.at(-1)!==v) ids.push(v);
+            }
+            if (ids.length && ids[0]===ids.at(-1)) ids.pop();
+            if (ids.length<3) invalid(id,"round bevel consumes a source triangle, reduce radius");
+            const part = makeFace(vertices,[ids],face.normal,id);
+            inherit(part,parent);
+            part.imported = parent.imported;
+            transfer(part,ids.map(v=>vertices[v]),parent,points[triangle[0]],0,channels,channels,undefined,skin,sampled);
+            restored[id]=part;
+        }
+        for (const {a,b,ids} of rails) if (ids.length) {
+            ids.sort((p,q)=>vertices[p].distanceTo(vertices[b])-vertices[q].distanceTo(vertices[b]));
+            if (!splits.has(b)) splits.set(b,new Map());
+            splits.get(b)!.set(a,ids);
+        }
+    }
+    if (sampled && weights) for (const [v,row] of sampled.entries()) if (row) weights[v]=row;
+    for (let i=groups.length;i<faces.length;i++) {
+        const face = faces[i], ring = face.rings[0];
+        if (!ring.some((a,j)=>splits.get(a)?.has(ring[(j+1)%ring.length]))) {
+            restored.push(face);
+            continue;
+        }
+        const ids:number[]=[], uv:XY[]=[], normals:Vector3[]=[], data:number[][]=[];
+        for (const [j,a] of ring.entries()) {
+            const k = (j+1)%ring.length, b = ring[k];
+            ids.push(a); uv.push(face.texcoords![j]); normals.push(face.cornerNormals![j]);
+            if (face.data) data.push(face.data[j]);
+            const interior = splits.get(a)?.get(b);
+            if (!interior?.length) continue;
+            for (const v of interior) {
+                const t = vertices[v].distanceTo(vertices[a])/vertices[b].distanceTo(vertices[a]);
+                const p = face.texcoords![j], q = face.texcoords![k];
+                ids.push(v); uv.push([p[0]+t*(q[0]-p[0]),p[1]+t*(q[1]-p[1])]);
+                normals.push(face.cornerNormals![j].clone().lerp(face.cornerNormals![k],t).normalize());
+                if (face.data) data.push(sampleData(channels,channels,undefined,vertices[v],[face.data[j],face.data[k]],[1-t,t],i));
+            }
+        }
+        const strip = makeFace(vertices,[ids],face.normal,restored.length);
+        inherit(strip,face); strip.texcoords=uv; strip.cornerNormals=normals;
+        if (face.data) strip.data=data;
+        restored.push(strip);
+    }
+    const topology = adjacency(restored,vertices.length);
+    if (topology.loops.length) invalid(null,"open triangulated bevel");
+    return {faces:restored,vertices,skin:weights,topology};
+}
+
 function cutEdges(points: Vector3[], source: Face[], neighbour: (a:number,b:number)=>number,
                   edges: readonly (readonly [number,number])[], size: number, radial: boolean, segments: number,
-                  channels: Layout, round: boolean, weights?: JointWeights[]) {
+                  channels: Layout, round: boolean, weights: JointWeights[] | undefined, directed: Map<Face,Map<number,Face>>) {
     const vertices = points.slice(), skin = weights?.slice(), origin = points.map((_,i)=>i);
     const polygons: CutPolygon[] = source.map(parent=>{
         let i = 0;
@@ -610,11 +722,11 @@ function cutEdges(points: Vector3[], source: Face[], neighbour: (a:number,b:numb
         const left = neighbour(b,a), right = neighbour(a,b);
         if (left < 0 || right < 0) invalid(null,`expected a shared edge ${key}`);
         const affected = direct ? [] : [...new Set([...fans.get(a)!,...fans.get(b)!])].sort((i,j)=>i-j);
-        const parent = source[left], other = source[right].normal;
+        const parent = directed.get(source[left])?.get(a) ?? source[left], other = source[right].normal;
         const base = points[a], axis = points[b].clone().sub(base), length = axis.length();
         axis.normalize();
         // Project out any axial roundoff from an imported polygon normal.
-        const across = axis.clone().cross(parent.normal).normalize(), n = across.clone().cross(axis);
+        const across = axis.clone().cross(source[left].normal).normalize(), n = across.clone().cross(axis);
         const angle = Math.atan2(across.dot(other),n.dot(other));
         if (!(Math.abs(angle) > 1e-8 && Math.abs(angle) < Math.PI-1e-8)) invalid(left,`edge ${key} must have a non-coplanar convex or reentrant dihedral`);
         const side = Math.sign(angle);
@@ -676,7 +788,7 @@ function cutEdges(points: Vector3[], source: Face[], neighbour: (a:number,b:numb
                                 v = vertices.push(vertices[p.id].clone().lerp(vertices[q.id],f))-1;
                                 intersections.set(k,v);
                                 origin.push(origin[dp>0 ? p.id : q.id]);
-                                if (skin) skin.push(new JointWeights().mix(skin[p.id],1-f).mix(skin[q.id],f));
+                                if (skin) skin[v] = new JointWeights().mix(skin[p.id],1-f).mix(skin[q.id],f);
                                 distances.set(v,0);
                             }
                             const uv: XY = [p.uv[0]+f*(q.uv[0]-p.uv[0]),p.uv[1]+f*(q.uv[1]-p.uv[1])];
@@ -725,7 +837,7 @@ function cutEdges(points: Vector3[], source: Face[], neighbour: (a:number,b:numb
         }
     }
 
-    for (const v of corners) roundJunction(v,fans.get(v)!,source,polygons,vertices,origin,skin,size,segments,channels,radial);
+    for (const v of corners) roundJunction(v,fans.get(v)!,source,polygons,vertices,origin,skin,size,segments,channels,radial,directed);
     // Reuse each trimmed endpoint ID once. Intermediate intersections never enter snapshots.
     const result = points.slice(), outputSkin = weights?.slice(), used = new Set<number>(), mapped = new Map<number,number>();
     const resolve = ({id}:CutCorner) => {
@@ -824,7 +936,8 @@ export class EditableMesh {
 
     /** Import triangle geometry (扫掠, 放样, 网格编辑). One face per triangle by default. Set polygons:true
      * to recover planar faces and holes from {@link BufferGeometry.polygonTriangles}, in group order.
-     * Ungrouped triangles remain independent. Nonplanar groups require triangle editing. Preserve the original
+     * Ungrouped triangles remain independent. {@link EditableMesh.bevelEdges} can round triangulated
+     * planar panels directly. Nonplanar groups require triangle editing. Preserve the original
      * diagonals for piecewise UVs and Boolean cuts. Use {@link subdivideGeometry} for nonplanar control cages.
      * Shares topology by vertexId or index by default. Override with one uint32 per render vertex or a function
      * producing that table once. For split glTF seams use `{vertexIds: EditableMesh.positionIds}` only when
@@ -1268,8 +1381,11 @@ export class EditableMesh {
     }
 
     /** Cut a chamfer or constant-radius fillet on convex or reentrant edges of a closed mesh (选边倒角、等半径圆角). Supply oriented vertex ID pairs
-     * from face().rings or "all" for noncoplanar edges in first face order. For control cages import
-     * with {@link EditableMesh.fromGeometry} and polygons:true. A number sets equal setbacks in metres.
+     * from face().rings or "all" for noncoplanar edges in panel order. 三角网格整体圆角保留原面 UV 接缝。
+     * A number sets equal setbacks in metres.
+     * With "all" and "round", coplanar triangles on a convex panel share a temporary boundary.
+     * Each triangle must survive. Its UVs, material and source ID stay separate. No holes or extra vertices
+     * along a straight panel edge. For authored control cages use {@link EditableMesh.fromGeometry} with polygons:true.
      * Pass {radius} in metres for equal curvature across different angles. Setback then equals radius
      * times the tangent of half the turn between adjacent face normals. One segment cuts a flat
      * chamfer, more sample a tangent circular arc. Connected strips meet at sharp miters by default.
@@ -1277,7 +1393,7 @@ export class EditableMesh {
      * Oblique junctions require {radius}. Check remaining edge length and clearance to unrelated faces.
      * This mode requires at least one such junction and two segments. Adds segments² triangles per junction
      * after all strips, in ascending vertex order. Each patch has an independent equal-area spherical UV chart,
-     * with material and custom corner channels from the lowest incident face ID. Skin weights interpolate.
+     * with material and corner data from the first incident panel's outgoing edge. Skin weights interpolate.
      * For shading alone without changing the silhouette see {@link smoothNormals}.
      * Returns appended face IDs in edge then segment order. Each strip inherits the directed
      * face's material and provenance, with metric UVs. Trimmed faces interpolate corner samples.
@@ -1286,8 +1402,8 @@ export class EditableMesh {
      * surfaces before filling reentrant corners. No global self-intersection test.
      * Each segment visits the two endpoint fans. Existing endpoint IDs follow one surviving cut point.
      * @effect 将选中或全部硬边切成平面倒角或圆角，指定半径可让不同夹角的三条凸边交汇处平滑过渡成球面。Chamfer or round selected or all hard edges with a fixed radius across different angles and blend three convex edges into a spherical corner where they meet.
+     * @example const solid = EditableMesh.fromGeometry(geometry); solid.bevelEdges("all",{radius:.02},6,"round"); const rounded = solid.toGeometry({requireUvArea:true});
      * @example const [a,b,c] = solid.face(0).rings[0]; solid.bevelEdges([[a,b],[b,c]],0.02,4);
-     * @example const solid = EditableMesh.fromGeometry(new BoxGeometry(),{polygons:true}); solid.bevelEdges("all",{radius:.02},6,"round");
      */
     bevelEdges(edges: "all" | readonly (readonly [number,number])[], width: number | {radius:number}, segments = 1, junction: "miter" | "round" = "miter"): number[] {
         if (junction !== "round" && junction !== "miter") invalid(null,"expected miter or round junction");
@@ -1295,11 +1411,35 @@ export class EditableMesh {
         const radial = typeof width !== "number", size = radial ? width?.radius : width;
         positive(size,null,radial ? "radius" : "width");
         if (!this.isClosed) invalid(null,"edge bevel requires a closed mesh");
+        let panels = this.faces, groups: number[][] | undefined;
+        let neighbour = this.topology().neighbour;
+        const directed = new Map<Face,Map<number,Face>>();
+        if (edges === "all" && junction === "round") {
+            const seen = new Set<number>(), merged: Face[] = [], domains: number[][] = [];
+            for (const [id,face] of this.faces.entries()) {
+                if (seen.has(id)) continue;
+                const group = face.uv.length===3 ? this.coplanarFaces(id) : [id];
+                if (group.length===1) { seen.add(id); merged.push(face); domains.push(group); continue; }
+                if (group.some(i=>seen.has(i) || this.faces[i].uv.length!==3)) invalid(id,"expected a planar triangle region");
+                const {boundary,loops,seed} = this.region(group);
+                const rings = loops();
+                if (rings.length!==1) invalid(id,"round bevel requires a single outer loop per triangulated panel");
+                const panel = makeFace(this.vertices,[rings[0].ring],seed.normal,id);
+                panel.imported = seed.imported;
+                inherit(panel,face);
+                directed.set(panel,new Map([...boundary].map(([a,edge])=>[a,edge.parent])));
+                for (const i of group) seen.add(i);
+                merged.push(panel); domains.push(group);
+            }
+            if (merged.length!==this.faces.length) {
+                panels=merged; groups=domains; neighbour=adjacency(panels,this.vertices.length).neighbour;
+            }
+        }
         if (edges === "all") {
-            const selected: [number,number][] = [], neighbour = this.topology().neighbour;
-            for (const [id,face] of this.faces.entries()) for (const ring of face.rings) for (const [i,a] of ring.entries()) {
+            const selected: [number,number][] = [];
+            for (const [id,face] of panels.entries()) for (const ring of face.rings) for (const [i,a] of ring.entries()) {
                 const b = ring[(i+1)%ring.length], other = neighbour(a,b);
-                if (id < other && face.normal.distanceTo(this.faces[other].normal) > 1e-8) selected.push([a,b]);
+                if (id < other && face.normal.distanceTo(panels[other].normal) > 1e-8) selected.push([a,b]);
             }
             edges = selected;
         }
@@ -1307,7 +1447,8 @@ export class EditableMesh {
         if (!Number.isSafeInteger(segments) || segments < 1) invalid(null,"segments must be a positive integer");
         const start = this.faces.length, count = segments*edges.length;
         if (Math.max(start+count,this.vertices.length+2*count) > 0xffffffff) invalid(null,"bevel exceeds uint32 topology");
-        const cut = cutEdges(this.vertices,this.faces,this.topology().neighbour,edges,size,radial,segments,this.channels,junction === "round",this.skin);
+        let cut = cutEdges(this.vertices,panels,neighbour,edges,size,radial,segments,this.channels,junction === "round",this.skin,directed);
+        if (groups) cut = restoreDomains(this.vertices,this.faces,groups,cut,this.channels,this.skin);
         this.vertices = cut.vertices;
         this.faces = cut.faces;
         this.skin = cut.skin;

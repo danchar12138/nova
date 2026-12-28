@@ -103,6 +103,14 @@ it("skin field > cold packed meshes enter each modeling operation without a mate
     check(displaceGeometry(source(),{height:{data:Uint8Array.of(255),width:1,height:1},scale:0.1,maxEdge:0.5}));
 });
 
+it("skin field > imported diagonals split their adjacent bevel strips without tearing",()=>{
+    const m=EditableMesh.fromGeometry(bind(new BoxGeometry(1,2,3).rotateY(.35)));
+    m.bevelEdges("all",{radius:.15},5,"round");
+    const g=m.toGeometry({requireUvArea:true});
+    check(g);
+    expect(EditableMesh.fromGeometry(g).isClosed).toBe(true);
+});
+
 it("skin field > oblique fillets preserve affine influences under a shared radius", () => {
     const shape = EditableMesh.extrude([[-1,-1],[1,-1],[.6,1],[-1.3,1]],2);
     const solid = EditableMesh.fromGeometry(bind(shape.toGeometry()),{polygons:true});

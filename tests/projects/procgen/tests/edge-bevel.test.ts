@@ -52,6 +52,75 @@ describe("selected edge bevel",()=>{
         expect(measure(other)).toBe(before);
     });
 
+    it("matches rotated thin end caps to diagonal contacts at float32 precision",()=>{
+        for (const i of [4,5,6]) {
+            const g=new BoxGeometry(1,10,1).rotateX(i*.23).rotateY(i*.43);
+            const m=EditableMesh.fromGeometry(g), reference=EditableMesh.fromGeometry(g,{polygons:true});
+            m.bevelEdges("all",{radius:.35},4,"round");
+            reference.bevelEdges("all",{radius:.35},4,"round");
+            expect(measure(m)).toBeCloseTo(measure(reference),4);
+        }
+    });
+
+    it("retains interior samples and rolls back if a panel triangle disappears",()=>{
+        const make = (x:number)=>{
+            const g=new BufferGeometry();
+            g.setAttribute("position",new BufferAttribute(Float32Array.of(
+                -1,-1,0, 1,-1,0, 1,1,0, -1,1,0, -1,-1,1, 1,-1,1, 1,1,1, -1,1,1, x,0,1),3));
+            g.setIndex(new BufferAttribute(Uint16Array.of(0,2,1,0,3,2, 4,5,8,5,6,8,6,7,8,7,4,8,
+                0,1,5,0,5,4, 1,2,6,1,6,5, 2,3,7,2,7,6, 3,0,4,3,4,7),1));
+            return EditableMesh.fromGeometry(g);
+        };
+        const m=make(.15), original=m.face(2).rings[0][2], p=m.vertex(original);
+        m.bevelEdges("all",.15,4,"round");
+        expect(m.vertex(original).distanceTo(p)).toBe(0);
+        expect(measure(m)>3.7).toBe(true);
+        const narrow=make(.95), before=narrow.toStaticMesh();
+        expect(()=>narrow.bevelEdges("all",.15,4,"round")).toThrow("source triangle");
+        expect(narrow.toStaticMesh().indices).toEqual(before.indices);
+        expect(narrow.toStaticMesh().vertices).toEqual(before.vertices);
+    });
+
+    it("clips imported diagonals without blending separate UV charts, materials or raw attributes",()=>{
+        const g=new BoxGeometry(1.5,2,3).toNonIndexed();
+        const samples = new Float32Array(g.vertexCount), slots = new Uint32Array(g.vertexCount);
+        const {position,uv,normal}=g.attributes;
+        for (let k=0;k<g.vertexCount;k++) {
+            const id=Math.floor(k/3), x=position.getX(k), y=position.getY(k), z=position.getZ(k);
+            slots[k]=id+1;
+            samples[k]=x+2*y-3*z+id;
+            uv.array[2*k]=id*4+(normal.getX(k) ? y : x);
+            uv.array[2*k+1]=id*3+(normal.getZ(k) ? y : z);
+        }
+        g.setAttribute("materialId",new BufferAttribute(slots,1));
+        g.setAttribute("field",new BufferAttribute(samples,1));
+        g.setAttribute("label",new BufferAttribute(slots.slice(),1));
+        const m=EditableMesh.fromGeometry(g,{vertexIds:EditableMesh.positionIds});
+        const before=Array.from({length:12},(_,i)=>m.face(i));
+        const added=m.bevelEdges("all",{radius:.1},5,"round");
+        expect(added.length).toBe(12*5+8*25);
+        const mesh=m.toGeometry({requireUvArea:true}), attr=mesh.attributes;
+        let extra=0;
+        for (let k=0;k<mesh.vertexCount;k++) {
+            const id=attr.faceId.getX(k);
+            expect(attr.label.getX(k)).toBe(attr.materialId.getX(k));
+            if (id>=12) continue;
+            const x=attr.position.getX(k), y=attr.position.getY(k), z=attr.position.getZ(k);
+            expect(attr.sourceFaceId.getX(k)).toBe(before[id].sourceFaceId);
+            expect(attr.materialId.getX(k)).toBe(id+1);
+            expect(attr.label.getX(k)).toBe(id+1);
+            expect(attr.field.getX(k)).toBeCloseTo(x+2*y-3*z+id,5);
+            expect(attr.uv.getX(k)).toBeCloseTo(id*4+(normal.getX(id*3)?y:x),5);
+            expect(attr.uv.getY(k)).toBeCloseTo(id*3+(normal.getZ(id*3)?y:z),5);
+            if (m.face(id).rings[0].length>3) extra++;
+        }
+        expect(extra>0).toBe(true);
+        const reference=EditableMesh.fromGeometry(new BoxGeometry(1.5,2,3),{polygons:true});
+        reference.bevelEdges("all",{radius:.1},5,"round");
+        expect(measure(m)).toBeCloseTo(measure(reference),5);
+        expect(EditableMesh.fromGeometry(mesh).isClosed).toBe(true);
+    });
+
     it("keeps a common radius, continuous normals and oriented UVs on oblique corners",()=>{
         for (const n of [2,3,7]) for (const i of [8,21,27]) {
             const g = new BoxGeometry(4,4,4), p = g.attributes.position;
