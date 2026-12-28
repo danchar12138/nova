@@ -601,6 +601,31 @@ class TaskDiscoveryTests(unittest.TestCase):
             self.assertTrue(primary.get('alignment'))
             self.assertTrue(all(a in text.lower() and b in primary['effect'].lower() for a,b in primary['alignment']))
 
+    def test_weak_switch_words_and_accidental_substrings_do_not_claim_support(self):
+        from .api_discovery import discover_content
+        for text in ['给片尾曲自动作词', 'identify the product in a mirror image']:
+            result = discover_content(text.encode(), '<inline>', cmd_api.typescript_lookup)
+            self.assertEqual(result['status'], 'no-match', text)
+        result = discover_content(b'turn off compensation for moving reflections', '<inline>', cmd_api.typescript_lookup)
+        self.assertEqual(result['next']['expand'][1], 'Renderer.taaMirrorMotion')
+
+    def test_expand_keeps_controls_beside_related_readonly_outputs(self):
+        from .api_discovery import discover_content
+        for text, expected in [('toggle history correction for a moving mirror image', 'Renderer.taaMirrorMotion'),
+                               ('停止用反射运动补偿历史图像', 'Renderer.taaMirrorMotion'),
+                               ('自己接管时间抗锯齿时传入倒影速度', 'TemporalInputs.mirrorMotion'),
+                               ('a glossy clear layer over matte paint', 'MeshPhysicalMaterial.clearcoat')]:
+            result = discover_content(text.encode(), '<inline>', cmd_api.typescript_lookup)
+            entries = result['next']['expand'][1:]
+            self.assertIn(expected, entries, text)
+            self.assertLessEqual(len(entries), 5)
+            self.assertEqual(len(set(entries)), len(entries))
+            for item in result['items']:
+                for hit in item.get('suggestions', []):
+                    if hit.get('via') == 'effect':
+                        self.assertTrue(hit['alignment'])
+                        self.assertTrue(all(x in text.lower() and y in hit['effect'].lower() for x,y in hit['alignment']))
+
     def test_discovery_keeps_actionable_members_and_resolved_inline_links(self):
         from .api_discovery import discover_content
         result = discover_content(b'can I reuse the variance data behind specular antialiasing', '<inline>', cmd_api.typescript_lookup)

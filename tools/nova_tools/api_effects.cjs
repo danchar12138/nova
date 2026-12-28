@@ -10,7 +10,7 @@ function parts(text, wordsOf) {
     }
     return [...found];
 }
-function create(rows, wordsOf, locationOf) {
+function create(rows, wordsOf, locationOf, linked) {
     const docs = [], seen = new Set(), frequency = new Map();
     for (const row of rows) {
         const text = row.effect || (['command','option'].includes(row.kind) && !row.qualified_only && row.summary);
@@ -35,6 +35,7 @@ function create(rows, wordsOf, locationOf) {
     return (query, similarity, used, covered, leader) => {
         const results = [], spans = query.slice(0,512).split(/[，、,。;；!?！？\n]+/).map(s=>s.trim()).filter(Boolean).slice(0,16);
         const candidates = [];
+        let member;
         // Alongside each clause, consider the containing sentence. This keeps
         // evidence split across punctuation available for one coherent effect.
         if (spans.length > 1 && spans.length <= 6 && query.length <= 256) spans.push(query);
@@ -77,6 +78,15 @@ function create(rows, wordsOf, locationOf) {
                     if (links.length === 4) break;
                 }
                 if (!links.length || (spans.length > 1 && span === query && links.length < 2)) continue;
+                // A field may be the actual control, input or output of a broader effect.
+                // Keep one independent sentence match before shared nouns are consumed.
+                // Never promote it over the lexical evidence or infer a match from cosine alone.
+                if (row.effect && ['PropertyDeclaration','PropertySignature','GetAccessor','SetAccessor'].includes(row.kind) &&
+                    context >= 0.54 && (chinese ? span.length >= 8 : tokens.length >= 4) && (!member || context > member.context)) {
+                    const literal = links.filter(l=>l.word === l.term);
+                    if (literal.length >= 2 || (chinese && literal.some(l=>l.weight > 0.6) && linked(row)))
+                        member = {row,span,desc,links,context};
+                }
                 // A short fragment needs two independent literal anchors. Keep weak noun-only
                 // searches on their normal declaration path.
                 if (chinese && query.length < 8 && covered.length && links.filter(l=>l.word === l.term).length < 2) continue;
@@ -114,7 +124,9 @@ function create(rows, wordsOf, locationOf) {
             for (const l of c.links) taken.add(l.word);
             if (results.length === 3) break;
         }
-        return {results, primary};
+        const related = member && !used.has(member.row.name) && !tied(member)
+            ? {row:member.row, ...evidence(member), context:member.context} : null;
+        return {results, primary, related};
     };
 }
 module.exports = {create};

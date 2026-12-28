@@ -228,6 +228,8 @@ def candidate(row):
     result = {k: row[k] for k in ('name', 'source', 'line', 'lookup_args', 'signature', 'summary', 'related', 'example', 'hint', 'via', 'terms', 'similarity', 'test_site', 'static_calls', 'project_site') if row.get(k)}
     if row.get('via') and row.get('alignment'):
         result['alignment'] = row['alignment']
+        if row.get('effect'):
+            result['effect'] = row['effect']
     result['availability'] = availability(row)
     if row['name'] == 'shots':
         from .cmd_shots import validate_plan
@@ -282,6 +284,15 @@ def discover_content(data, origin, lookup, *, preview=False):
     entries = list(dict.fromkeys(hit['name'] for item in result['items']
                               for hit in item.get('implementation',[]) if hit.get('availability') == 'declared'
                               and hit.get('source','').startswith('engine/')))
+    # Keep direct operations first. Expand independently supported alternatives in the
+    # same request so a matching read-only output cannot hide its writable control.
+    for item in result['items']:
+        if len(entries) >= 5:
+            break
+        for hit in item.get('suggestions', []):
+            if (hit.get('via') in ('effect', 'corroborated') and hit.get('availability') == 'declared'
+                    and hit.get('source', '').startswith('engine/') and hit['name'] not in entries):
+                entries.append(hit['name'])
     if entries:
         result['next']['expand'] = ['api',*entries[:5]]
     # This is a lexical coverage check, not an assertion that a goal was fulfilled.

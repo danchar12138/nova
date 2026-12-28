@@ -546,7 +546,14 @@ it("exact graphics > mirror motion separates reflected, receiver and camera disp
             eye.position.x = .2; await measure(eye,.2/10-.2/6);
         }
         r.mode = "raster"; r.render(scene,eye);
+        const first = r.mirrorMotion!;
+        r.taaMirrorMotion = false; r.render(scene,eye);
+        expect(first.disposed).toBe(true);
+        expect(r.mirrorMotion).toBe(null);
+        expect(r.graphicsSnapshot()!.mirrorMotionBytes).toBe(0);
+        r.taaMirrorMotion = true; r.render(scene,eye);
         const guide = r.mirrorMotion!;
+        expect(guide.disposed).toBe(false);
         r.resize(32,32); expect(guide.disposed).toBe(true);
         metal.roughness = .5; metal.needsUpdate = true; r.render(scene,eye);
         expect(r.mirrorMotion).toBe(null);

@@ -215,7 +215,13 @@ function fragments(q, term) {
 // Command bindings can share a source file and leaf name (e.g. ctl.*.get) without
 // sharing a declaration. Only deduplicate inherited TS members by source location.
 const locationOf = row => row.lookup_args ? row.name : `${row.source}:${row.line}:${row.name.split('.').at(-1)}`;
+const wordBoundaries = new Intl.Segmenter('zh', {granularity:'word'});
 function partialHits(q, pool, evidence) {
+    // A two-character substring can straddle two unrelated words. Only reject
+    // isolated evidence when the fragment splits a word across a boundary.
+    const interior = new Set();
+    for (const {index, segment} of wordBoundaries.segment(q))
+        for (let i=1; i<segment.length; i++) interior.add(index+i);
     const aliases = Object.entries(hints).filter(([key]) => /\p{Script=Han}/u.test(key) && q.includes(key));
     const candidates = [], locations = new Set(), supported = new Set();
     const long = (q.match(/\p{Script=Han}/gu) || []).length >= 10;
@@ -237,6 +243,10 @@ function partialHits(q, pool, evidence) {
         const ordered = matched.slice().sort((a,b) => q.indexOf(a) - q.indexOf(b));
         const score = ordered.reduce((n,t,i) => n + t.length ** 2 + Number(terms.includes(t)) +
             (i && q.indexOf(t) > q.indexOf(ordered[i-1]) + ordered[i-1].length ? 9 : 0), 0);
+        if (matched.length === 1 && matched[0].length === 2) {
+            const pos = q.indexOf(matched[0]);
+            if (!interior.has(pos+1) && (interior.has(pos) || interior.has(pos+2)) && pos === q.lastIndexOf(matched[0])) continue;
+        }
         const weak = matched.length === 1 && !terms.includes(matched[0]);
         if (long) evidence.set(row, matched);
         if (long && weak && matched[0].length === 2 && !aliases.some(([key]) => key === matched[0])) continue;
@@ -549,12 +559,13 @@ function applyPlan(phrase, plan, scored, base) {
 }
 // A domain noun alone does not establish the requested action. In particular,
 // require evidence for conversion/generation instead of returning a volume or layout control.
+const actionWord = phrase => phrase.match(/生成|识别|翻译|转成|转换为|合成|提取|预测|\b(?:generat(?:e[ds]?|ing|ion)|recogni\w+|identif(?:y|ies|ied|ying)|translat\w+|convert\w+|predict\w+)\b/i)?.[0];
 const broad = new Set('自动 角色 背景 场景 声音 相机 文字 界面 音乐 动画 画面 物体 模型 输入 游戏 追踪 渲染 操作 资源'.split(' '));
 function unsupported(phrase, scored, base) {
     if (base.intents || base.clarify || scored.some(hit => hit.via === 'identifier') || (scored.length && !base.partial)) return false;
     const weak = base.partial && !/移动|旋转|缩放|放大|平移|调整/.test(phrase) && scored.every(hit => hit.matched?.every(term => broad.has(term)));
     if (weak) scored.length = 0;
-    const action = phrase.match(/生成|识别|翻译|转成|转换为|合成|提取|预测|\b(?:generat(?:e[ds]?|ing|ion)|recogni\w+|translat\w+|convert\w+|predict\w+)\b/i)?.[0];
+    const action = actionWord(phrase);
     // An unrecognised final word is not a veto on evidence elsewhere in the request.
     // Preserve a coherent group of terms even if the request also contains an unsupported verb.
     const strong = scored.some(hit => hit.matched?.length >= 3 || (operation(hit.row) &&
@@ -927,6 +938,15 @@ function query(text, index=0) {
     }
     scored.sort((a,b) => b.exact - a.exact || b.score - a.score || b.phrase - a.phrase ||
         (b.similarity || 0) - (a.similarity || 0) || a.row.name.localeCompare(b.row.name));
+    // A matching generic switch phrase can outrank the control whose declaration
+    // names the subject. Break that tie only with independent semantic evidence.
+    if (joint && base.partial && !base.intents && !base.clarify && !scored.some(h=>h.via || h.exact)) {
+        const first = scored[0];
+        if (first?.matched?.length === 2 && first.similarity < 0.4) {
+            const index = scored.findIndex(h=>h.matched?.length >= 2 && h.similarity >= 0.6 && h.row.effect);
+            if (index > 0) scored.unshift(...scored.splice(index,1));
+        }
+    }
     if (joint) {
         base.match_type = scored[0]?.exact >= 2 || direct.length ? 'exact' :
             base.clarify || base.intents?.some(route => route.ambiguous) ? 'ambiguous' :
@@ -937,7 +957,7 @@ function query(text, index=0) {
     }));
     if (joint && (input.outcomes || input.targets) && !offset && !direct.length && !base.unresolved &&
         !base.clarify && !scored[0]?.exact && (phrase.length >= 8 || /\p{Script=Han}{4,}/u.test(phrase) || /[，,、]/.test(phrase) || (!scored.length && phrase.length >= 5))) {
-        matchEffects ??= require('./api_effects.cjs').create(publicRows.values(),text=>wordsOf(text).filter(w=>!contextWords.has(w)),locationOf);
+        matchEffects ??= require('./api_effects.cjs').create(publicRows.values(),text=>wordsOf(text).filter(w=>!contextWords.has(w)),locationOf, row=>declarationLinks(row).length > 0);
         const used = new Set(matches.filter(m => m.via || m === matches[0]).map(m=>m.name));
         // Preserve a class named as separate words, even if a field has more
         // literal hits, and surface alternative owners with equally strong support.
@@ -945,6 +965,7 @@ function query(text, index=0) {
         if (!base.insufficient_evidence && !base.intents && !matches.some(m=>m.via==='identifier')) {
             const words = ' ' + phrase.toLowerCase().replace(/[^a-z0-9]+/g,' ').trim() + ' ';
             for (const row of publicRows.values()) {
+                if (alternate.length >= 2) break;
                 if (row.kind !== 'ClassDeclaration' || used.has(row.name)) continue;
                 const name = nameWords(row);
                 if (name.includes(' ') && words.includes(' '+name+' ')) {
@@ -953,19 +974,34 @@ function query(text, index=0) {
                 }
             }
             const minimum = Math.max(3, (matches[0]?.matched?.length || 0)-1);
-            for (const row of matches.slice(1)) if (!used.has(row.name) && row.matched?.length >= minimum) {
+            for (const row of matches.slice(1)) {
+                if (alternate.length >= 2) break;
+                if (used.has(row.name)) continue;
+                const count = row.matched?.length ?? 0;
+                if (count < minimum && !(count >= 2 && row.similarity >= 0.6 && byName.get(row.name)?.effect)) continue;
                 alternate.push({...row,via:'corroborated'});
                 used.add(row.name);
             }
-            if (alternate.length) base.alternatives = alternate.slice(0,2);
+            if (alternate.length) base.alternatives = alternate;
         }
         // Only the leading ordinary result is shown by task discovery. Hidden lower-ranked
         // matches cannot claim vocabulary and suppress a better supported effect.
         const visible = matches.filter(m => used.has(m.name));
         const leader = !base.intents && !base.insufficient_evidence && !matches.some(m=>m.via) ? matches[0] : null;
-        const {results, primary} = matchEffects(phrase, vectors?.similarity, used, visible.flatMap(m=>m.matched || []), leader?.name);
+        const {results, primary, related} = matchEffects(phrase, vectors?.similarity, used, visible.flatMap(m=>m.matched || []), leader?.name);
         const effects = results
             .filter(e=>!base.insufficient_evidence || e.alignment.filter(([x,y])=>x===y).length>=3);
+        // Distinct declarations can describe adjacent stages using the same language.
+        // Preserve the first result and its coverage. Offer a single additional member
+        // only when the existing list is sparse and the request is not an explicit route.
+        if (related && effects.length < 2 && !base.alternatives && !base.intents && !matches.some(m=>m.via==='identifier')) {
+            const literal = related.alignment.filter(([a,b])=>a===b).length;
+            if (!base.insufficient_evidence || (!actionWord(phrase) && literal >= 2 && related.context >= 0.58)) {
+                if (effects.length || matches.length)
+                    base.alternatives = [{...card(related.row),via:'effect',alignment:related.alignment,effect:related.effect}];
+                else effects.push({row:related.row,span:related.span,effect:related.effect,alignment:related.alignment});
+            }
+        }
         if (base.alternatives && base.match_type === 'no-match') base.match_type = 'approximate';
         if (effects.length) {
             if (primary) base.primary_effect = primary;

@@ -522,6 +522,9 @@ export class Renderer {
     private localShadowCasters = false;
     /**
      * Ray traced specular reflections (光追反射) of opaque surfaces, including {@link MeshPhysicalMaterial.clearcoat}.
+     * @effect 反射光线可命中屏幕外或相机背后的场景几何体。Reflect traced geometry outside the screen or behind the camera.
+     * Requires ray tracing hardware and geometry in the acceleration structure. Compare {@link Renderer.ssr}
+     * for screen-space hits and {@link Renderer.taaMirrorMotion} for reconstruction of moving reflections.
      * Raster fades each layer to environment lighting from roughness 0.5 to 0.65. Hybrid traces rough layers too.
      * Equal normal and roughness share paths. Distinct base and coat can each spend {@link Renderer.reflectionSamples}.
      * Hybrid and realtime PT use one specular reconstruction guide, chosen by integrated reflectance.
