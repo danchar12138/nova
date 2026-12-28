@@ -231,6 +231,9 @@ export class LeafMaterial extends MeshStandardMaterial {
  */
 export class MeshPhysicalMaterial extends MeshStandardMaterial {
     readonly isMeshPhysicalMaterial = true;
+    /** Clear dielectric layer over the base. Opaque scene reflections follow {@link Renderer.rayTracedReflections}.
+     * @effect 清漆层按自己的法线和粗糙度反射周围物体，粗糙底漆上也能看到清晰倒影。Reflect nearby objects in a smooth clear coat over rough paint.
+     */
     clearcoat = 0;
     clearcoatRoughness = 0;
     /** Linear red channel multiplies clearcoat. Independent placement and sampling for each layer input. */
@@ -347,6 +350,7 @@ export class OpenPBRMaterial extends Material {
     detailNormalMap: Texture | null = null;
     detailNormalScale = 1;
     detailNormalTiling = 8;
+    /** OpenPBR coat with independent roughness and IOR. See {@link Renderer.rayTracedReflections}. */
     coatWeight = 0;
     coatRoughness = 0;
     coatIor = 1.6;

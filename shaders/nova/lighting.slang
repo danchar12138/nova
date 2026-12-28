@@ -63,7 +63,7 @@ float3 leafDirect(Surface s, float3 l, float3 irradiance)
 
 /// Radiance (before exposure) leaving `position` toward the camera. `receiveShadow` enables sun visibility; resolve gates the local shadow set separately. `reflection` is the ray traced
 /// incoming radiance along the reflection direction (rgb) with its weight (a); weight 0 uses the environment, probes and ambient occlusion instead.
-float3 shadeSurface(Surface s, float3 viewDir, float3 position, bool receiveShadow, uint2 pixel, FrameData f, LightingResources r, float4 reflection, LocalShadowSet lightShadow, float sunRay)
+float3 shadeSurface(Surface s, float3 viewDir, float3 position, bool receiveShadow, uint2 pixel, FrameData f, LightingResources r, float4 reflection, LocalShadowSet lightShadow, float sunRay, float4 coatReflection = float4(0, 0, 0, 0))
 {
     Texture2D<float4> dfgTable = r.dfg;
     SamplerState dfgSampler = r.linearClamp;
@@ -176,7 +176,7 @@ float3 shadeSurface(Surface s, float3 viewDir, float3 position, bool receiveShad
         float3 coatIbl = ambientRadiance * occlusion * giOcclusion;
         if (env.present != 0)
             coatIbl = envSpecular(env, reflect(-viewDir, b.coatN), s.coatRoughness) * specularOcclusion(b.coatNov, occlusion, s.coatRoughness) * giOcclusion + ambientRadiance * occlusion * giOcclusion;
-        color += coatIbl * b.coatAlbedo;
+        color += lerp(coatIbl, coatReflection.rgb, coatReflection.a) * b.coatAlbedo;
     }
     color += skyIrradiance * b.sheenAlbedo * occlusion;
     return color + s.emission;
@@ -186,6 +186,7 @@ float3 shadeSurface(Surface s, float3 viewDir, float3 position, bool receiveShad
 /// multiplied with the material) and the light that stays as it is (emission).
 struct HybridShading
 {
+    bool coatDominant;    // compare integrated lobes before multiplying by stochastic hits
     float3 sun;           // direct radiance for separate shadow reconstruction
     float3 diffuse;       // radiance leaving through the diffuse lobe (before exposure)
     float3 specular;      // radiance leaving through the specular lobe
@@ -198,7 +199,7 @@ struct HybridShading
 /// Like shadeSurface, with the diffuse and specular lobes kept apart. `restirDiffuse` / `restirSpecular` are the radiance of the local lights chosen by
 /// ReSTIR DI (the light cloud and emissive meshes); `localLights` false skips the scene's light list.
 HybridShading shadeSurfaceHybrid(Surface s, float3 viewDir, float3 position, bool receiveShadow, uint2 pixel, FrameData f, LightingResources r, float4 reflection,
-                                 LocalShadowSet lightShadow, float sunRay, bool localLights, float3 restirDiffuse, float3 restirSpecular, float4 giSample, bool separateSun = false)
+                                 LocalShadowSet lightShadow, float sunRay, bool localLights, float3 restirDiffuse, float3 restirSpecular, float4 giSample, bool separateSun = false, float4 coatReflection = float4(0, 0, 0, 0))
 {
     Texture2D<float4> dfgTable = r.dfg;
     SamplerState dfgSampler = r.linearClamp;
@@ -209,6 +210,7 @@ HybridShading shadeSurfaceHybrid(Surface s, float3 viewDir, float3 position, boo
     EnvData env = r.env[0];
     HybridShading o;
     o.sun = 0;
+    o.coatDominant = b.coatAlbedo > luminance(b.specAlbedo);
     o.diffuse = float3(0, 0, 0);
     o.specular = float3(0, 0, 0);
     o.crispDiffuse = float3(0, 0, 0);
@@ -359,7 +361,7 @@ HybridShading shadeSurfaceHybrid(Surface s, float3 viewDir, float3 position, boo
         float3 coatIbl = ambientRadiance * occlusion * giOcclusion;
         if (env.present != 0)
             coatIbl = envSpecular(env, reflect(-viewDir, b.coatN), s.coatRoughness) * specularOcclusion(b.coatNov, occlusion, s.coatRoughness) * giOcclusion + ambientRadiance * occlusion * giOcclusion;
-        o.specular += coatIbl * b.coatAlbedo;
+        o.specular += lerp(coatIbl, coatReflection.rgb, coatReflection.a) * b.coatAlbedo;
     }
     o.specular += skyIrradiance * b.sheenAlbedo * occlusion;
     o.emission += s.emission + crispLights;

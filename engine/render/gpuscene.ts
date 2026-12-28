@@ -790,6 +790,7 @@ export class GpuSceneResources extends GpuGeometryCache {
         const data = new Float32Array(Math.max(1, list.length) * MATERIAL_FLOATS);
         const words = new Uint32Array(data.buffer), packedFlags = new Uint32Array(list.length);
         const normalFilters = new Uint8Array(list.length);
+        const coatInputs = new Float32Array(2 * list.length);
         this.specularAAMaterials = this.normalVarianceMaterials = 0;
         this.normalDirectionBytes = 0;
         this.boundDirections.clear();
@@ -800,6 +801,8 @@ export class GpuSceneResources extends GpuGeometryCache {
             const word = i * MATERIAL_FLOATS + MATERIAL_FLAGS;
             packedFlags[i] = words[word] = flags ? flags(m, words[word]!) : words[word]!;
             if (packedFlags[i]! & MATERIAL_SPECULAR_AA) ++this.specularAAMaterials;
+            coatInputs[2*i] = data[i * MATERIAL_FLOATS + 13]!;
+            coatInputs[2*i+1] = data[i * MATERIAL_FLOATS + 14]!;
             normalFilters[i] = words[i * MATERIAL_FLOATS + NORMAL_FILTER_MODES]!;
             if (normalFilters[i]) ++this.normalVarianceMaterials;
         });
@@ -808,7 +811,7 @@ export class GpuSceneResources extends GpuGeometryCache {
         this.table.write(data);
         this.materialIndex.clear();
         list.forEach((m, i) => this.materialIndex.set(m.id, i));
-        return { materials: this.table, count: list.length, flags: packedFlags, normalFilters, rayDefines: programs.defines };
+        return { materials: this.table, count: list.length, flags: packedFlags, normalFilters, coatInputs, rayDefines: programs.defines };
     }
 
     /** Upload an explicit list of casters or depth surfaces. Includes every submitted instance regardless of

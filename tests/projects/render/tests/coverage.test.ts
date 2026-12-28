@@ -637,6 +637,58 @@ it("exact graphics > raster reflection samples reduce variance while preserving 
     } finally { r.dispose(); }
 });
 
+it("exact graphics > scene reflections follow independent base and coat lobes in raster, hybrid and PT", async () => {
+    if (!SceneAccel.supported) return;
+    const r = view(), scene = new Scene(), camera = new PerspectiveCamera(30,1,.01,100);
+    r.resize(65,65); r.antialiasing="none";
+    r.rayTracedGi = r.rayTracedShadows = r.ssr.enabled = false;
+    const normal = (sign:number) => new DataTexture(new Uint8Array([128+sign*30,128,251,255]),1,1);
+    const left = normal(-1), right = normal(1);
+    const m = new MeshPhysicalMaterial({color:0,roughness:.93,specularIntensity:0,clearcoat:1,clearcoatRoughness:0});
+    scene.add(new Mesh(new PlaneGeometry(3,3),m)); camera.position.z=3;
+    for (const sign of [-1,1]) {
+        const panel = new Mesh(new PlaneGeometry(6,10),new MeshBasicMaterial({color:sign===1?0xff0000:0x00ff00,side:DoubleSide}));
+        panel.position.set(sign*3,0,2); panel.rayOnly=true; scene.add(panel);
+    }
+    async function center() {
+        m.needsUpdate=true;
+        const frames = r.mode === "raster" ? 1 : 10;
+        let pixel = new Float32Array(3);
+        for (let frame=0;frame<frames;frame++) {
+            r.render(scene,camera);
+            const {pixels} = await r.sceneColor.readFloats("rgb");
+            pixel.set(pixels.subarray(3*(32*65+32),3*(32*65+33)));
+        }
+        return pixel;
+    }
+    try {
+        for (const mode of ["raster","hybrid","pt"] as const) {
+            r.mode=mode; r.rayTracedReflections=true;
+            m.clearcoatNormalMap=right; m.clearcoat=1;
+            const red = await center();
+            // A dielectric with IOR 1.5 returns approximately 4% near normal incidence.
+            expect(red[0]!).toBeCloseTo(.04,2); expect(red[1]!).toBeLessThan(.002);
+            m.clearcoat=.5; m.clearcoatNormalMap=left;
+            const green = await center();
+            expect(green[1]!).toBeCloseTo(.02,2); expect(green[0]!).toBeLessThan(.002);
+            m.clearcoat=0;
+            const hit = (r.sceneSnapshot().meshes as {submitted:{coat?:{weight:number}}}[])[0]!;
+            expect(hit.submitted.coat?.weight).toBe(.5);
+            expect((await center())[1]!).toBeLessThan(.002);
+        }
+        r.mode="raster"; m.clearcoat=1; r.rayTracedReflections=false;
+        expect((await center())[1]!).toBeLessThan(.002);
+        r.rayTracedReflections=true; m.color.setRGB(1,1,1); m.metalness=1; m.roughness=0; m.normalMap=right;
+        const split = await center();
+        expect(split[0]!).toBeCloseTo(.96,2); expect(split[1]!).toBeCloseTo(.04,2);
+        m.clearcoatNormalMap=null;
+        const shared = await center();
+        expect(shared[0]!).toBeCloseTo(1,2); expect(shared[1]!).toBeLessThan(.002);
+        m.clearcoatNormalMap=left; m.clearcoatRoughness=.8;
+        expect((await center())[1]!).toBeLessThan(.002);
+    } finally { r.dispose(); }
+});
+
 it("exact graphics > reflection masks reject invalid views and stay owned by the project", () => {
     const r = view(), scene = new Scene(), camera = new PerspectiveCamera();
     const borrowed = createTexture({width:1,height:1,format:"r8unorm"});

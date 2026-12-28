@@ -500,9 +500,12 @@ export class Renderer {
     private fogSunRt = false;
     private localShadowCasters = false;
     /**
-     * Ray traced specular reflections (光追反射) of the opaque surfaces rougher than 0.65 are left to the environment; smoother ones trace rays
-     * per shaded surface (DXR 1.1 inline ray queries, see {@link Renderer.reflectionSamples}) and reflect the scene, the probes' light and the sky. Falls back to the environment map without ray
-     * tracing hardware. Replaces screen space reflections for the opaque pass.
+     * Ray traced specular reflections (光追反射) of opaque surfaces, including {@link MeshPhysicalMaterial.clearcoat}.
+     * Raster fades each layer to environment lighting from roughness 0.5 to 0.65. Hybrid traces rough layers too.
+     * Equal normal and roughness share paths. Distinct base and coat can each spend {@link Renderer.reflectionSamples}.
+     * Hybrid and realtime PT use one specular reconstruction guide, chosen by integrated reflectance.
+     * Without traced reflections the coat uses ambient and environment lighting. SSR covers the base only.
+     * Inspect submitted layer inputs via {@link Renderer.sceneSnapshot}. PT always traces reflections.
      */
     rayTracedReflections = (renderConfig.extra.rtReflections as boolean | undefined) ?? true;
     /**
@@ -535,7 +538,7 @@ export class Renderer {
         this.sampleLimit = value;
     }
     private reflectionCount = 1;
-    /** Raster specular reflection samples (光追反射采样) per eligible opaque shading point, integer 1..64, default 1.
+    /** Raster specular reflection samples (光追反射采样) per distinct eligible opaque lobe at a shading point, integer 1..64, default 1.
      * Full spatial samples and perSample materials share one shifted Hammersley set across projections
      * (空间采样、反射降噪). Shared coverage shades a centroid once. Cost scales with count, spatial shading and
      * {@link Renderer.reflectionBounces}. Hybrid, PT, hair paths and screen-space reflections are unaffected.
@@ -551,7 +554,7 @@ export class Renderer {
         this.reflectionCount = count;
     }
     /** Per-view raster reflection budgets (按材质分配反射采样、湿面降噪). Each entry replaces
-     * {@link Renderer.reflectionSamples} with 1..64 paths per eligible shading point of that material.
+     * {@link Renderer.reflectionSamples} with 1..64 paths per distinct eligible base or coat lobe at each shading point.
      * Changes apply on render without editing materials. Delete an entry to use the view default again.
      * No savings are guaranteed when one material dominates or neighboring pixels have different budgets.
      * The largest budget in a GPU wave can dominate. See {@link GraphicsSnapshot.reflectionSampleOverrides}.
@@ -727,6 +730,7 @@ export class Renderer {
     private readonly sampleMaterialIds = new Set<number>();
     private materialFlags = new Uint32Array(0);
     private normalFilters = new Uint8Array(0);
+    private coatInputs = new Float32Array(0);
     private shifts: [number, number][] | null = null;
     private readonly sampleProjection = new Matrix4();
     private readonly sampleView = new Matrix4();
@@ -1282,6 +1286,7 @@ export class Renderer {
      * `rayCutout` identifies packed meshes using tightened acceleration inputs. See {@link Mesh.trimRayCutouts}.
      * `submitted` reads the last GPU table by material ID. Compare `specularAA` and base/coat variance
      * bindings with current material properties. Binding alone does not prove visibility or pixel contribution.
+     * Positive `coat` inputs show weight and roughness before texture modulation and filtering.
      * Ray hits use authored roughness. Live via {@link ctl.scene.render}.
      * Attributes list materialized arrays. Optional `audit` scans source triangles once per geometry on this page.
      * @example console.log(renderer.sceneSnapshot(0, 20));
@@ -1297,6 +1302,9 @@ export class Renderer {
             const flags = this.materialFlags[slot.materialIndex]!, modes = this.normalFilters[slot.materialIndex]!;
             const submitted = {
                 materialId: slot.materialId,
+                ...(this.coatInputs[2 * slot.materialIndex]! > 0 ? {coat: {
+                    weight: this.coatInputs[2 * slot.materialIndex], roughness: this.coatInputs[2 * slot.materialIndex + 1],
+                }} : {}),
                 primary: this.lastGraphics?.reference ? "reference" : slot.forward ? "forward" : (slot.flags & 32) ? "visibility" : "none",
                 specularAA: !!(flags & MATERIAL_SPECULAR_AA), normalVariance: !!(modes & 3), coatNormalVariance: !!(modes & 12),
                 perSample: !!(flags & MATERIAL_PER_SAMPLE),
@@ -1556,7 +1564,7 @@ export class Renderer {
             raySampleLimitRequested: this.raySampleLimit,
             /** Float32 submitted to realtime shaders, null in reference mode. Does not prove any ray exceeded it. */
             raySampleLimit: reference ? null : this.frameFloats[105]!,
-            /** Default raster paths per eligible opaque shading point, null when inapplicable. */
+            /** Default raster paths per distinct eligible opaque reflection lobe, null when inapplicable. */
             reflectionSamples: rasterReflections ? reflectionBudget & 255 : null,
             /** {@link Renderer.reflectionSampleMask} resource ID and mip-0 dimensions. Bound reports a submitted
              * descriptor, not sampled values, surviving pixels or paths actually traced. */
@@ -2120,6 +2128,7 @@ export class Renderer {
             this.materialBuffer = table.materials;
             this.materialFlags = table.flags;
             this.normalFilters = table.normalFilters;
+            this.coatInputs = table.coatInputs;
             this.materialSignature = signature;
         } else if (hadOverrides || this.sampleMaterialIds.size || this.reflectionBindings.size) {
             // View-local changes need only a flags word. No material repack, instance edits or acceleration rebuild.

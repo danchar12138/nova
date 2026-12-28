@@ -557,7 +557,10 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
         float ga = 2.0404 * albedo - 0.3324, gb = -4.7951 * albedo + 0.6417, gc = 2.7552 * albedo + 0.6903;
         s.occlusion *= max(ao, ((ao * ga + gb) * ao + gc) * ao);
     }
-    float4 reflection = float4(0, 0, 0, 0);
+    float4 reflection = 0, coatReflection = 0;
+    float3 coatNormal = dot(s.coatNormal, s.coatNormal) > 0.0 ? s.coatNormal : s.normal;
+    float coatDistance = 1e4;
+    bool coatTraced = false;
     LocalShadowSet lightShadow = emptyShadowSet();
     bool reconstructSun = sigma && !sssSkin && !hairTraced;
     float sunRay = -1.0, penumbra = 65504.0, mapVisibility = 1.0;
@@ -594,7 +597,10 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
     }
 #ifndef NOVA_NO_RT_REFLECTIONS
     // The raster renderer traces reflections of smooth surfaces only; the hybrid renderer has a denoiser for the noisy rough ones too.
-    if (((p.flags & 2u) != 0 && s.roughness < (hy != kInvalid ? 1.01 : 0.65)) || hairTraced)
+    float roughLimit = hy != kInvalid ? 1.01 : 0.65;
+    bool traceCoat = s.coatWeight > 0.0 && s.coatRoughness < roughLimit;
+    bool traceBase = s.roughness < roughLimit && (!traceCoat || s.specularWeight > 0.0 || s.metalness > 0.0 || s.thinFilm > 0.0);
+    if (((p.flags & 2u) != 0 && (traceBase || traceCoat)) || hairTraced)
     {
         RtScene sc;
         sc.instances = p.instances;
@@ -616,14 +622,32 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
         }
         else
 #endif
+        {
+            // Trace the two distributions independently. A shared normal and roughness
+            // need only one integral. Keep the path integrator in a single loop body.
+            bool share = traceCoat && traceBase && s.roughness == s.coatRoughness && all(coatNormal == s.normal);
+            float baseImportance = reflectionImportance(s, viewDir);
+            float coatF0 = dielectricF0Scalar(s.coatIor);
+            float coatImportance = saturate(s.coatWeight) * lerp(coatF0, 1.0, pow(1.0 - saturate(dot(coatNormal, viewDir)), 5.0));
+            coatTraced = traceCoat;
+            [loop] for (uint layer = traceBase ? 0u : 1u; layer < (traceCoat && !share ? 2u : 1u); layer++)
+            {
+                float roughness = layer == 0u ? s.roughness : s.coatRoughness;
+                float3 normal = layer == 0u ? s.normal : coatNormal;
+                float importance = share ? max(baseImportance, coatImportance) : (layer == 0u ? baseImportance : coatImportance);
+                float distance;
+                float4 incoming;
 #ifdef NOVA_RESOLVE_PT
-        if (pathTracingOn())
-            reflection = ptSpecular(sc, position, geometricNormal, s.normal, viewDir, s.roughness, id.xy, f, rtDfg, rtSampler, p.env[0].ptBounces - 1u, makeRcView(), reflectionDistance);
-        else
+                if (pathTracingOn())
+                    incoming = ptSpecular(sc, position, geometricNormal, normal, viewDir, roughness, id.xy, f, rtDfg, rtSampler, p.env[0].ptBounces - 1u, makeRcView(), distance);
+                else
 #endif
-            reflection = traceReflectionEx(sc, position, geometricNormal, s.normal, viewDir, s.roughness, reflectionImportance(s, viewDir), id.xy, f, rtDdgi[0], makeRcView(), rtDfg, rtSampler, reflectionDistance, projection, ss.materialFlags);
-        if (hy == kInvalid && !hairTraced)
-            reflection.a *= 1.0 - smoothstep(0.5, 0.65, s.roughness);   // rough surfaces fade to the probes and the environment
+                    incoming = traceReflectionEx(sc, position, geometricNormal, normal, viewDir, roughness, importance, id.xy, f, rtDdgi[0], makeRcView(), rtDfg, rtSampler, distance, projection, ss.materialFlags);
+                if (hy == kInvalid) incoming.a *= 1.0 - smoothstep(0.5, 0.65, roughness);
+                if (layer == 0u) { reflection = incoming; reflectionDistance = distance; }
+                if (layer == 1u || share) { coatReflection = incoming; coatDistance = distance; }
+            }
+        }
     }
 #endif
 #endif
@@ -725,7 +749,7 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
 #endif
         bool separateSun = reconstructSun && sunRay >= 0.0;
         HybridShading hs = shadeSurfaceHybrid(s, viewDir, position, (ss.instanceFlags & kInstanceReceiveShadow) != 0, id.xy, f, res, reflection, lightShadow,
-                                              sunRay, true, restirDiffuse, restirSpecular, giSample, separateSun);
+                                              sunRay, true, restirDiffuse, restirSpecular, giSample, separateSun, coatReflection);
         if (separateSun)
         {
             hybridUav(hy, kHybridPenumbra)[id.xy] = float4(penumbra, 0, 0, 0);
@@ -764,8 +788,13 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
                 giWriteEmpty(hy, id.xy);
         }
         // The denoiser knows one roughness: anisotropic highlights are as sharp as their narrow axis.
-        float guideRoughness = s.roughness;
-        if (s.anisotropy > 0.0)
+        // Match the single specular guide and distance to the dominant integrated
+        // lobe. A random miss must not switch interfaces and invalidate history.
+        bool coatGuide = coatTraced && hs.coatDominant;
+        if (coatGuide) reflectionDistance = coatDistance;
+        float3 guideNormal = coatGuide ? coatNormal : s.normal;
+        float guideRoughness = coatGuide ? s.coatRoughness : s.roughness;
+        if (!coatGuide && s.anisotropy > 0.0)
         {
             float a = clamp(s.anisotropy, 0.0, 0.99);
             float alpha = max(s.roughness, kMinRoughness);
@@ -803,13 +832,13 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
             diffuse *= 1.0 - sssWeight;
         }
         hybridUav(hy, kHybridDiffuseSignal)[id.xy] = nrdPackSignal(diffuse / diffuseFactor, giSample.a > 0.0 ? nrdNormHitDist(giDistance, viewZ, 1.0) : 0.05);
-        hybridUav(hy, kHybridSpecularSignal)[id.xy] = nrdPackSignal(specular / specularFactor, nrdNormHitDist(reflectionDistance, viewZ, s.roughness));
-        hybridUav(hy, kHybridNormalRoughness)[id.xy] = nrdPackNormalRoughness(s.normal, guideRoughness);
+        hybridUav(hy, kHybridSpecularSignal)[id.xy] = nrdPackSignal(specular / specularFactor, nrdNormHitDist(reflectionDistance, viewZ, coatGuide ? s.coatRoughness : s.roughness));
+        hybridUav(hy, kHybridNormalRoughness)[id.xy] = nrdPackNormalRoughness(guideNormal, guideRoughness);
         hybridUav(hy, kHybridViewZ)[id.xy] = float4(viewZ, 0, 0, 0);
         hybridUav(hy, kHybridDiffuseFactor)[id.xy] = float4(diffuseFactor, 0);
         hybridUav(hy, kHybridSpecularFactor)[id.xy] = float4(specularFactor, 0);
         hybridUav(hy, kHybridEmission)[id.xy] = float4((hs.emission + nrdExcess(specular, specularFactor)) * exposure, 0);
-        hybridUav(hy, kHybridGuideNormal)[id.xy] = float4(s.normal, guideRoughness);
+        hybridUav(hy, kHybridGuideNormal)[id.xy] = float4(guideNormal, guideRoughness);
         radiance = float4((diffuse + specular + hs.emission + hs.sun * sunRay) * exposure, 1.0);
         return;
     }
@@ -819,7 +848,7 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
     {
         // Skin of the rasterizer: the scattered share of the diffuse light goes to the blur pass, which adds albedo * blurred irradiance to the image.
         HybridShading hs = shadeSurfaceHybrid(s, viewDir, position, (ss.instanceFlags & kInstanceReceiveShadow) != 0, id.xy, f, res, reflection, lightShadow, sunRay, true,
-                                              float3(0, 0, 0), float3(0, 0, 0), float4(0, 0, 0, 0));
+                                              float3(0, 0, 0), float3(0, 0, 0), float4(0, 0, 0, 0), false, coatReflection);
         float w = saturate(s.subsurface);
         float3 diffuseAll = hs.diffuse + hs.crispDiffuse;
         float3 rest = hs.specular + hs.emission - hs.crispDiffuse + (1.0 - w) * diffuseAll;
@@ -829,7 +858,7 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
         return;
     }
 #endif
-    float3 color = shadeSurface(s, viewDir, position, (ss.instanceFlags & kInstanceReceiveShadow) != 0, id.xy, f, res, reflection, lightShadow, sunRay);
+    float3 color = shadeSurface(s, viewDir, position, (ss.instanceFlags & kInstanceReceiveShadow) != 0, id.xy, f, res, reflection, lightShadow, sunRay, coatReflection);
     if (causticMapPossible() && s.transmission <= 0.0)
     {
         CausticView caustics = causticViewFromTable(p.env[0].caustic);
