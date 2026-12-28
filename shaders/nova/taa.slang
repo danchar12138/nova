@@ -299,7 +299,10 @@ void main(uint3 id : SV_DispatchThreadID)
     {
         float2 reflected = p.mirrorMotion.Load(int3(base,0));
         float2 delta = reflected * float2(p.size);
-        if (any(localVariance > 0.0))
+        // History clipping can admit an edge two texels away even when the inner
+        // 3x3 is constant. Use the same support to decide whether motion matters.
+        bool hasDetail = any(variance > 0.0);
+        if (hasDetail)
         {
             for (int side=0; side<4; side++)
             {
@@ -312,7 +315,7 @@ void main(uint3 id : SV_DispatchThreadID)
         // A reflected object can move even if its radiance is constant. When the
         // reflected hits move coherently, test which layer carries local detail.
         // Keep silhouette crossings on the measured hit motion.
-        if (dot(delta,delta) > 0.01 && any(localVariance > 0.0) && divergence < 0.0025)
+        if (dot(delta,delta) > 0.01 && hasDetail && divergence < 0.0025)
         {
             float2 receiver = (float2(base) + 0.5 - p.jitter) / float2(p.renderSize) + mv;
             float2 image = receiver + reflected;

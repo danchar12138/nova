@@ -617,11 +617,11 @@ it("exact graphics > mirror motion preserves stationary receiver detail under mo
     panel.rayOnly = true; panel.position.z = 2;
     scene.add(new Mesh(new PlaneGeometry(2,2),metal),panel);
     const shifts = Array.from({length:16},(_,i) => [(i+.5)/16-.5,0] as const);
-    async function rows(reference: boolean) {
+    async function rows(reference: boolean, speed = 1.12) {
         r.antialiasing = reference ? shifts : "taa"; r.resetTemporal();
         const samples: number[] = [];
         for (let t=reference ? 16 : 0; t<48; ++t) {
-            panel.position.x = 2*(t-24)*1.12/97; r.render(scene,camera);
+            panel.position.x = 2*(t-24)*speed/97; r.render(scene,camera);
             if (t<16) continue;
             const {pixels} = await r.sceneColor.readFloats("rgb");
             for (let i=12; i<85; ++i) samples.push(pixels[3*(48*97+i)]!);
@@ -640,6 +640,19 @@ it("exact graphics > mirror motion preserves stationary receiver detail under mo
             for (let i=73; i<errors.length; ++i) delta += Math.abs(errors[i]!-errors[i-73]!);
             expect(delta/(errors.length-73)).toBeLessThan(.085);
         }
+        // A flat 3x3 neighborhood can still be close enough to a receiver edge
+        // for the moving reflected plane to pull that edge into the next frame.
+        metal.map = stripes(97,7); emitter.map = null;
+        metal.needsUpdate = emitter.needsUpdate = true;
+        const reference = await rows(true,2.7), actual = await rows(false,2.7);
+        let error = 0, variation = 0;
+        for (let i=0; i<actual.length; ++i) {
+            const delta = actual[i]!-reference[i]!;
+            error += Math.abs(delta);
+            if (i>=73) variation += Math.abs(delta-(actual[i-73]!-reference[i-73]!));
+        }
+        expect(error/actual.length).toBeLessThan(.006);
+        expect(variation/(actual.length-73)).toBeLessThan(.008);
     } finally { r.dispose(); }
 });
 

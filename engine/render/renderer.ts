@@ -350,7 +350,7 @@ export class Renderer {
      * @effect 减少镜面反射中移动物体的拖影，允许关闭倒影重投影。Track moving reflections on polished metals to reduce ghosting.
      * Native point TAA with ray traced reflections automatically projects the first opaque hit
      * across both mirror planes. Flat metal only (metalness > .95, roughness <= .04, no separate coat).
-     * Local history comparison preserves receiver detail where reflected hits move together.
+     * History comparison includes nearby receiver edges in the clipping footprint when reflected hits move together.
      * Layered effects and subpixel edges can still shimmer. Disable to compare or supply custom motion
      * to {@link TemporalResolve}. Inspect {@link Renderer.mirrorMotion} after rendering (4 bytes/render pixel).
      * Multisampled raster mirrors also expose {@link Renderer.mirrorLayer} (8 additional bytes/render pixel).
