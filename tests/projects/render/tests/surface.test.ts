@@ -1,4 +1,4 @@
-import { compressTexture, GpuSceneResources, DataTexture, PlaneGeometry, MeshPhysicalMaterial, DirectionalLight, Bloom, Mesh, SphereGeometry, MeshStandardMaterial, Renderer, Scene, createComputePipeline, TextureUsage, RenderSurface, SpatialResolve, display, viewRelative, Vector3, PerspectiveCamera, Group, WorldPages, MeshBasicMaterial, WorldPartition } from "nova";
+import { Decal, compressTexture, GpuSceneResources, DataTexture, PlaneGeometry, MeshPhysicalMaterial, DirectionalLight, Bloom, Mesh, SphereGeometry, MeshStandardMaterial, Renderer, Scene, createComputePipeline, TextureUsage, RenderSurface, SpatialResolve, display, viewRelative, Vector3, PerspectiveCamera, Group, WorldPages, MeshBasicMaterial, WorldPartition } from "nova";
 import { expect, it } from "nova/test";
 
 it("standalone stages > custom path > per-view spatial, temporal, resize, fit and invalid input", async () => {
@@ -421,4 +421,53 @@ it("standalone stages > specular footprint shares original BC5 images and update
         tex.mipFilter="nearest"; tex.needsUpdate=true; resources.uploadMaterials([material]);
         expect(resources.normalDirectionBytes).toBe(0);
     } finally { resources.dispose(); }
+});
+
+it("standalone stages > specular footprint retires unbound images independently across scene revisits", async () => {
+    const r = new Renderer({width:64,height:64,present:false,upscaler:"off"});
+    const scene = new Scene(), camera = new PerspectiveCamera(50,1,.1,50);
+    const raw = new DataTexture(new Uint8Array(16*16*4).fill(128),16,16);
+    const packed = compressTexture(raw.clone(),{format:"bc5"});
+    const m = new MeshPhysicalMaterial({normalMap:packed,clearcoatNormalMap:packed,clearcoat:1,roughness:.3});
+    camera.position.z=6; scene.add(new Mesh(new PlaneGeometry(2,2),m));
+    r.mode="raster"; r.antialiasing="none"; r.debugView="roughness"; r.autoExposure=false;
+    function render(changed=false) {
+        if (changed) m.needsUpdate=true;
+        r.render(scene,camera);
+        return r.graphicsSnapshot()!.materialTextureCache;
+    }
+    try {
+        const first=render(), aux=4*(64+16+4+1);
+        const sample=async () => (await r.sceneColor.readFloats("rgb")).pixels[3*(32*64+32)]!;
+        const before=await sample();
+        expect(before).toBeGreaterThan(.2);
+        expect(first.views).toBe(1); expect(first.images).toBe(2);
+        expect(first.uploadedBytes).toBe(packed.data!.byteLength+aux);
+        expect(render().uploadedBytes).toBe(0);
+        m.specularAA=false;
+        expect(render(true).idleBytes).toBe(aux);
+        expect(render().releasedBytes).toBe(aux);
+        expect(render().images).toBe(1);
+        m.specularAA=true;
+        expect(render(true).uploadedBytes).toBe(aux);
+        m.normalMap=m.clearcoatNormalMap=null;
+        expect(render(true).idleBytes).toBe(first.boundBytes);
+        m.normalMap=m.clearcoatNormalMap=packed;
+        expect(render(true).uploadedBytes).toBe(0);
+        m.normalMap=m.clearcoatNormalMap=null;
+        expect(render(true).views).toBe(0);
+        expect(render().releasedBytes).toBe(first.boundBytes);
+        expect(render().images).toBe(0);
+        m.normalMap=m.clearcoatNormalMap=packed;
+        expect(render(true).uploadedBytes).toBe(first.boundBytes);
+        expect(await sample()).toBeCloseTo(before,5);
+        expect(first.idleBytes).toBe(0);
+        const decal=new Decal({map:raw}); scene.add(decal);
+        m.map=m.normalMap=raw; m.clearcoatNormalMap=null;
+        render(true); expect(render().images).toBe(3);
+        m.map=m.normalMap=null;
+        render(true); expect(render().images).toBe(1);
+        expect(render().boundBytes).toBe(4*(256+64+16+4+1));
+        scene.remove(decal); render(); expect(render().images).toBe(0);
+    } finally { r.dispose(); }
 });

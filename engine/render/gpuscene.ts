@@ -770,10 +770,61 @@ export class GpuSceneResources extends GpuGeometryCache {
     /** Unique direction and auxiliary variance payload in this table, excluding device alignment and cached unused images. */
     normalDirectionBytes = 0;
     private readonly boundDirections = new Set<number>();
-    private readonly textures = new Map<number, { gpu: GpuTexture; direction?: GpuTexture; directionBytes: number; version: number }>();
+    private readonly textures = new Map<number, { gpu: GpuTexture; bytes: number; idle: boolean; direction?: GpuTexture; directionBytes: number; directionIdle: boolean; version: number }>();
     private readonly samplers = new Map<string, GpuSampler>();
     private readonly materialIndex = new Map<number, number>();
-    private readonly textureViews = new Map<number, { gpu: GpuBuffer; words: Uint32Array }>();
+    private readonly textureViews = new Map<number, { gpu: GpuBuffer; words: Uint32Array; table: number }>();
+
+    private tableRevision = 0;
+    private readonly tableKeys = new Set<number>();
+    private readonly frameKeys = new Set<number>();
+    private cacheDirty = false;
+    private textureUploads = 0;
+    private textureReleases = 0;
+    private cacheStats = Object.freeze({ images: 0, views: 0, boundBytes: 0, idleBytes: 0, directionBytes: 0, uploadedBytes: 0, releasedBytes: 0 } satisfies Record<string, number>);
+
+    /** @internal Reset transient bindings before gathering decals. */
+    beginTextureFrame(): void {
+        this.frameKeys.clear();
+        this.textureUploads = this.textureReleases = 0;
+    }
+
+    /** @internal Renderer only. Standalone borrowers retain images until replacement or disposal. */
+    finishTextureFrame() {
+        if (!this.cacheDirty && !this.frameKeys.size) return this.cacheStats;
+        let boundBytes = 0, idleBytes = 0, directionBytes = 0, images = 0;
+        for (const [key, entry] of this.textures) {
+            const bound = this.tableKeys.has(key) || this.frameKeys.has(key);
+            // Keep one intervening frame for alternating views. BC5 can remain bound without its statistics.
+            if (!bound && entry.idle) {
+                entry.gpu.dispose(); entry.direction?.dispose();
+                this.textureReleases += entry.bytes + entry.directionBytes;
+                this.textures.delete(key);
+                continue;
+            }
+            entry.idle = !bound;
+            ++images;
+            if (bound) boundBytes += entry.bytes; else idleBytes += entry.bytes;
+            if (!entry.direction) continue;
+            const filtered = this.boundDirections.has(key);
+            if (!filtered && entry.directionIdle) {
+                entry.direction.dispose(); entry.direction = undefined;
+                this.textureReleases += entry.directionBytes;
+                entry.directionBytes = 0;
+                continue;
+            }
+            entry.directionIdle = !filtered;
+            ++images;
+            directionBytes += entry.directionBytes;
+            if (filtered) boundBytes += entry.directionBytes; else idleBytes += entry.directionBytes;
+        }
+        for (const [key, view] of this.textureViews) if (view.table !== this.tableRevision) {
+            view.gpu.dispose(); this.textureViews.delete(key);
+        }
+        const uploadedBytes = this.textureUploads, releasedBytes = this.textureReleases;
+        this.cacheDirty = !!(idleBytes || uploadedBytes || releasedBytes || this.frameKeys.size);
+        return this.cacheStats = Object.freeze({ images, views: this.textureViews.size, boundBytes, idleBytes, directionBytes, uploadedBytes, releasedBytes });
+    }
 
     private table: GpuBuffer | null = null;
     private records: GpuBuffer | null = null;
@@ -794,6 +845,9 @@ export class GpuSceneResources extends GpuGeometryCache {
         const coatInputs = new Float32Array(2 * list.length);
         this.specularAAMaterials = this.normalVarianceMaterials = 0;
         this.normalDirectionBytes = 0;
+        this.tableKeys.clear();
+        ++this.tableRevision;
+        this.cacheDirty = true;
         this.boundDirections.clear();
         this.materialImages.clear();
         this.boundVersions.clear();
@@ -871,15 +925,15 @@ export class GpuSceneResources extends GpuGeometryCache {
     /** Project images referenced by the current material table. Attach them to the table buffer's sampledTextures. */
     readonly materialImages = new Set<GpuTexture>();
     private materialImage(t: Texture): GpuTexture | null {
-        const image = this.getTexture(t);
+        const image = this.uploadTexture(t, false);
         if (image && t.gpuSource) this.materialImages.add(image);
         return image;
     }
 
     /** Borrows a GPU image or uploads (or refreshes) a CPU Texture. Returns the GPU texture, or null when the texture has no data yet. */
-    getTexture(t: Texture): GpuTexture | null { return this.uploadTexture(t, false); }
+    getTexture(t: Texture): GpuTexture | null { return this.uploadTexture(t, false, true); }
 
-    private uploadTexture(t: Texture, normalVariance: boolean): GpuTexture | null {
+    private uploadTexture(t: Texture, normalVariance: boolean, frameOnly = false): GpuTexture | null {
         if (t.gpuSource) {
             t.sampledIndex(t.gpuSource);
             return t.gpuSource;
@@ -887,6 +941,7 @@ export class GpuSceneResources extends GpuGeometryCache {
         if (!t.data) return null;
         // Texture IDs are positive. Keep normal-only alpha private when other slots use this image.
         const key = normalVariance && t.format !== "bc5" ? ~t.id : t.id;
+        (frameOnly ? this.frameKeys : this.tableKeys).add(key);
         const existing = this.textures.get(key);
         // Attaching statistics to an existing BC5 image must not retire its scene or project bindings.
         const shared = existing?.version === t.version ? existing.gpu : undefined;
@@ -952,15 +1007,19 @@ export class GpuSceneResources extends GpuGeometryCache {
         }
         if (!shared) existing?.gpu.dispose();
         existing?.direction?.dispose();
-        this.textures.set(key, { gpu, direction, directionBytes, version: t.version });
+        this.cacheDirty = true;
+        this.textureUploads += (shared ? 0 : total) + directionBytes;
+        if (existing) this.textureReleases += (shared ? 0 : existing.bytes) + existing.directionBytes;
+        this.textures.set(key, { gpu, bytes: total, idle: false, direction, directionBytes, directionIdle: false, version: t.version });
         return gpu;
     }
 
     // Upper 24 bits of both normal records hold a one-based direction SRV. Low byte is modes or UV channel.
     private directionWord(t: Texture): number {
-        const entry = this.textures.get(t.format === "bc5" ? t.id : ~t.id)!;
-        if (!this.boundDirections.has(t.id)) {
-            this.boundDirections.add(t.id);
+        const key = t.format === "bc5" ? t.id : ~t.id;
+        const entry = this.textures.get(key)!;
+        if (!this.boundDirections.has(key)) {
+            this.boundDirections.add(key);
             this.normalDirectionBytes += entry.directionBytes;
         }
         return (entry.direction!.srvIndex + 1) << 8;
@@ -992,9 +1051,10 @@ export class GpuSceneResources extends GpuGeometryCache {
         const key = variance ? ~texture.id : texture.id;
         let entry = this.textureViews.get(key);
         if (!entry) {
-            entry = { gpu: createBuffer({ size: 32, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: `material view ${texture.id}` }), words: new Uint32Array(0) };
+            entry = { gpu: createBuffer({ size: 32, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: `material view ${texture.id}` }), words: new Uint32Array(0), table: this.tableRevision };
             this.textureViews.set(key, entry);
         }
+        entry.table = this.tableRevision;
         if (entry.words.length !== 8 || words.some((value, index) => value !== entry!.words[index])) {
             entry.gpu.write(new Uint8Array(words.buffer)); entry.words = words;
         }
@@ -1214,6 +1274,7 @@ export class GpuSceneResources extends GpuGeometryCache {
         for (const s of this.samplers.values()) s.dispose();
         for (const entry of this.textureViews.values()) entry.gpu.dispose();
         this.textureViews.clear();
+        this.frameKeys.clear(); this.tableKeys.clear();
         this.normalDirectionBytes = 0;
         this.boundDirections.clear();
         this.materialImages.clear();

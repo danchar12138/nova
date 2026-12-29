@@ -1296,6 +1296,8 @@ export class Renderer {
     /** Frozen snapshot of the last submitted graph, not GPU completion. Null before first render, after failure or disposal.
      * See {@link GraphicsSnapshot} for actual paths, sizes in pixels, timings in ms and logical storage.
      * 阴影闪烁或缺失时，先核对 {@link GraphicsSnapshot.shadowMaps} 与 {@link GraphicsSnapshot.rayTracedShadows}。
+     * See {@link GraphicsSnapshot.materialTextureCache} for owned image payload.
+     * @effect Inspect materialTextureCache for texture uploads and idle bytes after unloading a scene. 查看换区后贴图绑定、闲置和释放量。
      * @example console.log(renderer.graphicsSnapshot()?.shadowMaps);
      */
     graphicsSnapshot(): GraphicsSnapshot | null { return this.lastGraphics; }
@@ -1544,6 +1546,10 @@ export class Renderer {
             normalVarianceMaterials: this.resources.normalVarianceMaterials,
             /** Unique bound normal statistics (bytes). RG8 for automatic RGBA8 mips, RGBA8 for trilinear BC5, both from mip 1. */
             normalDirectionBytes: this.resources.normalDirectionBytes,
+            /** Renderer-owned material and decal image payload. Idle images survive one intervening render.
+             * directionBytes is included in boundBytes + idleBytes. Uploads and releases cover this submission.
+             * Excludes view buffers, borrowed/virtual images, alignment and deferred device destruction. */
+            materialTextureCache: this.resources.finishTextureFrame(),
             /** GPU positions written for CPU mesh motion, including initialization. */
             positionHistoryVertices,
             trackVertexMotion: this.trackVertexMotion,
@@ -1930,6 +1936,7 @@ export class Renderer {
         const uploaded = this.resources.uploadedBytes, tables = this.resources.rangeUploadBytes;
         this.atmosphereState?.beforeRender();
         const history = this.resources.historyVertices;
+        this.resources.beginTextureFrame();
         const drawables = this.prepare(scene, camera);
         // Observe the inputs before a one-shot effect can disable itself during apply().
         const sampleChange = this.changedStack(this.sampleEffects, this.previousSamples);
