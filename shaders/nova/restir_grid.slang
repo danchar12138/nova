@@ -31,6 +31,7 @@ void insertLights(uint3 id : SV_DispatchThreadID)
         return;
     float3 lower, upper, center = 0;
     float radius = 0;
+    float3 facing = 0;
     if (id.x < rp.cloudCount)
     {
         float4 pr = p.cloudPos[id.x];
@@ -43,6 +44,8 @@ void insertLights(uint3 id : SV_DispatchThreadID)
         uint t = (id.x - rp.cloudCount) * 4;
         float4 a = p.tris[t];
         float3 b = a.xyz + p.tris[t + 2].xyz, c = a.xyz + p.tris[t + 3].xyz;
+        center = a.xyz;
+        facing = cross(p.tris[t + 2].xyz, p.tris[t + 3].xyz) * p.tris[t + 1].w;
         lower = min(a.xyz, min(b, c)) - a.w;
         upper = max(a.xyz, max(b, c)) + a.w;
     }
@@ -56,11 +59,18 @@ void insertLights(uint3 id : SV_DispatchThreadID)
         for (int y = lo.y; y <= hi.y; y++)
             for (int x = lo.x; x <= hi.x; x++)
             {
+                float3 corner = rp.gridOrigin.xyz + float3(x,y,z) * rp.gridOrigin.w;
                 if (radius > 0.0)
                 {
-                    float3 corner = rp.gridOrigin.xyz + float3(x,y,z) * rp.gridOrigin.w;
                     float3 gap = center - clamp(center, corner, corner + rp.gridOrigin.w);
                     if (dot(gap, gap) > radius * radius) continue;
+                }
+                else if (any(facing != 0))
+                {
+                    // Keep straddling cells. A box wholly behind a one-sided emitter
+                    // must not spend a grid slot that could hold a contributing light.
+                    float3 farthest = corner + select(facing > 0, rp.gridOrigin.www, float3(0));
+                    if (dot(facing, farthest - center) < 0) continue;
                 }
                 uint cell = rsCellIndex(rp, int3(x, y, z));
                 uint slot;

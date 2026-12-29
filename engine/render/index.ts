@@ -11,6 +11,7 @@ export { SceneAccel } from "./accel";
 export type { ReferenceMesh } from "./accel";
 export { GlobalIllumination } from "./ddgi";
 export type { DdgiInputs } from "./ddgi";
+export type { RestirSettings } from "./restir";
 export type { RestirGi } from "./restirgi";
 export type { RadianceCache } from "./radiance_cache";
 export { RenderFrame, type RenderFrameOptions } from "./frame";

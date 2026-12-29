@@ -6,6 +6,8 @@ import { applyRenderSettings, validateRenderSettings } from "./settings";
 import {
     BufferUsage, ComputePipeline, GpuBuffer, GpuSampler, GpuTexture, TextureUsage, createBuffer, createComputePipeline, createTexture,
 } from "../gpu";
+import { Matrix4 } from "../math/matrix";
+import { BackSide, DoubleSide } from "../scene/material";
 import type { LightCloud } from "../scene/lightcloud";
 import { InstancedMesh, type Mesh } from "../scene/mesh";
 
@@ -24,8 +26,8 @@ const MAX_TRIANGLES = 262144;
 export class RestirSettings {
     /** Whether the light cloud and emissive meshes light the scene. */
     enabled = true;
-    /** Candidate budget per shaded surface and frame. Point-only grids prefilter up to
-     * min(64, 8 × candidates) entries per cell by range. A fully sampled single contributor
+    /** Candidate budget per shaded surface and frame. Grid cells with up to
+     * min(64, 8 × candidates) entries prefilter by range and emitter facing. A fully sampled single point contributor
      * with deterministic visibility keeps hard shadows. Only the guide can reuse history. */
     candidates = 8;
     /** Grid cell edge in meters. Larger lights visit more cells. The camera grid spans 64 × 32 × 64 cells. */
@@ -36,7 +38,7 @@ export class RestirSettings {
     spatialRadius = 14;
     /** The temporal history counts at most this many samples. */
     maxHistory = 96;
-    /** Whether emissive meshes act as light sources. */
+    /** Sample mesh emission on the side selected by the material, including mirrored instances and double-sided faces. */
     emissiveMeshes = true;
     /** Range in meters of an emissive triangle's light. */
     emissiveRange = 8;
@@ -142,7 +144,7 @@ export class RestirDI {
             list.map(m => `${m.id}:${m.geometry.id}:${m.geometry.version}:${m instanceof InstancedMesh ? m.count : 1}`).join(",");
         if (layout !== this.lightLayout) { this.fresh = true; this.lightLayout = layout; }
         const key = `${s.emissiveRange}|` + list.map(m => [m.id, m.worldVersion, m.geometry.id, m.geometry.version,
-            m.material.id, m.material.version, m instanceof InstancedMesh ? `${m.instanceVersion}/${m.count}` : 0].join(":")).join(",");
+            m.material.id, m.material.version, m.material.side, m instanceof InstancedMesh ? `${m.instanceVersion}/${m.count}` : 0].join(":")).join(",");
         if (key !== this.triKey) {
             this.inputRevision++;
             this.triKey = key;
@@ -174,7 +176,7 @@ export class RestirDI {
             }
             const pa = pos.array, stride = pos.itemSize;
             const base = mesh.matrixWorld.elements;
-            const e = new Array<number>(16).fill(0);
+            const transform = new Matrix4(), e = transform.elements;
             const a = [0, 0, 0], b = [0, 0, 0], c = [0, 0, 0];
             for (let k = 0; k < copies; k++) {
                 if (instanced) {
@@ -186,6 +188,9 @@ export class RestirDI {
                         e[col * 4 + row] = sum;
                     }
                 } else for (let q = 0; q < 16; q++) e[q] = base[q]!;
+                // Store the emitting side with the radiance. World edges already include the mirror.
+                const facing = mesh.material.side === DoubleSide ? 0 :
+                    (mesh.material.side === BackSide ? -1 : 1) * (transform.determinant() < 0 ? -1 : 1);
                 const world = (v: number, out3: number[]): void => {
                     const x = pa[v * stride]!, y = pa[v * stride + 1]!, z = pa[v * stride + 2]!;
                     out3[0] = e[0]! * x + e[4]! * y + e[8]! * z + e[12]!;
@@ -197,7 +202,7 @@ export class RestirDI {
                     world(i0, a); world(i1, b); world(i2, c);
                     const o = n * 16;
                     out[o] = a[0]!; out[o + 1] = a[1]!; out[o + 2] = a[2]!; out[o + 3] = range;
-                    out[o + 4] = er; out[o + 5] = eg; out[o + 6] = eb; out[o + 7] = 0;
+                    out[o + 4] = er; out[o + 5] = eg; out[o + 6] = eb; out[o + 7] = facing;
                     out[o + 8] = b[0]! - a[0]!; out[o + 9] = b[1]! - a[1]!; out[o + 10] = b[2]! - a[2]!; out[o + 11] = 0;
                     out[o + 12] = c[0]! - a[0]!; out[o + 13] = c[1]! - a[1]!; out[o + 14] = c[2]! - a[2]!; out[o + 15] = 0;
                     n++;

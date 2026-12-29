@@ -58,6 +58,12 @@ struct LightEval
     float3 samplePoint;
 };
 
+// The orientation is packed beside RGB: 0 emits on both sides, +/-1 selects a world winding.
+float rsFacing(float cosine, float side)
+{
+    return side == 0.0 ? abs(cosine) : cosine * side;
+}
+
 /// Evaluates sample (u, v) of light `index` from the surface point `P`.
 LightEval rsEvalLight(StructuredBuffer<float4> cloudPos, StructuredBuffer<float4> cloudCol, StructuredBuffer<float4> tris, uint cloudCount, uint index, float2 uv, float3 P)
 {
@@ -91,7 +97,7 @@ LightEval rsEvalLight(StructuredBuffer<float4> cloudPos, StructuredBuffer<float4
         e.L = toLight / e.dist;
         e.samplePoint = x;
         e.jacobian = 0.5 * cl;
-        e.Li = b.rgb * (saturate(dot(n, -e.L)) * rangeWindow(e.dist, a.w) / d2);
+        e.Li = b.rgb * (saturate(rsFacing(dot(n, -e.L), b.w)) * rangeWindow(e.dist, a.w) / d2);
     }
     return e;
 }
@@ -211,32 +217,49 @@ Reservoir rsInitial(StructuredBuffer<uint> table, RestirParams rp, StructuredBuf
     uint cell = rsCellIndex(rp, cellCoord);
     uint population = cellCount[cell];
     uint n = min(population, rp.gridDims.w);
-    // Filter bounded point lists before sampling. The mask records eligible slots,
+    // Filter bounded cell lists before sampling. The mask records eligible slots,
     // so the BSDF budget and inverse PDF only count lights that can reach P.
     uint2 mask = 0;
-    bool compact = rp.triCount == 0u && n <= 64u && (n + 7u) / 8u <= rp.candidates;
+    bool compact = n <= 64u && (n + 7u) / 8u <= rp.candidates;
+    bool area = false;
     direct = compact && population == n;
     if (compact)
     {
         for (uint j = 0; j < n; ++j)
         {
             uint candidate = cellLights[cell * rp.gridDims.w + j];
-            float4 pr = cloudPos[candidate];
-            float3 delta = pr.xyz - P;
-            if (pr.w <= 0 || dot(delta, delta) < pr.w * pr.w)
-                mask[j >> 5] |= 1u << (j & 31u);
+            if (candidate < rp.cloudCount)
+            {
+                float4 pr = cloudPos[candidate];
+                float3 delta = pr.xyz - P;
+                if (pr.w > 0 && dot(delta, delta) >= pr.w * pr.w) continue;
+            }
+            else
+            {
+                // Plane orientation is constant across the triangle. Reject by a conservative
+                // distance bound, never by its centre or one random sample of its area.
+                uint t = (candidate - rp.cloudCount) * 4u;
+                float4 a = tris[t];
+                float3 u = tris[t+2].xyz, v = tris[t+3].xyz;
+                float3 relative = P - a.xyz;
+                if (rsFacing(dot(cross(u,v), relative), tris[t+1].w) <= 0.0) continue;
+                float3 gap = relative - clamp(relative, min(0.0,min(u,v)), max(0.0,max(u,v)));
+                if (a.w > 0 && dot(gap,gap) >= a.w * a.w) continue;
+                area = true;
+            }
+            mask[j >> 5] |= 1u << (j & 31u);
         }
         n = countbits(mask.x) + countbits(mask.y);
-        direct = direct && n <= rp.candidates;
+        direct = direct && !area && n <= rp.candidates;
     }
     if (n > 0)
     {
         float phase = nextFloat(rng);
-        uint count = compact ? min(n, rp.candidates) : rp.candidates;
+        uint count = compact && !area ? min(n, rp.candidates) : rp.candidates;
         uint rank = 0;
         for (uint m = 0; m < count; m++)
         {
-            // The selected ranks increase strictly, so each set bit is visited at most once.
+            // Ranks are nondecreasing. Repeated ranks sample different locations on an area light.
             uint slot = n == count ? m : min(uint((float(m) + phase) * float(n) / float(count)), n - 1);
             if (compact)
             {
@@ -248,8 +271,6 @@ Reservoir rsInitial(StructuredBuffer<uint> table, RestirParams rp, StructuredBuf
                 }
                 uint word = mask.x != 0u ? 0u : 1u;
                 slot = word * 32u + firstbitlow(mask[word]);
-                mask[word] &= mask[word] - 1u;
-                ++rank;
             }
             uint light = cellLights[cell * rp.gridDims.w + slot];
             float2 uv = float2(nextFloat(rng), nextFloat(rng));

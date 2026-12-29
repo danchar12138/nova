@@ -1,4 +1,4 @@
-import { LightCloud, AmbientLight, Atmosphere, BakedGeometry, DeformedGeometry, SkinnedMesh, BufferGeometry, BufferAttribute, BufferUsage, Color, CoverageSamples, DataTexture, DirectionalLight, DoubleSide, HairMaterial, InstancedMesh, MeshPhysicalMaterial, SceneAccel, ScreenSpaceReflections, SkinMaterial, Mesh, MeshBasicMaterial, MeshStandardMaterial, PointLight,
+import { Matrix4, BackSide, FrontSide, LightCloud, AmbientLight, Atmosphere, BakedGeometry, DeformedGeometry, SkinnedMesh, BufferGeometry, BufferAttribute, BufferUsage, Color, CoverageSamples, DataTexture, DirectionalLight, DoubleSide, HairMaterial, InstancedMesh, MeshPhysicalMaterial, SceneAccel, ScreenSpaceReflections, SkinMaterial, Mesh, MeshBasicMaterial, MeshStandardMaterial, PointLight,
     type GpuTexture, type PostContext, PostEffect, OrthographicCamera, PerspectiveCamera, PlaneGeometry, Renderer, Scene, SpatialResolve, TextureUsage,
     createBuffer, createComputePipeline, createTexture } from "nova";
 import { expect, it } from "nova/test";
@@ -2033,6 +2033,37 @@ it("exact graphics > light grid preserves point energy across candidate and mask
             }
             scene.remove(lights);
         }
+        // A distant emitter or an in-cell emitter facing away cannot influence the point estimate.
+        const point=new LightCloud(1,{range:1}).set(0,.1,.1,-2.5,1,0,0);
+        const material=new MeshStandardMaterial({emissive:new Color(0,40,0)});
+        const lamp=new Mesh(new PlaneGeometry(.4,.4),material);
+        r.restir.emissiveMeshes=true; scene.add(point,lamp);
+        for (const x of [22,1]) {
+            lamp.position.set(x,0,-2);
+            r.resetTemporal(); r.render(scene,camera);
+            const rgb=await linearSceneRgb(r);
+            expect(rgb[k]).toBeCloseTo(reference,3);
+            expect(rgb[k+1]).toBeLessThan(.001);
+        }
+        scene.remove(point);
+        for (const side of [FrontSide,BackSide,DoubleSide] as const) for (const mirror of [1,-1]) {
+            material.side=side; material.needsUpdate=true; lamp.scale.x=mirror;
+            r.resetTemporal(); r.render(scene,camera);
+            const green=(await linearSceneRgb(r))[k+1]!;
+            if (side===FrontSide) expect(green).toBeLessThan(.001);
+            else expect(green).toBeGreaterThan(.03);
+        }
+        scene.remove(lamp);
+        const copies=new InstancedMesh(lamp.geometry,material,1);
+        copies.position.copy(lamp.position); scene.add(copies);
+        material.side=BackSide; material.needsUpdate=true;
+        for (const parent of [1,-1]) for (const child of [1,-1]) {
+            copies.scale.x=parent;
+            copies.setMatrixAt(0,new Matrix4().makeScale(child,1,1));
+            r.resetTemporal(); r.render(scene,camera);
+            expect((await linearSceneRgb(r))[k+1]).toBeGreaterThan(.03);
+        }
+        scene.remove(copies);
         // Last projection sees sky. The wall covers one earlier sample, so the measured
         // energy is independent of the spatial denoiser's rotating reconstruction kernel.
         wall.position.x=4+3*Math.tan(Math.PI/6)/32;
