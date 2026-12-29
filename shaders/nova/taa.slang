@@ -205,6 +205,62 @@ bool sharedDepthEdge(int2 at, int2 oldAt, float nearZ, float farZ, float2 motion
     return all(abs(relative) <= 1.0 / 64.0) && abs(current - nearZ) <= 0.025 * nearZ && abs(previous - farZ) <= 0.025 * farZ;
 }
 
+// Fit a line through the two steps bracketing a depth edge. Infer a subpixel
+// crossing only when the boundary continues at each observed step. A corner
+// that terminates there does not constrain the slope of an adjacent edge.
+float3 silhouette(int2 at, float z, float3 original)
+{
+    int2 hi = int2(p.renderSize) - 1;
+    float3 center = p.current.Load(int3(at, 0)).rgb;
+    float3 result = original;
+    float longest = 0.0;
+    const int radius = 6;
+    for (int i = 0; i < 4; i++)
+    {
+        int2 n = (i < 2 ? int2(1, 0) : int2(0, 1)) * ((i & 1) == 0 ? 1 : -1);
+        int2 t = n.yx;
+        int2 b = at + n;
+        if (any(b < 0) || any(b > hi)) continue;
+        float w = p.depth.Load(int3(b, 0));
+        if (abs(z - w) <= 0.125 * max(z, w)) continue;
+        float threshold = (z + w) * 0.5;
+        float2 ends = 0;
+        bool valid = true;
+        for (int side = 0; side < 2; side++)
+        {
+            for (int j = 1; j <= radius; j++)
+            {
+                int2 c = at + t * (side == 0 ? -j : j);
+                if (any(c < 0) || any(c > hi)) break;
+                float a0 = p.depth.Load(int3(c, 0));
+                float a1 = p.depth.Load(int3(c + n, 0));
+                bool inward = (a0 > threshold) != (z > threshold);
+                bool outward = (a1 > threshold) != (w > threshold);
+                if (!inward && !outward) continue;
+                int2 next = c + (inward ? -n : 2*n);
+                if (inward && outward || any(next < 0) || any(next > hi)) { valid = false; break; }
+                float other = p.depth.Load(int3(next, 0));
+                if ((other > threshold) != ((inward ? z : w) > threshold)) valid = false;
+                ends[side] = (inward ? -1.0 : 1.0) * (j - 0.5);
+                break;
+            }
+        }
+        if (!valid || all(ends == 0) || ends.x * ends.y > 0) continue;
+        // An unobserved endpoint lies beyond the search radius. Prefer the
+        // longer run at stair corners so the fit follows the dominant axis.
+        if (ends.x == 0) ends.x = -sign(ends.y) * (radius + 1);
+        if (ends.y == 0) ends.y = -sign(ends.x) * (radius + 1);
+        float span = abs(ends.x) + abs(ends.y);
+        if (span <= longest) continue;
+        longest = span;
+        float slope = sign(ends.y) / span;
+        float off = 0.5 * sign(ends.x) + slope * (abs(ends.x) + dot(float2(t), p.jitter));
+        float share = saturate(dot(float2(n), p.jitter) - off);
+        result = lerp(center, p.current.Load(int3(b, 0)).rgb, share);
+    }
+    return result;
+}
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
@@ -295,6 +351,8 @@ void main(uint3 id : SV_DispatchThreadID)
             m2 += s * s;
         }
     }
+    if (all(p.size == p.renderSize) && (p.guides & 9u) == 1u && closest - farthest > 0.125 * closest && any(p.jitter != 0.0))
+        current = silhouette(base, centerDepth, current);
     float3 centerY = toYCoCg(current);
     float3 mean = m1 / 9.0;
     float3 variance = max(m2 / 9.0 - mean * mean, 0.0);

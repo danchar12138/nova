@@ -365,3 +365,56 @@ it("standalone stages > temporal motion > moving edges preserve fractional cover
         }
     } finally { r.dispose(); }
 });
+
+it("standalone stages > temporal motion > reconstruct slanted depth silhouettes at native jitter phases", async () => {
+    const size = 48, set = targets(size,size);
+    const { current, history, output, depth, motion, pass } = set;
+    const previous = createTexture({width:size,height:size,format:"r32float",usage:TextureUsage.Sampled});
+    const color = new Uint16Array(size*size*4), z = new Float32Array(size*size);
+    history.clear([.5,.5,.5,1]);
+    try {
+        // At a real corner the depth step ends. It must match ordinary reconstruction.
+        for (let i=0;i<z.length;i++) {
+            const hit = i%size>=24 && Math.floor(i/size)>=24;
+            z[i]=hit ? .5 : .125;
+            color.fill(hit ? 0x3c00 : 0,4*i,4*i+3);
+        }
+        current.write(color); depth.write(z); previous.write(z);
+        for (const jitter of [[.375,.25],[-.375,-.25]] as const) {
+            const args = {current,history,output,depth,motion,jitter,blend:.99999};
+            pass.dispatch(args);
+            const ordinary = (await output.readFloats("rgb")).pixels;
+            pass.dispatch({...args,depthHistory:{depth:previous,jitter}});
+            const guided = (await output.readFloats("rgb")).pixels;
+            for (let i=0;i<z.length;i++) expect(guided[3*i]!).toBe(ordinary[3*i]!);
+        }
+        for (const slope of [0,.125,-.2,.35,-.5,.75,1]) for (const vertical of [false,true]) {
+            let error=0, count=0, bias=0;
+            for (let frame=0;frame<16;frame++) {
+                const jitter = TemporalResolve.jitter(frame);
+                const edge = (x:number,y:number) => (vertical ? y : x)-24.31-slope*((vertical ? x : y)-24);
+                for (let i=0;i<z.length;i++) {
+                    const hit = edge(i%size+.5-jitter[0],Math.floor(i/size)+.5-jitter[1])>0;
+                    z[i] = hit ? .5 : .125;
+                    color.fill(hit ? 0x3c00 : 0,4*i,4*i+3);
+                }
+                current.write(color); depth.write(z); previous.write(z);
+                pass.dispatch({current,history,output,depth,motion,jitter,blend:.99999,depthHistory:{depth:previous,jitter}});
+                const rgb = (await output.readFloats("rgb")).pixels;
+                for (let y=8;y<40;y++) for (let x=8;x<40;x++) {
+                    const d=edge(x+.5,y+.5);
+                    if (Math.abs(d)>1.5) continue;
+                    let expected=0;
+                    for (let i=0;i<32;i++) expected+=Math.min(1,Math.max(0,.5+d+slope*((i+.5)/32-.5)))/32;
+                    const delta=rgb[3*(y*size+x)]!-expected;
+                    error+=Math.abs(delta); bias+=delta; count++;
+                }
+            }
+            // The area integral of a binary half plane is independent of motion history.
+            // Keep almost all current weight to isolate the native reconstruction.
+            const shallow = Math.abs(slope)>0 && Math.abs(slope)<1;
+            expect(error/count).toBeLessThan(shallow ? .06 : .12);
+            expect(Math.abs(bias/count)).toBeLessThan(shallow ? .02 : .05);
+        }
+    } finally { previous.dispose(); set.dispose(); }
+});

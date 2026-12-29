@@ -306,7 +306,8 @@ export class Renderer {
      * Optional temporalBlend sets the current weight at rest (default 0.1). Lower weights can reduce static
      * shimmer but delay changes and dim sparse details. See {@link TemporalResolve}. Custom TAA needs the built-in
      * resolve, without reference mode, look data, vendor upscaling or frame generation.
-     * See {@link Renderer.taaDepthRejection} for moving occluders over detailed backgrounds.
+     * See {@link Renderer.taaDepthRejection} for moving silhouettes. For additional geometry samples
+     * in hybrid mode use {@link Renderer.renderScale} above 1 instead of raster-only coverage.
      * A nonempty array shades every sample, with virtual texture feedback from the first projection.
      * {coverage: shifts} rasterizes 1..32 projections, shading each distinct opaque (instance, triangle) once
      * per pixel at its covered sample centroid. Screen AO, light culling and feedback use the last projection.
@@ -342,6 +343,8 @@ export class Renderer {
         | { samples: ProjectionShifts; temporalBlend: number } = "taa";
     /** Reduce temporal ghosting during disocclusion behind moving occluders (遮挡解除、运动拖影、残影) in point TAA.
      * Rotates one extra depth32float attachment (4 bytes/render pixel) without an extra pass.
+     * At native resolution jittered point samples also estimate sloped silhouette coverage
+     * from nearby depth steps. Thin, intersecting or textured edges may be ambiguous.
      * Depth comparisons can increase shimmer on foliage, angled surfaces or rapid
      * camera motion. The default is enabled for point TAA so moving occluders do not
      * smear old coverage into the current frame. Does not apply to spatial averages, vendor upscalers or reference tracing.
@@ -349,6 +352,7 @@ export class Renderer {
      * Read {@link ctl.graphics.get} or {@link Renderer.graphicsSnapshot} for {@link GraphicsSnapshot.taaDepthRequested},
      * {@link GraphicsSnapshot.taaDepthBound} and {@link GraphicsSnapshot.taaDepthBytes}. Binding alone does not
      * prove pixel rejection. See {@link TemporalInputs.depthHistory} for custom resolves.
+     * @effect 重建运动中倾斜轮廓的像素覆盖，在前景移开时拒绝遮挡残影。Recover slanted silhouette coverage and reject stale history as moving foreground edges reveal the background.
      * @example renderer.taaDepthRejection = true;
      */
     taaDepthRejection = true;
@@ -1121,6 +1125,7 @@ export class Renderer {
      * Optional TAA runs at scene size first, with two extra rgba16float histories. Linear HDR area reduction
      * precedes output-size post, tone mapping and UI. See {@link AreaDownsample} for custom graphs.
      * Resize retains the request. Quality clears it. Dynamic resolution targets at most 1 while active.
+     * @effect 提高内部渲染分辨率，为混合光追或光栅画面的几何边缘增加空间采样。Increase internal resolution in hybrid or raster mode to smooth silhouettes without resizing the output.
      * @example renderer.antialiasing = "none"; renderer.renderScale = 2; // spatial only, no temporal history
      */
     get renderScale(): number { return this.scale; }
