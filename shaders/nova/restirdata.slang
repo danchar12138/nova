@@ -54,7 +54,7 @@ struct LightEval
     float dist;
     float3 Li;       // light arriving as the BSDF expects it (evalDirect's lightColor): includes 1/d^2, cos at the light, range window
     float jacobian;  // area of the triangle (the sample is uniform on it), 1 for point lights
-    float3 samplePoint;
+    float3 shadowEndpoint;
 };
 
 // The orientation is packed beside RGB: 0 emits on both sides, +/-1 selects a world winding.
@@ -76,7 +76,7 @@ LightEval rsEvalLight(StructuredBuffer<float4> cloudPos, StructuredBuffer<float4
         float d2 = max(dot(toLight, toLight), 1e-4);
         e.dist = sqrt(d2);
         e.L = toLight / e.dist;
-        e.samplePoint = pr.xyz;
+        e.shadowEndpoint = pr.xyz;
         e.Li = cr.rgb * (rangeWindow(e.dist, pr.w) / d2);
     }
     else
@@ -94,11 +94,26 @@ LightEval rsEvalLight(StructuredBuffer<float4> cloudPos, StructuredBuffer<float4
         float d2 = max(dot(toLight, toLight), 1e-4);
         e.dist = sqrt(d2);
         e.L = toLight / e.dist;
-        e.samplePoint = x;
+        // Offset an area sample toward its receiver by the reconstruction uncertainty
+        // of the triangle. A point emitter has no surface to intersect at the endpoint.
+        float3 error = (abs(a.xyz) + abs(c.xyz) + abs(d.xyz)) * 9.53674316e-7;
+        float side = dot(n, -e.L) >= 0.0 ? 1.0 : -1.0;
+        e.shadowEndpoint = x + n * (side * dot(abs(n), error));
         e.jacobian = 0.5 * cl;
         e.Li = b.rgb * (saturate(rsFacing(dot(n, -e.L), b.w)) * rangeWindow(e.dist, a.w) / d2);
     }
     return e;
+}
+
+// Trace the segment from the actual offset origin. With an unnormalized direction
+// the sample is at t=1 at any scale. Exclude only the endpoint, not a world-space gap.
+bool rsBlocked(RtScene sc, float3 position, float3 normal, LightEval e, inout Rng rng)
+{
+    if (dot(e.L, normal) <= 0.0) return true;
+    float3 origin = offsetOrigin(position, normal);
+    float3 segment = e.shadowEndpoint - origin;
+    if (dot(segment, normal) <= 0.0) return false;
+    return occludedMask(sc, origin, segment, asfloat(0x3f7fffffu), 2u, rng);
 }
 
 float rsLum(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
@@ -195,7 +210,7 @@ Geom rsUnpackGeom(uint4 g)
     return o;
 }
 
-// No temporal/spatial reuse for a fully determined point sample. The first pass can use
+// No temporal/spatial reservoir reuse for a fully enumerated point set. The first pass can use
 // its two float4 reservoir records for the full material response. Neighbours see invalid geometry.
 static const uint kRsDirect = 1u;
 
@@ -208,8 +223,10 @@ uint rsCandidate(StructuredBuffer<uint> indices, bool globalDomain, uint cell, u
 // Shared by the guide's temporal pass and additional receivers without a matching history.
 Reservoir rsInitial(StructuredBuffer<uint> table, RestirParams rp, StructuredBuffer<float4> cloudPos,
                     StructuredBuffer<float4> cloudCol, StructuredBuffer<float4> tris, RtScene sc,
-                    BsdfInputs b, float3 P, float3 geometricNormal, inout Rng rng, out bool direct)
+                    BsdfInputs b, float3 P, float3 geometricNormal, inout Rng rng, out bool direct, out float3 diffuse, out float3 specular, out bool deterministic)
 {
+    diffuse = specular = 0;
+    deterministic = true;
     StructuredBuffer<uint> cellCount = DescriptorHandle<StructuredBuffer<uint>>(uint2(table[kRsCellCount], 0));
     StructuredBuffer<uint> cellLights = DescriptorHandle<StructuredBuffer<uint>>(uint2(table[kRsCellLights], 0));
     // Initial candidates: uniform over the lights listed in this point's cell.
@@ -258,6 +275,9 @@ Reservoir rsInitial(StructuredBuffer<uint> table, RestirParams rp, StructuredBuf
         n = countbits(mask.x) + countbits(mask.y);
         direct = direct && !area && n <= rp.candidates;
     }
+    // Two visibility queries are already budgeted for initial and spatial sampling
+    // on the guide. Spend them on distinct emitters when that resolves the full set.
+    uint first = kNoLight, second = kNoLight;
     if (n > 0)
     {
         float phase = nextFloat(rng);
@@ -282,22 +302,36 @@ Reservoir rsInitial(StructuredBuffer<uint> table, RestirParams rp, StructuredBuf
             float2 uv = float2(nextFloat(rng), nextFloat(rng));
             LightEval e = rsEvalLight(cloudPos, cloudCol, tris, rp.cloudCount, light, uv, P);
             float pHat = rsTarget(b, e);
-            if (pHat > 0.0 && r.light != kNoLight) direct = false;
+            if (direct && pHat > 0.0)
+            {
+                if (first == kNoLight) first = light;
+                else if (second == kNoLight) second = light;
+                else direct = false;
+            }
             rsUpdate(r, light, uv, pHat * e.jacobian * float(n), pHat, nextFloat(rng));
         }
         r.M = float(count);
         r.W = r.pHat > 0.0 ? r.wSum / (r.M * r.pHat) : 0.0;
     }
-    if (r.W > 0.0)
+    uint winner = direct ? first : r.light;
+    for (uint i = 0; i < (direct && second != kNoLight ? 2u : 1u); ++i)
     {
-        LightEval e = rsEvalLight(cloudPos, cloudCol, tris, rp.cloudCount, r.light, r.uv, P);
+        uint light = i == 0 ? winner : second;
+        if (light == kNoLight) break;
+        LightEval e = rsEvalLight(cloudPos, cloudCol, tris, rp.cloudCount, light, r.uv, P);
         uint state = rng.state;
-        if (dot(e.L, geometricNormal) <= 0.0 || occludedMask(sc, offsetOrigin(P, geometricNormal), e.L, e.dist - max(0.01, 0.004 * e.dist), 2u, rng))
-            r.W = 0.0;
-        // Alpha blending can consume a random draw during visibility, even on a miss.
-        direct = direct && state == rng.state;
+        bool blocked = rsBlocked(sc, P, geometricNormal, e, rng);
+        // A stochastic alpha test needs denoising even when every light was visited.
+        deterministic = deterministic && state == rng.state;
+        if (!direct) { if (blocked) r.W = 0.0; break; }
+        if (!blocked)
+        {
+            float3 d, sp;
+            evalDirectSplit(b, e.L, e.Li, d, sp);
+            diffuse += d;
+            specular += sp;
+        }
     }
-
     return r;
 }
 
@@ -311,13 +345,13 @@ void rsIndependent(uint grid, RtScene sc, BsdfInputs b, float3 position, float3 
     StructuredBuffer<float4> cloudPos = DescriptorHandle<StructuredBuffer<float4>>(uint2(table[kRsCloudPos], 0));
     StructuredBuffer<float4> cloudCol = DescriptorHandle<StructuredBuffer<float4>>(uint2(table[kRsCloudCol], 0));
     StructuredBuffer<float4> tris = DescriptorHandle<StructuredBuffer<float4>>(uint2(table[kRsTris], 0));
-    bool direct;
-    Reservoir r = rsInitial(table, rp, cloudPos, cloudCol, tris, sc, b, position, geometricNormal, rng, direct);
-    if (r.W > 0.0)
+    bool direct, deterministic;
+    Reservoir r = rsInitial(table, rp, cloudPos, cloudCol, tris, sc, b, position, geometricNormal, rng, direct, diffuse, specular, deterministic);
+    if (!direct && r.W > 0.0)
     {
         LightEval e = rsEvalLight(cloudPos, cloudCol, tris, rp.cloudCount, r.light, r.uv, position);
         evalDirectSplit(b, e.L, e.Li * r.W, diffuse, specular);
-        diffuse = min(diffuse, rp.misc.z);
-        specular = min(specular, rp.misc.z);
     }
+    diffuse = min(diffuse, rp.misc.z);
+    specular = min(specular, rp.misc.z);
 }

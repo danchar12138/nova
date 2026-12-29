@@ -65,18 +65,13 @@ void main(uint3 id : SV_DispatchThreadID)
     sc.instances = p.instances; sc.materials = p.materials; sc.lights = p.lights; sc.env = p.env; sc.tlas = p.tlas; sc.linearClamp = p.linearClamp;
     Rng rng = makeRng(id.xy, f.frameIndex * 13u + 1u);
 
-    bool direct;
-    Reservoir r = rsInitial(table, rp, cloudPos, cloudCol, tris, sc, b, P, ss.s.geometricNormal, rng, direct);
+    bool direct, deterministic;
+    float3 d, sp;
+    Reservoir r = rsInitial(table, rp, cloudPos, cloudCol, tris, sc, b, P, ss.s.geometricNormal, rng, direct, d, sp, deterministic);
     if (direct)
     {
-        float3 d = 0, sp = 0;
-        if (r.W > 0.0)
-        {
-            LightEval e = rsEvalLight(cloudPos, cloudCol, tris, rp.cloudCount, r.light, r.uv, P);
-            evalDirectSplit(b, e.L, e.Li, d, sp);
-        }
         p.geomOut[id.xy] = uint4(0,0,0,kRsDirect);
-        p.reservoirOut[pixelIndex * 2] = float4(min(d, rp.misc.z), 1);
+        p.reservoirOut[pixelIndex * 2] = float4(min(d, rp.misc.z), deterministic ? 1 : 0);
         p.reservoirOut[pixelIndex * 2 + 1] = float4(min(sp, rp.misc.z), 0);
         return;
     }

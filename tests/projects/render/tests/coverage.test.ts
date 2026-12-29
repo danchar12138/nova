@@ -2055,6 +2055,7 @@ it("exact graphics > light grid preserves point energy across candidate and mask
         const point=new LightCloud(1,{range:1}).set(0,.1,.1,-2.5,1,0,0);
         const material=new MeshStandardMaterial({emissive:new Color(0,40,0)});
         const lamp=new Mesh(new PlaneGeometry(.4,.4),material);
+        lamp.castShadow=true;
         r.restir.emissiveMeshes=true; scene.add(point,lamp);
         for (const x of [22,1]) {
             lamp.position.set(x,0,-2);
@@ -2073,6 +2074,7 @@ it("exact graphics > light grid preserves point energy across candidate and mask
         }
         scene.remove(lamp);
         const copies=new InstancedMesh(lamp.geometry,material,1);
+        copies.castShadow=true;
         copies.position.copy(lamp.position); scene.add(copies);
         material.side=BackSide; material.needsUpdate=true;
         for (const parent of [1,-1]) for (const child of [1,-1]) {
@@ -2117,8 +2119,12 @@ it("exact graphics > light grid rejects obsolete denoiser history at the previou
         lights.set(0,8,0,-2,4,0,0).markDirty();
         r.render(scene,camera);
         expect(r.graphicsSnapshot()!.nrdLightConfidence).toBe(true);
-        const after=(await linearSceneRgb(r))[k]!;
+        const transition=await linearSceneRgb(r);
+        const after=transition[k]!;
         if (after > .65*before) throw new Error(JSON.stringify({before,after}));
+        r.resetTemporal(); r.render(scene,camera);
+        const target=await linearSceneRgb(r);
+        expect(Math.abs(transition[k+1]!-target[k+1]!)).toBeLessThan(.03);
         lights.markDirty(); r.render(scene,camera);
         expect(r.graphicsSnapshot()!.nrdLightConfidence).toBe(false);
         lights.set(0,0,0,-2,4,0,0).markDirty();
@@ -2160,11 +2166,11 @@ it("exact graphics > light grid retains physical layers when a point source is s
             }
             results.push(readings);
         }
-        // The single contributor bypasses spatial denoising. Compare integrated energy
-        // and layer contrast, allowing for the different reconstruction kernels.
+        // One and two contributors resolve directly. The crowded case still uses spatial denoising.
         for (const [one,two,many] of results) {
             expect(one!).toBeGreaterThan(.001);
-            for (const value of [two!,many!]) expect(Math.abs(value/one!-1)).toBeLessThan(.2);
+            expect(two!).toBeCloseTo(one!,3);
+            expect(Math.abs(many!/one!-1)).toBeLessThan(.2);
         }
         for (const i of [0,1,2]) {
             const base=results[0]![i]!;
@@ -2172,6 +2178,68 @@ it("exact graphics > light grid retains physical layers when a point source is s
             expect(results[2]![i]!).toBeGreaterThan(2*base);
             expect(results[3]![i]!).toBeLessThan(.75*base);
             expect(results[4]![i]!).toBeGreaterThan(2*base);
+        }
+    } finally { r.dispose(); }
+});
+
+it("exact graphics > light grid preserves independent colors and shadows for two visible point sources", async () => {
+    const r=view(), scene=new Scene(), camera=new PerspectiveCamera(60,1,.01,100);
+    r.mode="hybrid"; r.rayTracedGi=r.rayTracedShadows=r.rayTracedReflections=r.ssr.enabled=false;
+    const wall=new Mesh(new PlaneGeometry(8,8),new MeshPhysicalMaterial({roughness:.5,clearcoat:1,clearcoatRoughness:.32}));
+    const blocker=new Mesh(new PlaneGeometry(.24,.8),new MeshStandardMaterial({side:DoubleSide}));
+    wall.position.z=-3; blocker.position.set(.38,0,-2.5); blocker.castShadow=true;
+    scene.add(wall,blocker);
+    try {
+        for (const coverage of [false,true]) {
+            r.antialiasing=coverage ? {coverage:SpatialResolve.rotated4()} : "none";
+            const draw=async (ids:number[])=>{
+                const cloud=new LightCloud(ids.length,{range:3});
+                ids.forEach((id,i)=>cloud.set(i,id ? .7 : -.7,0,-2,id?0:3,0,id?3:0));
+                scene.add(cloud); r.resetTemporal(); r.render(scene,camera);
+                const rgb=await linearSceneRgb(r);
+                scene.remove(cloud);
+                return rgb;
+            };
+            const red=await draw([0]), blue=await draw([1]);
+            const center=3*(15*32+16);
+            expect(red[center]!).toBeGreaterThan(.05);
+            expect(blue[center+2]!).toBeLessThan(.001);
+            expect(Math.max(...blue)).toBeGreaterThan(.1);
+            for (const ids of [[0,1],[1,0]]) {
+                const both=await draw(ids);
+                let max=0;
+                for(let i=0;i<both.length;i++) max=Math.max(max,Math.abs(both[i]!-red[i]!-blue[i]!));
+                if(max>.003) throw new Error(JSON.stringify({coverage,ids,max}));
+            }
+        }
+    } finally {r.dispose();}
+});
+
+it("exact graphics > light grid tests the full segment up to a point lamp", async () => {
+    const r=view(), scene=new Scene(), camera=new PerspectiveCamera(60,1,.01,500);
+    r.mode="hybrid"; r.antialiasing="none";
+    r.rayTracedGi=r.rayTracedShadows=r.rayTracedReflections=r.ssr.enabled=false;
+    const mat=new MeshStandardMaterial({side:DoubleSide,roughness:1});
+    const wall=new Mesh(new PlaneGeometry(8,8),mat), blocker=new Mesh(new PlaneGeometry(.1,.1),mat);
+    blocker.castShadow=true;
+    scene.add(wall,blocker);
+    try {
+        for (const scale of [1,40]) {
+            r.restir.cellSize=4*scale;
+            wall.position.z=-3*scale;
+            wall.scale.setScalar(scale); blocker.scale.setScalar(scale);
+            for (const count of [1,3]) {
+                const lights=new LightCloud(count,{range:3*scale});
+                for (let i=0;i<count;i++) lights.set(i,.7*scale,0,-2*scale,3*scale*scale/count,0,0);
+                scene.add(lights);
+                for (const side of [1,-1]) {
+                    blocker.position.set(.7*scale,0,(-2+side*.002)*scale);
+                    r.resetTemporal(); r.render(scene,camera);
+                    const red=(await linearSceneRgb(r))[3*(15*32+16)]!;
+                    if(side===1 ? red<.05 : red>.001) throw new Error(JSON.stringify({scale,count,side,red}));
+                }
+                scene.remove(lights);
+            }
         }
     } finally { r.dispose(); }
 });

@@ -48,8 +48,9 @@ export class RestirSettings {
     /** Whether the light cloud and emissive meshes light the scene. */
     enabled = true;
     /** Candidate budget per shaded surface and frame. Grid cells with up to
-     * min(64, 8 × candidates) entries prefilter by range and emitter facing. A fully sampled single point contributor
-     * with deterministic visibility keeps hard shadows. Only the guide can reuse history. */
+     * min(64, 8 × candidates) entries prefilter by range and emitter facing. When all candidates are evaluated and at most two points contribute,
+     * each gets a visibility ray. Deterministic shadows retain sharp detail. Independent edge samples can then
+     * spend two rays instead of one. Larger sets and area lights use sampling. Only the guide can reuse history. */
     candidates = 8;
     /** Grid cell edge in meters. Larger lights visit more cells. The camera grid spans 64 × 32 × 64 cells. */
     cellSize = 4;

@@ -96,7 +96,7 @@ void main(uint3 id : SV_DispatchThreadID)
         LightEval e = rsEvalLight(cloudPos, cloudCol, tris, rp.cloudCount, s.light, s.uv, P);
         RtScene sc;
         sc.instances = p.instances; sc.materials = p.materials; sc.lights = p.lights; sc.env = p.env; sc.tlas = p.tlas; sc.linearClamp = p.linearClamp;
-        if (dot(e.L, ss.s.geometricNormal) <= 0.0 || occludedMask(sc, offsetOrigin(P, ss.s.geometricNormal), e.L, e.dist - max(0.01, 0.004 * e.dist), 2u, rng))
+        if (rsBlocked(sc, P, ss.s.geometricNormal, e, rng))
             s.W = 0.0;
         else
         {
