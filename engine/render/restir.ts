@@ -24,9 +24,9 @@ const MAX_TRIANGLES = 262144;
 export class RestirSettings {
     /** Whether the light cloud and emissive meshes light the scene. */
     enabled = true;
-    /** Candidates drawn per pixel and frame. */
+    /** Candidates per shaded surface and frame. Only the primary coverage surface reuses history. */
     candidates = 8;
-    /** Edge of a grid cell in meters; keep it at least as large as the largest light range. */
+    /** Grid cell edge in meters. Larger lights visit more cells. The camera grid spans 64 × 32 × 64 cells. */
     cellSize = 4;
     /** Lights one cell remembers; further lights in a crowded cell are ignored. */
     lightsPerCell = 96;
@@ -86,6 +86,10 @@ export class RestirDI {
     private cloudCount = 0;
     private triCount = 0;
     private cloudVersions = "";
+    private lightLayout = "";
+    private sampling = "";
+    /** Changes with uploaded light data and sampling settings, independent of camera jitter. */
+    inputRevision = 0;
     private triKey = "";
     private triData = new Float32Array(0);
     private pipelines: { clear: ComputePipeline; insert: ComputePipeline; a: ComputePipeline; b: ComputePipeline; touch: ComputePipeline } | null = null;
@@ -94,8 +98,11 @@ export class RestirDI {
     get lightCount(): number { return this.cloudCount + this.triCount; }
     /** True when this frame has lights for ReSTIR to sample. */
     get active(): boolean { return this.settings.enabled && this.lightCount > 0; }
-    /** Heap indices of the diffuse and specular light results (read by the resolve pass), or null when inactive. */
-    get outputs(): [number, number] | null { return this.active && this.diffuse && this.specular ? [this.diffuse.srvIndex, this.specular.srvIndex] : null; }
+    /** Heap indices of diffuse and specular light and the grid table (read by the resolve pass), or null when inactive. */
+    get outputs(): [number, number, number] | null {
+        return this.active && this.diffuse && this.specular && this.table
+            ? [this.diffuse.srvIndex, this.specular.srvIndex, this.table.srvIndex] : null;
+    }
 
     /** Gathers the lights of the frame: uploads the clouds (when they changed) and the emissive triangles. */
     update(clouds: LightCloud[], emissive: Mesh[]): void {
@@ -107,6 +114,7 @@ export class RestirDI {
         for (const c of clouds) total += c.count;
         const versions = clouds.map((c) => `${c.id}:${c.version}:${c.count}`).join(",");
         if (total !== this.cloudCount || versions !== this.cloudVersions) {
+            this.inputRevision++;
             this.cloudPos = this.ensureBuffer(this.cloudPos, Math.max(1, total) * 16, 16, "nova restir cloud positions");
             this.cloudCol = this.ensureBuffer(this.cloudCol, Math.max(1, total) * 16, 16, "nova restir cloud colors");
             if (clouds.length === 1) {
@@ -121,13 +129,20 @@ export class RestirDI {
             }
             this.cloudCount = total;
             this.cloudVersions = versions;
-        } else if (total === 0) {
-            this.cloudCount = 0;
         }
         // Emissive meshes: re-gathered only when a mesh, its transform, geometry or material changed.
         const list = s.emissiveMeshes ? emissive : [];
-        const key = list.map((m) => `${m.id}:${m.worldVersion}:${m.geometry.version}:${m.material.version}:${m instanceof InstancedMesh ? m.instanceVersion + "/" + m.count : 0}`).join(",");
+        const sampling = s.enabled ? `${s.cellSize}:${s.lightsPerCell}:${s.candidates}:${s.spatialRadius}:${s.maxHistory}` : "";
+        if (sampling !== this.sampling) { this.inputRevision++; this.sampling = sampling; this.fresh = true; }
+        // Reservoir indices refer to the concatenated point and triangle arrays. Invalidate on
+        // topology or order changes, while preserving reuse for moving lights with stable IDs.
+        const layout = clouds.map(c => `${c.id}:${c.count}`).join(",") + "|" +
+            list.map(m => `${m.id}:${m.geometry.id}:${m.geometry.version}:${m instanceof InstancedMesh ? m.count : 1}`).join(",");
+        if (layout !== this.lightLayout) { this.fresh = true; this.lightLayout = layout; }
+        const key = `${s.emissiveRange}|` + list.map(m => [m.id, m.worldVersion, m.geometry.id, m.geometry.version,
+            m.material.id, m.material.version, m instanceof InstancedMesh ? `${m.instanceVersion}/${m.count}` : 0].join(":")).join(",");
         if (key !== this.triKey) {
+            this.inputRevision++;
             this.triKey = key;
             this.triCount = this.gatherTriangles(list);
             this.tris = this.ensureBuffer(this.tris, Math.max(1, this.triCount) * 64, 16, "nova restir triangles");
@@ -306,6 +321,9 @@ export class RestirDI {
         this.reservoirs = [null, null];
         this.geom = [null, null];
         this.geomB = this.diffuse = this.specular = null;
-        this.sizeKey = this.cellsKey = "";
+        this.sizeKey = this.cellsKey = this.cloudVersions = this.triKey = this.lightLayout = "";
+        this.cloudCount = this.triCount = 0;
+        this.ran = false;
+        this.reset();
     }
 }

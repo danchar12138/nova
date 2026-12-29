@@ -192,3 +192,66 @@ Geom rsUnpackGeom(uint4 g)
     o.roughness = float((g.w >> 24) & 127u) / 127.0;
     return o;
 }
+
+// Shared by the guide's temporal pass and additional receivers without a matching history.
+Reservoir rsInitial(StructuredBuffer<uint> table, RestirParams rp, StructuredBuffer<float4> cloudPos,
+                    StructuredBuffer<float4> cloudCol, StructuredBuffer<float4> tris, RtScene sc,
+                    BsdfInputs b, float3 P, float3 geometricNormal, inout Rng rng)
+{
+    StructuredBuffer<uint> cellCount = DescriptorHandle<StructuredBuffer<uint>>(uint2(table[kRsCellCount], 0));
+    StructuredBuffer<uint> cellLights = DescriptorHandle<StructuredBuffer<uint>>(uint2(table[kRsCellLights], 0));
+    // Initial candidates: uniform over the lights listed in this point's cell.
+    Reservoir r = rsEmpty();
+    int3 cellCoord = rsCellOf(rp, P);
+    uint n = 0, cell = 0;
+    if (rsCellValid(rp, cellCoord))
+    {
+        cell = rsCellIndex(rp, cellCoord);
+        n = min(cellCount[cell], rp.gridDims.w);
+    }
+    if (n > 0)
+    {
+        // A random phase keeps the whole cell unbiased. Stratification visits every entry
+        // once when the budget matches the cell population, without a separate index list.
+        float phase = nextFloat(rng);
+        for (uint m = 0; m < rp.candidates; m++)
+        {
+            uint slot = min(uint((float(m) + phase) * float(n) / float(rp.candidates)), n - 1);
+            uint light = cellLights[cell * rp.gridDims.w + slot];
+            float2 uv = float2(nextFloat(rng), nextFloat(rng));
+            LightEval e = rsEvalLight(cloudPos, cloudCol, tris, rp.cloudCount, light, uv, P);
+            float pHat = rsTarget(b, e);
+            rsUpdate(r, light, uv, pHat * e.jacobian * float(n), pHat, nextFloat(rng));
+        }
+        r.M = float(rp.candidates);
+        r.W = r.pHat > 0.0 ? r.wSum / (r.M * r.pHat) : 0.0;
+    }
+    if (r.W > 0.0)
+    {
+        LightEval e = rsEvalLight(cloudPos, cloudCol, tris, rp.cloudCount, r.light, r.uv, P);
+        if (dot(e.L, geometricNormal) <= 0.0 || occludedMask(sc, offsetOrigin(P, geometricNormal), e.L, e.dist - max(0.01, 0.004 * e.dist), 2u, rng))
+            r.W = 0.0;
+    }
+
+    return r;
+}
+
+void rsIndependent(uint grid, RtScene sc, BsdfInputs b, float3 position, float3 geometricNormal,
+                   inout Rng rng, out float3 diffuse, out float3 specular)
+{
+    diffuse = specular = float3(0);
+    StructuredBuffer<uint> table = DescriptorHandle<StructuredBuffer<uint>>(uint2(grid, 0));
+    StructuredBuffer<RestirParams> params = DescriptorHandle<StructuredBuffer<RestirParams>>(uint2(table[kRsParams], 0));
+    RestirParams rp = params[0];
+    StructuredBuffer<float4> cloudPos = DescriptorHandle<StructuredBuffer<float4>>(uint2(table[kRsCloudPos], 0));
+    StructuredBuffer<float4> cloudCol = DescriptorHandle<StructuredBuffer<float4>>(uint2(table[kRsCloudCol], 0));
+    StructuredBuffer<float4> tris = DescriptorHandle<StructuredBuffer<float4>>(uint2(table[kRsTris], 0));
+    Reservoir r = rsInitial(table, rp, cloudPos, cloudCol, tris, sc, b, position, geometricNormal, rng);
+    if (r.W > 0.0)
+    {
+        LightEval e = rsEvalLight(cloudPos, cloudCol, tris, rp.cloudCount, r.light, r.uv, position);
+        evalDirectSplit(b, e.L, e.Li * r.W, diffuse, specular);
+        diffuse = min(diffuse, rp.misc.z);
+        specular = min(specular, rp.misc.z);
+    }
+}

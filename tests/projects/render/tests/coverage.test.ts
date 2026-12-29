@@ -1,4 +1,4 @@
-import { AmbientLight, Atmosphere, BakedGeometry, DeformedGeometry, SkinnedMesh, BufferGeometry, BufferAttribute, BufferUsage, Color, CoverageSamples, DataTexture, DirectionalLight, DoubleSide, HairMaterial, InstancedMesh, MeshPhysicalMaterial, SceneAccel, ScreenSpaceReflections, SkinMaterial, Mesh, MeshBasicMaterial, MeshStandardMaterial, PointLight,
+import { LightCloud, AmbientLight, Atmosphere, BakedGeometry, DeformedGeometry, SkinnedMesh, BufferGeometry, BufferAttribute, BufferUsage, Color, CoverageSamples, DataTexture, DirectionalLight, DoubleSide, HairMaterial, InstancedMesh, MeshPhysicalMaterial, SceneAccel, ScreenSpaceReflections, SkinMaterial, Mesh, MeshBasicMaterial, MeshStandardMaterial, PointLight,
     type GpuTexture, type PostContext, PostEffect, OrthographicCamera, PerspectiveCamera, PlaneGeometry, Renderer, Scene, SpatialResolve, TextureUsage,
     createBuffer, createComputePipeline, createTexture } from "nova";
 import { expect, it } from "nova/test";
@@ -1916,7 +1916,8 @@ it("exact graphics > hybrid coverage keeps independently lit surfaces across fog
             }
         }
         r.restir.emissiveMeshes=true;
-        expect(()=>r.render(scene,camera)).toThrow("ReSTIR DI");
+        r.render(scene,camera);
+        expect(r.graphicsSnapshot()!.restir).toBe(true);
         r.antialiasing="none"; r.render(scene,camera);
         expect(r.graphicsSnapshot()!.hybridCoverageGuide).toBeNull();
         r.render(scene,camera);
@@ -1936,5 +1937,73 @@ it("exact graphics > hybrid coverage keeps independently lit surfaces across fog
         r.antialiasing="taa"; r.render(scene,camera);
         expect(r.graphicsSnapshot()!.taaHistoryBound).toBe(false);
         expect(r.graphicsSnapshot()!.nrdReset).toBe(false);
+    } finally { r.dispose(); }
+});
+
+
+it("exact graphics > hybrid coverage samples direct light on either side of a depth edge", async () => {
+    const r=view(), scene=new Scene(), camera=new PerspectiveCamera(90,1,.01,100);
+    r.mode="hybrid"; r.ssr.enabled=r.restir.emissiveMeshes=false;
+    r.rayTracedGi=r.rayTracedShadows=r.rayTracedReflections=false;
+    const white = new MeshStandardMaterial({color:0xffffff,roughness:1});
+    const back = new Mesh(new PlaneGeometry(48,48),white), strip = new Mesh(new PlaneGeometry(.5,10),white);
+    back.position.z=-24; strip.position.set(.5,0,-16);
+    const cloud = new LightCloud(1,{range:4});
+    scene.add(back,strip,cloud);
+    const shifts=SpatialResolve.rotated4(), k=3*(15*32+16);
+    const orders=[shifts,[...shifts.slice(2),...shifts.slice(0,2)]];
+    try {
+        for (const near of [false,true]) {
+            // The rear light is behind the strip. The front light cannot reach the rear wall.
+            cloud.set(0,.5,.5,near?-14:-22,near?16:0,near?0:16,0).markDirty();
+            for (const order of orders) {
+                r.antialiasing={coverage:order}; r.resetTemporal(); r.render(scene,camera);
+                const rgb=await linearSceneRgb(r);
+                if (!(rgb[k+Number(!near)]! > .15 && rgb[k+Number(near)]! < .01))
+                    throw new Error(JSON.stringify({near,order,color:rgb.slice(k,k+3),restir:r.graphicsSnapshot()!.restir}));
+                expect(r.graphicsSnapshot()!.coverageLightSampling).toBe(true);
+            }
+        }
+        // A small off-axis occluder covers the light from the rear receiver, not the camera.
+        const measured:number[]=[];
+        const blocker = new Mesh(new PlaneGeometry(1.4,2.5),white);
+        blocker.position.set(2,.5,-23); blocker.castShadow=true;
+        cloud.set(0,3.25,.5,-22,0,0,80).markDirty();
+        for (const order of orders) {
+            r.antialiasing={coverage:order,perSample:[white]};
+            for (const occluded of [false,true]) {
+                if (occluded) scene.add(blocker);
+                r.resetTemporal(); r.render(scene,camera);
+                const blue=(await linearSceneRgb(r))[k+2]!;
+                measured.push(blue);
+                if (occluded) scene.remove(blocker);
+            }
+        }
+        // The guide passes through the spatial denoiser. The independent receiver is unfiltered.
+        expect(measured[0]).toBeGreaterThan(.15);
+        expect(measured[1]).toBeLessThan(.001);
+        expect(measured[2]).toBeGreaterThan(.15);
+        expect(measured[3]).toBeLessThan(.2*measured[2]!);
+        scene.remove(cloud); r.resetTemporal(); r.render(scene,camera);
+        expect(r.graphicsSnapshot()!.restir).toBe(false);
+        expect(r.graphicsSnapshot()!.coverageLightSampling).toBe(false);
+        expect((await linearSceneRgb(r))[k+2]).toBeLessThan(.01);
+        // A large light must reach the positive side of its grid bounds too.
+        const wide = new LightCloud(1,{range:12}).set(0,-5,.5,-22,400,0,0);
+        scene.add(wide);
+        for (const order of orders) {
+            r.antialiasing={coverage:order}; r.resetTemporal(); r.render(scene,camera);
+            expect((await linearSceneRgb(r))[k]).toBeGreaterThan(.05);
+        }
+        scene.remove(wide);
+        const lamp = new Mesh(new PlaneGeometry(1,1),new MeshStandardMaterial({emissive:new Color(0,20,0)}));
+        lamp.rotation.y=Math.PI; lamp.position.set(2,.5,-22); scene.add(lamp);
+        r.restir.emissiveMeshes=true;
+        for (const order of orders) {
+            r.antialiasing={coverage:order}; r.restir.emissiveRange=1; r.resetTemporal(); r.render(scene,camera);
+            expect((await linearSceneRgb(r))[k+1]).toBeLessThan(.01);
+            r.restir.emissiveRange=8; r.resetTemporal(); r.render(scene,camera);
+            expect((await linearSceneRgb(r))[k+1]).toBeGreaterThan(.02);
+        }
     } finally { r.dispose(); }
 });

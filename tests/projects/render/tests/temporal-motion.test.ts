@@ -1,4 +1,4 @@
-import { Color, createTexture, DataTexture, DirectionalLight, Mesh, MeshBasicMaterial, PerspectiveCamera, PlaneGeometry,
+import { LightCloud, Color, createTexture, DataTexture, DirectionalLight, Mesh, MeshBasicMaterial, PerspectiveCamera, PlaneGeometry,
     Renderer, RenderSurface, Scene, SpatialResolve, TemporalResolve, TextureUsage } from "nova";
 import { expect, it } from "nova/test";
 
@@ -291,6 +291,13 @@ it("standalone stages > temporal motion > fixed hybrid coverage accumulates only
         r.antialiasing = {coverage:shifts,temporalBlend:.1};
         expect(draw()).toBe(false);
         expect(draw()).toBe(true);
+        const cloud = new LightCloud(1).set(0,0,0,-1,1,1,1);
+        for (const change of [() => scene.add(cloud), () => cloud.set(0,0,1,-1,1,0,0).markDirty(),
+            () => r.restir.candidates++, () => scene.remove(cloud)]) {
+            change();
+            expect(draw()).toBe(false);
+            expect(draw()).toBe(true);
+        }
         surface.visible = false;
         expect(draw()).toBe(false);
         expect((await r.sceneColor.readFloats("rgb")).pixels[k+1]!).toBeLessThan(.001);

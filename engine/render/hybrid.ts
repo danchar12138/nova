@@ -48,7 +48,6 @@ export class HybridTargets {
     private composite: ComputePipeline | null = null;
     private values = new Array<number>(73).fill(0);
     private tableData = new Uint32Array(16).fill(0xffffffff);
-    private lightsKey = "";
 
     /** Creates the resolve targets. A unit world direction towards the sun enables SIGMA and its per-view history. */
     ensure(width: number, height: number, toSun: ArrayLike<number> | null = null): number {
@@ -73,7 +72,6 @@ export class HybridTargets {
             this.table ??= createBuffer({ size: 64, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova hybrid table" });
             const t = this.tableData;
             t.fill(0xffffffff);
-            this.lightsKey = "";
             [this.diffuseSignal, this.specularSignal, this.normalRoughness, this.viewZ, this.diffuseFactor, this.specularFactor, this.emission]
                 .forEach((tex, i) => { t[i] = tex.uavIndex; });
             t[12] = this.guideNormals.uavIndex;
@@ -90,13 +88,13 @@ export class HybridTargets {
         return this.table!.srvIndex;
     }
 
-    /** Publishes the ReSTIR DI results (heap indices of the diffuse and specular light textures) to the resolve pass; null: none this frame. */
-    publishLights(indices: readonly [number, number] | null): void {
-        const key = indices ? `${indices[0]},${indices[1]}` : "";
-        if (key === this.lightsKey || !this.table) return;
-        this.lightsKey = key;
-        this.tableData[7] = indices ? indices[0] : 0xffffffff;
-        this.tableData[8] = indices ? indices[1] : 0xffffffff;
+    /** Publish the guide lighting and its source grid together for independent coverage shading. */
+    publishLights(indices: readonly [number, number, number] | null): void {
+        if (!this.table) return;
+        const [diffuse, specular, grid] = indices ?? [0xffffffff, 0xffffffff, 0xffffffff];
+        const t = this.tableData;
+        if (t[7] === diffuse && t[8] === specular && t[11] === grid) return;
+        t[7] = diffuse; t[8] = specular; t[11] = grid;
         this.table.write(this.tableData);
     }
 

@@ -29,30 +29,39 @@ void insertLights(uint3 id : SV_DispatchThreadID)
     uint total = rp.cloudCount + rp.triCount;
     if (id.x >= total)
         return;
-    float3 pos;
-    float range;
+    float3 lower, upper, center = 0;
+    float radius = 0;
     if (id.x < rp.cloudCount)
     {
         float4 pr = p.cloudPos[id.x];
-        pos = pr.xyz;
-        range = pr.w;
+        center = pr.xyz; radius = pr.w;
+        lower = pr.xyz - pr.w;
+        upper = pr.xyz + pr.w;
     }
     else
     {
         uint t = (id.x - rp.cloudCount) * 4;
-        float4 a = p.tris[t], c = p.tris[t + 2], d = p.tris[t + 3];
-        pos = a.xyz + (c.xyz + d.xyz) * (1.0 / 3.0);
-        range = a.w + 0.5 * (length(c.xyz) + length(d.xyz));
+        float4 a = p.tris[t];
+        float3 b = a.xyz + p.tris[t + 2].xyz, c = a.xyz + p.tris[t + 3].xyz;
+        lower = min(a.xyz, min(b, c)) - a.w;
+        upper = max(a.xyz, max(b, c)) + a.w;
     }
-    int3 lo = rsCellOf(rp, pos - range);
-    int3 hi = rsCellOf(rp, pos + range);
-    hi = min(hi, lo + 3);
+    // Clip against the grid itself. A fixed span starting at the negative corner
+    // discarded the positive side of broad emitters, even inside their range.
+    int3 lo = rsCellOf(rp, lower);
+    int3 hi = rsCellOf(rp, upper);
     lo = max(lo, 0);
     hi = min(hi, int3(rp.gridDims.xyz) - 1);
     for (int z = lo.z; z <= hi.z; z++)
         for (int y = lo.y; y <= hi.y; y++)
             for (int x = lo.x; x <= hi.x; x++)
             {
+                if (radius > 0.0)
+                {
+                    float3 corner = rp.gridOrigin.xyz + float3(x,y,z) * rp.gridOrigin.w;
+                    float3 gap = center - clamp(center, corner, corner + rp.gridOrigin.w);
+                    if (dot(gap, gap) > radius * radius) continue;
+                }
                 uint cell = rsCellIndex(rp, int3(x, y, z));
                 uint slot;
                 InterlockedAdd(p.cellCount[cell], 1u, slot);

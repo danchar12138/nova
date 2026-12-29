@@ -21,6 +21,9 @@ import nova.caustic;
 #ifdef NOVA_RT
 import nova.rtscene;
 import nova.rtreflect;
+#if defined(NOVA_COVERAGE) && !defined(NOVA_RASTER)
+import nova.restirdata;
+#endif
 import nova.ptcore;
 import nova.rcache;
 #endif
@@ -777,8 +780,24 @@ void resolveSample(uint3 id, bool owner, out bool denoise, uint2 projection, Fra
         float3 restirDiffuse = float3(0, 0, 0), restirSpecular = float3(0, 0, 0);
         if (hybridSlot(hy, kHybridLights) != kInvalid)
         {
-            restirDiffuse = hybridSrv(hy, kHybridLights).Load(int3(id.xy, 0)).rgb;
-            restirSpecular = hybridSrv(hy, kHybridLightsSpecular).Load(int3(id.xy, 0)).rgb;
+#if defined(NOVA_RT) && defined(NOVA_COVERAGE)
+            if (!owner)
+            {
+                RtScene sc;
+                sc.instances = p.instances; sc.materials = p.materials; sc.lights = p.lights;
+                sc.env = p.env; sc.tlas = p.tlas; sc.linearClamp = p.linearClamp;
+                Texture2D<float4> dfg = p.dfg;
+                SamplerState samplerDfg = p.linearClamp;
+                BsdfInputs bs = makeBsdf(s, viewDir, dfg, samplerDfg);
+                Rng rng = makeRng(id.xy, f.frameIndex * 13u + 1u + pcgHash(vis.x ^ pcgHash(vis.y)) + projection.x);
+                rsIndependent(hybridSlot(hy, kHybridLightGrid), sc, bs, position, geometricNormal, rng, restirDiffuse, restirSpecular);
+            }
+            else
+#endif
+            {
+                restirDiffuse = hybridSrv(hy, kHybridLights).Load(int3(id.xy, 0)).rgb;
+                restirSpecular = hybridSrv(hy, kHybridLightsSpecular).Load(int3(id.xy, 0)).rgb;
+            }
         }
         float4 giSample = float4(0, 0, 0, 0);
         float giDistance = 1e4;

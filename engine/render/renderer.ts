@@ -309,8 +309,8 @@ export class Renderer {
      * See {@link Renderer.taaDepthRejection} for moving silhouettes. Hybrid NRD accepts {coverage}.
      * With temporalBlend, fixed hybrid coverage can retain noisy edges at rest. Check taaStableInputs.
      * Coverage keeps denoising history without temporalBlend. The last projection owns motion, denoising and GI reservoirs. Other surfaces use their own noisy light samples.
-     * Fog uses each surface depth after shading. Multiple projections cannot share ReSTIR DI light clouds or sampled emitters.
-     * See {@link GraphicsSnapshot.hybridCoverageGuide} and {@link GraphicsSnapshot.spatialScratchBytes}.
+     * Fog uses each surface depth after shading. Light clouds and emissive meshes use ReSTIR DI on the guide and independent candidate and shadow rays on other surfaces.
+     * See {@link GraphicsSnapshot.hybridCoverageGuide}, {@link GraphicsSnapshot.coverageLightSampling} and {@link GraphicsSnapshot.spatialScratchBytes}.
      * A nonempty array shades every sample, with virtual texture feedback from the first projection.
      * {coverage: shifts} rasterizes 1..32 projections, shading each distinct opaque (instance, triangle) once
      * per pixel at its covered sample centroid. Screen AO, light culling and feedback use the last projection.
@@ -1706,7 +1706,10 @@ export class Renderer {
             /** Cache update eligibility and actual dispatch, independent of per-ray hits. */
             radianceCache: Object.freeze({ route: this.cacheRoute, submitted: this.cacheRan }),
             /** Direct lighting reuse only. For indirect bounce reuse see {@link GraphicsSnapshot.restirGi}. */
-            restir: !reference && this.restirDI.ran, ssr: !reference && this.ssrActive,
+            restir: !reference && this.restirDI.ran,
+            /** Independent direct light sampling is bound for non-guide surfaces. Does not count actual edge hits. */
+            coverageLightSampling: !reference && this.restirDI.ran && this.shareShading && this.shifts!.length > 1,
+            ssr: !reference && this.ssrActive,
             /** Previous exposed image bound for screen-space reflection queries. Zero exposure and missed rays yield no hit. */
             ssrHistoryBound: this.ssrActive && !this.currentSsr && this.ssr.historyBound,
             /** Requested source. A disabled or inapplicable feature submits no source pass. */
@@ -2690,8 +2693,6 @@ export class Renderer {
         new Uint32Array(this.envData.buffer)[23] = this.reflectionSamples | (mask ? (mask.srvIndex + 1) << 8 : 0);
         if ((this.envBuffer!.sampledTextures[0] ?? null) !== mask) this.envBuffer!.sampledTextures = mask ? [mask] : [];
         new Uint32Array(this.envData.buffer)[18] = this.ssrActive ? this.ssr.reserve() : 0xffffffff;
-        if (this.shareShading && this.hybridLike && this.hasGeometry && this.restirDI.active && this.shifts!.length > 1)
-            throw new NovaError("NV-RENDER-0001", "hybrid coverage needs independent light samples per surface. Use point TAA for ReSTIR DI light clouds or emissive mesh sampling");
         if (this.shareShading && this.sssOn)
             throw new NovaError("NV-RENDER-0001", "coverage cannot share screen subsurface scattering. Use single-point TAA or the shifts array in raster mode");
         this.sssTargets = this.sssOn ? this.subsurface.ensure(this.renderWidth, this.renderHeight) : null;
@@ -2777,7 +2778,7 @@ export class Renderer {
             !this.forwardList.length && !this.virtualGeometry.active &&
             !this.sampleEffectsActive && !this.rayDefines.length && !this.reflectionMaskRequest && !decals.length &&
             !this.atmosphereState?.enabled && !this.fogState?.fogVolumes.length && !this.traceModels && !this.reflectionBindings.size &&
-            !this.resources.hasVirtualSlots && !untrackedGeometry && !deformedNow && !lightClouds.length &&
+            !this.resources.hasVirtualSlots && !untrackedGeometry && !deformedNow &&
             this.upscalerName !== "dlss" && this.upscalerName !== "fsr";
         this.stableInputs = false;
         if (trackTemporal || reference || this.modeName === "pt" || (this.fogState?.enabled && this.fogState.reference)) {
@@ -2824,6 +2825,7 @@ export class Renderer {
         compare(!playable ? 0 : this.modeName === "pt" ? 1 : this.modeName === "hybrid" ? 2 : 3);
         compare(this.causticWanted ? this.caustics.settingsRevision : 0);
         compare(this.sceneChanges);
+        compare(this.restirDI.active ? this.restirDI.inputRevision : 0);
         for (let i = 0; i < FRAME_DATA_FLOATS; i++) {
             if (i === 113 || i === 115 || (i >= 64 && i < 80)) continue; // time, frame index, previous projection
             if (playable && ((i >= 16 && i < 64) || (i >= 88 && i < 92))) continue; // jitter and the matrices that carry it
@@ -3116,7 +3118,7 @@ export class Renderer {
 
     /** Hybrid mode: ReSTIR DI over the light cloud and the emissive meshes (before the resolve pass reads the result). */
     private runRestir(): void {
-        if (!this.hybridLike || !this.hasGeometry || !this.traceActive || !this.restirDI.active) { this.restirDI.ran = false; return; }
+        if (!this.hybridLike || !this.hasGeometry || !this.traceActive || !this.restirDI.active) { this.restirDI.ran = false; this.restirDI.reset(); return; }
         if (this.history.reset) this.restirDI.reset();
         this.restirDI.run({
             frame: this.frameBuffer!, instances: this.instanceBuffer!, materials: this.materialBuffer!, lights: this.lightBuffer!, env: this.envBuffer!,
@@ -3124,7 +3126,9 @@ export class Renderer {
         }, [this.renderWidth, this.renderHeight], this.camPos as [number, number, number]);
     }
 
-    /** Settings of ReSTIR DI (hybrid mode): candidates per pixel, light grid, emissive meshes as lights. */
+    /** ReSTIR DI (hybrid mode): candidate budget per receiver, light grid and emissive meshes.
+     * @effect 多光源与自发光网格照亮场景，轮廓处按可见表面独立采样并检查遮挡。Light clouds and emissive meshes illuminate separate surfaces at silhouette edges.
+     * Check {@link GraphicsSnapshot.restir} and {@link GraphicsSnapshot.coverageLightSampling}. */
     get restir(): RestirSettings { return this.restirDI.settings; }
 
     /** Bins the local lights into the cluster grid the resolve and forward lighting read (see {@link lightCulling}). */

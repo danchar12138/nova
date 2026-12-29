@@ -62,8 +62,6 @@ void main(uint3 id : SV_DispatchThreadID)
     StructuredBuffer<float4> cloudPos = DescriptorHandle<StructuredBuffer<float4>>(uint2(table[kRsCloudPos], 0));
     StructuredBuffer<float4> cloudCol = DescriptorHandle<StructuredBuffer<float4>>(uint2(table[kRsCloudCol], 0));
     StructuredBuffer<float4> tris = DescriptorHandle<StructuredBuffer<float4>>(uint2(table[kRsTris], 0));
-    StructuredBuffer<uint> cellCount = DescriptorHandle<StructuredBuffer<uint>>(uint2(table[kRsCellCount], 0));
-    StructuredBuffer<uint> cellLights = DescriptorHandle<StructuredBuffer<uint>>(uint2(table[kRsCellLights], 0));
     Texture2D<float4> dfgTable = p.dfg;
     SamplerState dfgSampler = p.linearClamp;
     BsdfInputs b = makeBsdf(ss.s, ss.viewDir, dfgTable, dfgSampler);
@@ -72,36 +70,7 @@ void main(uint3 id : SV_DispatchThreadID)
     sc.instances = p.instances; sc.materials = p.materials; sc.lights = p.lights; sc.env = p.env; sc.tlas = p.tlas; sc.linearClamp = p.linearClamp;
     Rng rng = makeRng(id.xy, f.frameIndex * 13u + 1u);
 
-    // Initial candidates: uniform over the lights listed in this point's cell.
-    Reservoir r = rsEmpty();
-    int3 cellCoord = rsCellOf(rp, P);
-    uint n = 0, cell = 0;
-    if (rsCellValid(rp, cellCoord))
-    {
-        cell = rsCellIndex(rp, cellCoord);
-        n = min(cellCount[cell], rp.gridDims.w);
-    }
-    if (n > 0)
-    {
-        for (uint m = 0; m < rp.candidates; m++)
-        {
-            uint slot = min(uint(nextFloat(rng) * float(n)), n - 1);
-            uint light = cellLights[cell * rp.gridDims.w + slot];
-            float2 uv = float2(nextFloat(rng), nextFloat(rng));
-            LightEval e = rsEvalLight(cloudPos, cloudCol, tris, rp.cloudCount, light, uv, P);
-            float pHat = rsTarget(b, e);
-            rsUpdate(r, light, uv, pHat * e.jacobian * float(n), pHat, nextFloat(rng));
-        }
-        r.M = float(rp.candidates);
-        r.W = r.pHat > 0.0 ? r.wSum / (r.M * r.pHat) : 0.0;
-    }
-    float3 origin = offsetOrigin(P, ss.s.geometricNormal);
-    if (r.W > 0.0)
-    {
-        LightEval e = rsEvalLight(cloudPos, cloudCol, tris, rp.cloudCount, r.light, r.uv, P);
-        if (dot(e.L, ss.s.geometricNormal) <= 0.0 || occludedMask(sc, origin, e.L, e.dist - max(0.01, 0.004 * e.dist), 2u, rng))
-            r.W = 0.0;
-    }
+    Reservoir r = rsInitial(table, rp, cloudPos, cloudCol, tris, sc, b, P, ss.s.geometricNormal, rng);
 
     // Temporal reuse: last frame's reservoir of the pixel this surface was at.
     Reservoir s = rsEmpty();
@@ -123,13 +92,14 @@ void main(uint3 id : SV_DispatchThreadID)
                 StructuredBuffer<float4> resPrev = DescriptorHandle<StructuredBuffer<float4>>(uint2(table[kRsReservoirPrev], 0));
                 Reservoir q = rsLoad(resPrev, uint(prevPx.y) * size.x + uint(prevPx.x));
                 float qM = min(q.M, rp.misc.y);
-                if (q.light != kNoLight)
+                if (q.light < rp.cloudCount + rp.triCount)
                 {
                     LightEval e = rsEvalLight(cloudPos, cloudCol, tris, rp.cloudCount, q.light, q.uv, P);
                     float pHat = rsTarget(b, e);
                     rsUpdate(s, q.light, q.uv, pHat * q.W * qM, pHat, nextFloat(rng));
+                    s.M += qM;
                 }
-                s.M += qM;
+                else if (q.light == kNoLight) s.M += qM;
             }
         }
     }
