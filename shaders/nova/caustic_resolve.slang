@@ -1,3 +1,4 @@
+import nova.voxel_table;
 // Caustic map resolve : one thread per voxel merges the irradiance the photons of this frame brought into the running average
 // (the history is capped at `history` frames, so the map follows moving lights and casters within that many frames), clears the accumulator and evicts
 // voxels that no photon reached for `stale` frames. A frame without photons is a sample of zero: the average fades out by itself. The result goes into one
@@ -59,7 +60,7 @@ void main(uint3 id : SV_DispatchThreadID)
     }
     //     // the stamp of this frame; the entries written below equal it
     uint key = keys[i];
-    if (key == 0u)
+    if (key == 0u || key == kVoxelExpired)
         return;
     uint count = accum[i * 8u + 3u];
     float3 frame = float3(accum[i * 8u + 0u], accum[i * 8u + 1u], accum[i * 8u + 2u]) / kCausticFixed;
@@ -76,8 +77,8 @@ void main(uint3 id : SV_DispatchThreadID)
         last = p.frameCounter;
     else if (p.frameCounter - last > p.stale)
     {
-        keys[i] = 0u;
-        data[i] = uint4(0, 0, 0, 0);
+        keys[i] = kVoxelExpired;
+        data[i] = uint4(0, 0, 0, kVoxelExpired);
         age[i] = uint2(last, 0u);
         return;
     }

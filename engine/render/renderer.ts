@@ -487,6 +487,7 @@ export class Renderer {
     private sssTargets: [GpuTexture, GpuTexture] | null = null;
     private sssOn = false;
     private rcStill = 0;
+    private cacheGrid = "";
     private rcKey = Number.NaN;
     private refTracer: ReferenceTracer | null = null;
     /** Includes shading-only edits, which reset accumulation without changing ray acceleration. */
@@ -2750,6 +2751,17 @@ export class Renderer {
         if (this.upscalerName === "dlss" || this.upscalerName === "fsr" || renderConfig.frameGeneration > 1) this.packUpscalerConstants(camera, viewProj, cam);
         this.prevViewProj.copy(viewProj);
         this.hasPrev = true;
+        // Voxel addresses change meaning with the grid. Invalidate the consumers as well
+        // as the world-space samples, even when the resource descriptors stay unchanged.
+        const cache = this.radianceCache;
+        const grid = this.rcActive ? `${cache.cellSize}/${cache.lodDistance}/${cache.capacity}/${cache.vertices}` : "";
+        if (grid !== this.cacheGrid) {
+            this.cacheGrid = grid;
+            cache.reset();
+            this.history.invalidate("radiance-cache");
+            this.referenceKey++;
+            this.trackedFrame = -2;
+        }
         // Use the same packed-state comparison as path accumulation. User shaders, streamed
         // geometry and independent layers can animate without revising those inputs.
         const trackTemporal = this.temporal && !this.pointShift && this.temporalWeight !== 1 &&

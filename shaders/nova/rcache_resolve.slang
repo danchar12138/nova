@@ -1,3 +1,4 @@
+import nova.voxel_table;
 // Radiance cache resolve : one thread per voxel merges the samples of the frame into the running average (the history is capped at
 // `history` samples, so the cache follows changes within a few frames), clears the accumulator and evicts voxels that nothing updated for `stale` frames.
 struct Params
@@ -39,7 +40,7 @@ void main(uint3 id : SV_DispatchThreadID)
         accum[i * 4u + 3u] = 0u;
         return;
     }
-    if (keys[i] == 0u)
+    if (keys[i] == 0u || keys[i] == kVoxelExpired)
         return;
     uint count = accum[i * 4u + 3u];
     if (count > 0u)
@@ -57,7 +58,7 @@ void main(uint3 id : SV_DispatchThreadID)
     }
     else if (p.frameCounter - age[i] > p.stale)
     {
-        keys[i] = 0u;
+        keys[i] = kVoxelExpired;
         data[i] = float4(0, 0, 0, 0);
     }
 }

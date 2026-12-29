@@ -4,8 +4,8 @@
 // two faces of a thin wall never share a voxel). The path tracer ends a path in the cache instead of cutting it off (nova/ptcore, `IRcQuery`); the
 // update pass (rcache_update.slang) writes samples, the resolve pass (rcache_resolve.slang) merges them with the history and evicts stale voxels.
 import nova.common;
+import nova.voxel_table;
 
-static const uint kRcProbes = 8;          // linear probes of the open addressing hash
 static const float kRcFixed = 1024.0;     // fixed point scale of the accumulated radiance (atomic uint adds)
 static const uint kRcNone = 0xffffffffu;
 
@@ -65,7 +65,7 @@ struct RcView : IRcQuery
     uint find(uint index, uint key)
     {
         RWStructuredBuffer<uint> k = keys;
-        for (uint i = 0; i < kRcProbes; i++)
+        for (uint i = 0; i < kVoxelProbes; i++)
         {
             uint slot = (index + i) & (capacity - 1u);
             uint v = k[slot];
@@ -80,16 +80,7 @@ struct RcView : IRcQuery
     /// The slot of a voxel, claiming a free one when it does not exist yet; kRcNone when the probe window is full.
     uint insert(uint index, uint key)
     {
-        RWStructuredBuffer<uint> k = keys;
-        for (uint i = 0; i < kRcProbes; i++)
-        {
-            uint slot = (index + i) & (capacity - 1u);
-            uint prev;
-            InterlockedCompareExchange(k[slot], 0u, key, prev);
-            if (prev == 0u || prev == key)
-                return slot;
-        }
-        return kRcNone;
+        return insertVoxel(keys, capacity, index, key);
     }
 
     /// Adds one radiance sample to a voxel's accumulator of this frame.
@@ -105,6 +96,11 @@ struct RcView : IRcQuery
 
     bool lookup(FrameData f, float3 position, float3 geometricNormal, out float3 radiance)
     {
+        return lookupSamples(f, position, geometricNormal, 1.0, radiance);
+    }
+
+    bool lookupSamples(FrameData f, float3 position, float3 geometricNormal, float minimum, out float3 radiance)
+    {
         radiance = float3(0, 0, 0);
         if (capacity == 0u)
             return false;
@@ -116,7 +112,7 @@ struct RcView : IRcQuery
         RWStructuredBuffer<float4> d = data;
         float4 v = d[slot];
         radiance = v.rgb;
-        return v.w > 0.0;
+        return v.w >= minimum;
     }
 };
 

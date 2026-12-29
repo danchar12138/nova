@@ -9,6 +9,9 @@ import { BufferUsage, ComputePipeline, GpuBuffer, createBuffer, createComputePip
  * The radiance cache of the path tracer (`renderer.radianceCache`): a hash of voxels, each holding the radiance that arrives at a surface from its
  * hemisphere. Memory is 40 bytes per entry (`capacity` 1M entries = 40 MB). The cache is active in `mode=pt` (paths end in it) and `mode=hybrid` (the diffuse and reflection hits read it instead of the probes), with ray tracing.
  *
+ * Hybrid coverage can reuse irradiance for secondary near surfaces after 16 samples when the shading and geometric
+ * normals agree (dot > 0.95). Otherwise it traces the bounce. Thin neighbouring surfaces with similar normals can
+ * share a cell. Compare a smaller cellSize or disable the cache to isolate leaks and slow light changes.
  * @example
  * renderer.mode = "pt";
  * renderer.radianceCache.enabled = true;       // default; false shows what a path cut off after `pt.bounces` looks like

@@ -190,3 +190,35 @@ it(`ambient visibility > indirect reuse breaks history across skipped frames (${
         draw("outside-mode",null);
     } finally { r.dispose(); }
 });
+
+it("ambient visibility > radiance grid edits invalidate both accumulated paths and hybrid history", () => {
+    const r = new Renderer({width:32,height:32,present:false,upscaler:"taa"});
+    const scene = new Scene(), camera = new PerspectiveCamera(55,1,.01,20);
+    camera.position.z=3;
+    scene.add(new Mesh(new PlaneGeometry(4,4),new MeshPhysicalMaterial()));
+    r.ao.enabled=r.gi.enabled=r.caustics.enabled=r.autoExposure=false;
+    r.rayTracedGi=r.pt.accumulate=true;
+    const cache=r.radianceCache;
+    cache.warmup=0;
+    cache.capacity=4096;
+    try {
+        for (const mode of ["hybrid","pt"] as const) {
+            r.mode=mode;
+            r.antialiasing=mode==="pt" ? "none" : {coverage:[[.25,.25],[-.25,-.25]],temporalBlend:.1};
+            for (const edit of [()=>{cache.enabled=true;},()=>{cache.cellSize*=.5;},()=>{cache.lodDistance*=.5;},
+                ()=>{cache.capacity*=2;},()=>{cache.enabled=false;},()=>{cache.enabled=true;}]) {
+                edit();
+                for (const frame of [1,2]) {
+                    r.render(scene,camera);
+                    const snap=r.graphicsSnapshot()!;
+                    expect(snap.radianceCache.submitted).toBe(cache.enabled);
+                    if (mode==="pt") expect(r.ptSamples).toBe(frame);
+                    else {
+                        expect(snap.taaHistoryBound).toBe(frame===2);
+                        expect(snap.nrdReset).toBe(frame===1);
+                    }
+                }
+            }
+        }
+    } finally { r.dispose(); }
+});

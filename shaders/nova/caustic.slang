@@ -6,8 +6,8 @@
 // has in a voxel). Readers (the resolve pass, directLight of nova/rtscene) interpolate bilinearly between the four voxels around a point in the surface
 // plane, which turns the box filter of the cells into a smooth estimate; the resolve pass (caustic_resolve.slang) merges each frame's photons with the history.
 import nova.common;
+import nova.voxel_table;
 
-static const uint kCausticProbes = 8;
 static const float kCausticFixed = 1024.0;     // fixed point scale of the accumulated irradiance (atomic uint adds)
 static const uint kCausticNone = 0xffffffffu;
 /// A metal is a caustic caster (its reflection is traced by photons) when it is at least this smooth; rougher metals are lit by the sun's next event estimate.
@@ -75,8 +75,8 @@ struct CausticView
     {
         uint h = causticMix(asuint(c.x) ^ causticMix(asuint(c.y) ^ causticMix(asuint(c.z) ^ causticMix(level * 8u + bucket + 0x9e3779b9u))));
         index = h & (capacity - 1u);
-        // Reuse the full slot hash as the key instead of another avalanche mix. Zero is reserved for an empty slot.
-        key = h == 0u ? 0xffffffffu : h;
+        // Reuse the full slot hash as the key instead of another avalanche mix. Reserve zero and the eviction marker.
+        key = (h == 0u || h == kVoxelExpired) ? ~h : h;
     }
 
     /// The slot after `index` in the probe sequence (linear probing).
@@ -101,16 +101,7 @@ struct CausticView
 
     uint insert(uint index, uint key)
     {
-        RWStructuredBuffer<uint> k = keys;
-        for (uint i = 0; i < kCausticProbes; i++)
-        {
-            uint slot = nextSlot(index, i, capacity);
-            uint prev;
-            InterlockedCompareExchange(k[slot], 0u, key, prev);
-            if (prev == 0u || prev == key)
-                return slot;
-        }
-        return kCausticNone;
+        return insertVoxel(keys, capacity, index, key);
     }
 
     /// A photon of flux `power` (lux * m^2 = lumen, per channel) lands at `position` on a surface facing `normal` (towards the photon's origin).
@@ -193,7 +184,7 @@ struct CausticView
                 continue;
             uint4 v = first[k];
             uint probe = 0;
-            while (v.w != keyOf[k] && v.w != 0u && ++probe < kCausticProbes)
+            while (v.w != keyOf[k] && v.w != 0u && ++probe < kVoxelProbes)
                 v = d[nextSlot(idx[k], probe, capacity)];
             if (v.w == keyOf[k])
             {
@@ -226,7 +217,7 @@ struct CausticView
         RWStructuredBuffer<uint4> d = data;
         uint4 v = d[index];
         uint probe = 0;
-        while (v.w != key && v.w != 0u && ++probe < kCausticProbes)
+        while (v.w != key && v.w != 0u && ++probe < kVoxelProbes)
             v = d[nextSlot(index, probe, capacity)];
         if (v.w != key)
             return false;

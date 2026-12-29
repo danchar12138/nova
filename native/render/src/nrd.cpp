@@ -74,11 +74,15 @@ struct Nrd::Impl {
     struct PipelineState {
         nvrhi::ShaderHandle shader;
         nvrhi::BindingLayoutHandle resourceLayout;
-        nvrhi::BindingLayoutHandle constantLayout;
+        uint32_t constantIndex = 0;
         nvrhi::ComputePipelineHandle pipeline;
         uint32_t textures = 0, storages = 0;
     };
     std::vector<PipelineState> pipelines;
+    // NRD uses two layouts: samplers alone or samplers plus a volatile constant buffer.
+    // Rebuilding these per dispatch exhausts the sampler heap before a large batch retires.
+    nvrhi::BindingLayoutHandle constantLayouts[2];
+    nvrhi::BindingSetHandle constantSets[2];
     nvrhi::SamplerHandle samplers[2];
     nvrhi::BufferHandle constants;
     std::vector<nvrhi::TextureHandle> permanent, transient;
@@ -133,14 +137,33 @@ struct Nrd::Impl {
                     }
                 }
             }
-            nvrhi::BindingLayoutDesc constantsLayout;
-            constantsLayout.setVisibility(nvrhi::ShaderType::Compute).setRegisterSpace(desc->constantBufferAndSamplersSpaceIndex);
-            if (pd.hasConstantData) constantsLayout.addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(desc->constantBufferRegisterIndex));
-            for (uint32_t s = 0; s < desc->samplersNum; ++s) constantsLayout.addItem(nvrhi::BindingLayoutItem::Sampler(desc->samplersBaseRegisterIndex + s));
             ps.resourceLayout = dev->createBindingLayout(resources);
-            ps.constantLayout = dev->createBindingLayout(constantsLayout);
+            ps.constantIndex = pd.hasConstantData ? 1u : 0u;
+            auto& layout = constantLayouts[ps.constantIndex];
+            if (!layout) {
+                nvrhi::BindingLayoutDesc bindings;
+                bindings.setVisibility(nvrhi::ShaderType::Compute)
+                    .setRegisterSpace(desc->constantBufferAndSamplersSpaceIndex);
+                nvrhi::BindingSetDesc set;
+                if (pd.hasConstantData) {
+                    bindings.addItem(
+                        nvrhi::BindingLayoutItem::VolatileConstantBuffer(desc->constantBufferRegisterIndex));
+                    set.addItem(nvrhi::BindingSetItem::ConstantBuffer(desc->constantBufferRegisterIndex, constants));
+                }
+                for (uint32_t s = 0; s < desc->samplersNum; ++s) {
+                    bindings.addItem(nvrhi::BindingLayoutItem::Sampler(desc->samplersBaseRegisterIndex + s));
+                    set.addItem(
+                        nvrhi::BindingSetItem::Sampler(desc->samplersBaseRegisterIndex + s, samplers[std::min(s, 1u)]));
+                }
+                layout = dev->createBindingLayout(bindings);
+                if (!layout)
+                    return makeError(err::RENDER_4, "NRD sampler layout could not be created");
+                constantSets[ps.constantIndex] = dev->createBindingSet(set, layout);
+                if (!constantSets[ps.constantIndex])
+                    return makeError(err::RENDER_4, "NRD sampler bindings could not be created");
+            }
             nvrhi::ComputePipelineDesc cp;
-            cp.setComputeShader(ps.shader).addBindingLayout(ps.resourceLayout).addBindingLayout(ps.constantLayout);
+            cp.setComputeShader(ps.shader).addBindingLayout(ps.resourceLayout).addBindingLayout(layout);
             ps.pipeline = dev->createComputePipeline(cp);
             if (!ps.pipeline) return makeError(err::RENDER_4, std::format("NRD pipeline {} could not be created", pd.shaderIdentifier));
         }
@@ -282,16 +305,11 @@ Result<void> Nrd::denoise(nvrhi::ICommandList* cmd, const NrdFrame& in) {
             if (rd.descriptorType == nrd::DescriptorType::TEXTURE) resources.addItem(nvrhi::BindingSetItem::Texture_SRV(d.desc->resourcesBaseRegisterIndex + srv++, tex));
             else resources.addItem(nvrhi::BindingSetItem::Texture_UAV(d.desc->resourcesBaseRegisterIndex + uav++, tex));
         }
-        nvrhi::BindingSetDesc constantSet;
-        if (dd.constantBufferDataSize > 0 && ps.pipeline) {
+        if (dd.constantBufferDataSize > 0)
             cmd->writeBuffer(d.constants, dd.constantBufferData, dd.constantBufferDataSize);
-            constantSet.addItem(nvrhi::BindingSetItem::ConstantBuffer(d.desc->constantBufferRegisterIndex, d.constants));
-        }
-        for (uint32_t s = 0; s < d.desc->samplersNum; ++s) constantSet.addItem(nvrhi::BindingSetItem::Sampler(d.desc->samplersBaseRegisterIndex + s, d.samplers[std::min(s, 1u)]));
         nvrhi::BindingSetHandle set0 = dev->createBindingSet(resources, ps.resourceLayout);
-        nvrhi::BindingSetHandle set1 = dev->createBindingSet(constantSet, ps.constantLayout);
         nvrhi::ComputeState state;
-        state.setPipeline(ps.pipeline).addBindingSet(set0).addBindingSet(set1);
+        state.setPipeline(ps.pipeline).addBindingSet(set0).addBindingSet(d.constantSets[ps.constantIndex]);
         cmd->setComputeState(state);
         cmd->dispatch(dd.gridWidth, dd.gridHeight, 1);
     }

@@ -801,11 +801,14 @@ void resolveSample(uint3 id, bool owner, out bool denoise, uint2 projection, Fra
             else
 #endif
             {
-                // Far from the camera a voxel of the radiance cache is only a few pixels wide: its radiance is the whole indirect light of the surface, without
-                // the noise of a traced ray. Near the camera (and where the cache knows nothing) one cosine ray gathers the hit's direct light and cached bounces.
+                // Only the guide surface has its own NRD history. For other near edges
+                // use established irradiance, never a neighbour's shaded material color.
+                // Keep a fresh ray for cold cells and strongly perturbed shading normals.
                 RcView giCache = makeRcView();
                 float3 cachedGi;
-                if (giCache.capacity != 0u && length(position - f.cameraPosition.xyz) >= 0.5 * giCache.lodDistance && giCache.lookup(f, position, geometricNormal, cachedGi))
+                bool distant = length(position - f.cameraPosition.xyz) >= 0.5 * giCache.lodDistance;
+                bool edge = !owner && dot(s.normal, geometricNormal) > 0.95;
+                if ((distant || edge) && giCache.lookupSamples(f, position, geometricNormal, distant ? 1.0 : 16.0, cachedGi))
                 {
                     giSample = float4(cachedGi, 1.0);
                     giDistance = 1e4;
