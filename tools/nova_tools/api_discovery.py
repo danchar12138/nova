@@ -392,8 +392,16 @@ def append_items(result, merged, pieces, batch):
         if alternatives:
             item['constraints'] = item['constraints'] if matches else ['候选来自名称或声明的部分匹配，需核对适用条件。']
             item['suggestions'] = ([candidate(o) for o in alternatives] + item.get('suggestions', []))[:3]
-        if inferred and matches and row.get('primary_effect'):
-            item.update(row['primary_effect'])
+        # A short local alignment can describe an incidental effect. Prefer a
+        # declaration supported by more distinct terms and independent semantic
+        # evidence, without attributing the other operation's effect to it.
+        primary = row.get('primary_effect')
+        if primary:
+            item.update(primary)
+        corroborated = (matches and len(inferred) == 1 and not routes and not explicit and not row.get('clarify')
+                        and len(inferred[0]['alignment']) <= 2 and len(set(item.get('matched', []))) >= 3
+                        and (matches[0].get('similarity') or 0) >= 0.6)
+        if inferred and matches and (primary or corroborated):
             result['items'].insert(first_inferred, item)
         else:
             result['items'].append(item)

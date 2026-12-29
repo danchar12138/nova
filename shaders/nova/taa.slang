@@ -342,8 +342,12 @@ void main(uint3 id : SV_DispatchThreadID)
                 if (old > limit && supportedPatch(p.historyDepth, r, old, 1) &&
                     (distinct || !sharedDepthEdge(base, r, old, centerDepth, own)))
                 {
-                    // Avoid filtering the occluder back into a newly uncovered native texel.
-                    float3 fresh = distinct && all(p.size == p.renderSize) ? cur.Load(int3(base, 0)).rgb : current;
+                    // Discard history, but keep the current jitter reconstruction while
+                    // the edge sweeps only part of a texel. Once a whole texel is revealed,
+                    // use its own sample so the adjacent foreground cannot bleed back in.
+                    float2 travel = abs((mv - own) * float2(p.renderSize));
+                    bool whole = any(travel >= 1.0) && all(p.size == p.renderSize);
+                    float3 fresh = whole ? cur.Load(int3(base, 0)).rgb : current;
                     p.output[id.xy] = float4(clamp(fresh, 0.0, 65504.0), 1.0);
                     return;
                 }

@@ -319,3 +319,49 @@ it("standalone stages > temporal motion > sampled image revisions and AO setting
         r.ao.enabled = false; expect(draw()).toBe(false);
     } finally { r.dispose(); }
 });
+
+it("standalone stages > temporal motion > moving edges preserve fractional coverage over a newly revealed background", async () => {
+    const r = new Renderer({width:96,height:64,present:false,upscaler:"off"});
+    const scene = new Scene(), camera = new PerspectiveCamera(90,1.5,.01,100);
+    r.mode = "raster"; r.antialiasing = "taa"; r.taaDepthRejection = true;
+    r.gi.enabled = r.ao.enabled = r.caustics.enabled = r.autoExposure = false;
+    const bg = new MeshBasicMaterial(), fg = new MeshBasicMaterial();
+    const back = new Mesh(new PlaneGeometry(160,160),bg);
+    const panel = new Mesh(new PlaneGeometry(6,6),fg);
+    back.position.z = -32; panel.position.z = -16; scene.add(back,panel);
+    try {
+        for (const vertical of [false,true]) for (const invert of [false,true]) {
+            const value = invert ? 1 : 0;
+            fg.color.setRGB(value,value,value); fg.needsUpdate = true;
+            bg.color.setRGB(1-value,1-value,1-value); bg.needsUpdate = true;
+            // The 12-pixel panel has an analytic box-filtered coverage. Average four
+            // starting phases so a lucky alignment cannot conceal an unstable silhouette.
+            let error = 0, variation = 0, runs = 0;
+            for (const phase of [.07,.31,.56,.82]) for (const speed of [.1875,-.75]) {
+                r.resetTemporal();
+                let err = 0, change = 0, samples = 0;
+                const prior = new Float32Array(64);
+                for (let frame=0; frame<32; frame++) {
+                    const offset = phase+(frame-16)*speed;
+                    panel.position.set(vertical ? 0 : offset/2,vertical ? -offset/2 : 0,-16);
+                    r.render(scene,camera);
+                    const rgb = (await r.sceneColor.readFloats("rgb")).pixels;
+                    for (let j=0; j<64; j++) {
+                        const distance = j+.5-32-offset;
+                        const coverage = Math.min(1,Math.max(0,6.5-Math.abs(distance)));
+                        const actual = rgb[3*(vertical ? j*96+48 : 32*96+j+16)]!;
+                        const residual = actual-(invert ? coverage : 1-coverage);
+                        if (frame>=4 && Math.abs(distance+Math.sign(speed)*6)<1.5) {
+                            err+=Math.abs(residual); change+=Math.abs(residual-prior[j]!); samples++;
+                        }
+                        prior[j]=residual;
+                    }
+                }
+                expect(samples).toBeGreaterThan(60);
+                error += err/samples; variation += change/samples; runs++;
+            }
+            expect(error/runs).toBeLessThan(.164);
+            expect(variation/runs).toBeLessThan(.158);
+        }
+    } finally { r.dispose(); }
+});

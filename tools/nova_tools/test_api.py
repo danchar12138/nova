@@ -604,6 +604,24 @@ class SourceEvidenceTests(unittest.TestCase):
 
 
 class TaskDiscoveryTests(unittest.TestCase):
+    def test_corroborated_declaration_can_lead_without_claiming_an_incidental_effect(self):
+        from .api_discovery import append_items
+        effect = dict(name='MotionBlur', source='engine/render/post/motionblur.ts', span='particle streaks', effect='streaks during motion',
+                      alignment=[['streaks', 'streaks'], ['moving', 'motion']])
+        for confidence, terms, first in [(0.7, ['streak', 'particle', 'velocity'], 'ParticleOptions.streak'),
+                                         (0.7, ['streak', 'particle', 'particle'], 'MotionBlur'),
+                                         (None, ['streak', 'particle', 'velocity'], 'MotionBlur')]:
+            hit = dict(name='ParticleOptions.streak', source='engine/fx/particles.ts', matched=terms, similarity=confidence)
+            row = dict(match_type='approximate', effects=[effect], matches=[hit])
+            result = dict(items=[])
+            append_items(result, {}, [(1, 'moving particle streaks')], dict(targets={}, results=[row]))
+            items = result['items']
+            names = [item['implementation'][0]['name'] for item in items]
+            self.assertEqual(names[0], first)
+            self.assertCountEqual(names, [hit['name'], effect['name']])
+            self.assertNotIn('effect', items[names.index(hit['name'])])
+            self.assertEqual(items[names.index(effect['name'])]['alignment'], effect['alignment'])
+
     def test_declaration_and_inferred_effects_compete_without_duplicate_cards(self):
         from .api_discovery import discover_content
         for text, expected in [('沿视线后退时保持镜中物体大小不变', 'OrthographicCamera'),
