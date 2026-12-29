@@ -296,7 +296,7 @@ export class Renderer {
     set toneMapping(value: ToneMapping | typeof TONES[number][0]) { this.toneOp = tone(value); }
     /** Multiplier applied to scene radiance before tone mapping (Three.js `toneMappingExposure`). */
     toneMappingExposure = 1;
-    /** Anti-aliasing (抗锯齿、远景细线、几何覆盖). "taa" uses history, "none" disables it. In raster supply shifts in render
+    /** Anti-aliasing (抗锯齿、远景细线、几何覆盖). "taa" uses history, "none" disables it. Supply shifts in render
      * pixels (+right,+down, each axis in [-0.5,0.5]) to average linear RGBA before effects and UI.
      * For single-point TAA use {jitter: "halton"} or pass your own [x,y] each frame (自定义时域采样).
      * To isolate projection shimmer keep history and compare jitter [0,0] against {@link TemporalResolve.jitter}.
@@ -306,8 +306,10 @@ export class Renderer {
      * Optional temporalBlend sets the current weight at rest (default 0.1). Lower weights can reduce static
      * shimmer but delay changes and dim sparse details. See {@link TemporalResolve}. Custom TAA needs the built-in
      * resolve, without reference mode, look data, vendor upscaling or frame generation.
-     * See {@link Renderer.taaDepthRejection} for moving silhouettes. For additional geometry samples
-     * in hybrid mode use {@link Renderer.renderScale} above 1 instead of raster-only coverage.
+     * See {@link Renderer.taaDepthRejection} for moving silhouettes. Hybrid NRD accepts {coverage}.
+     * Coverage keeps denoising history without temporalBlend. The last projection owns motion, denoising and GI reservoirs. Other surfaces use their own noisy light samples.
+     * Fog uses each surface depth after shading. Multiple projections cannot share ReSTIR DI light clouds or sampled emitters.
+     * See {@link GraphicsSnapshot.hybridCoverageGuide} and {@link GraphicsSnapshot.spatialScratchBytes}.
      * A nonempty array shades every sample, with virtual texture feedback from the first projection.
      * {coverage: shifts} rasterizes 1..32 projections, shading each distinct opaque (instance, triangle) once
      * per pixel at its covered sample centroid. Screen AO, light culling and feedback use the last projection.
@@ -315,7 +317,7 @@ export class Renderer {
      * These opaque surfaces shade once per covered projection, including under transparent edges. Selection
      * belongs to this view, can change every frame and does not modify materials. Forward draws already run
      * per projection. Reprojection roundoff can select an adjacent texel at nearest-filter boundaries.
-     * Use the shifts array for per-sample AO, light culling or screen subsurface scattering.
+     * In raster use the shifts array for per-sample AO, light culling or screen subsurface scattering.
      * To accumulate a pixel average across frames (空间采样与时域抗锯齿组合), add temporalBlend to coverage or
      * use {samples: shifts, temporalBlend} for full shading. This is the current frame weight at rest [0,1].
      * One extra temporal pass at native size, no automatic jitter. Vary shifts yourself if needed. A single
@@ -334,7 +336,9 @@ export class Renderer {
      * accumulated hair/skin or reference fog before transparency. For transparent surfaces, volumetric fog
      * and aerial perspective (体积雾、透明物体) share one volume per view and composite per projection.
      * Earlier effects must support {@link PostEffect.applyAdditionalSample}. See {@link CoverageSamples}.
+     * @effect 混合光追下对远景细线和遮挡轮廓多点采样。Use shared geometry coverage for thin silhouettes with hybrid ray tracing.
      * @example renderer.antialiasing = { jitter: [dx, dy], temporalBlend: weight };
+     * @example renderer.mode = "hybrid"; renderer.antialiasing = {coverage: SpatialResolve.rotated4(), temporalBlend: 0.25};
      * @example renderer.mode = "raster"; renderer.antialiasing = {coverage: SpatialResolve.rotated4(), perSample: [mesh.material]};
      * @example renderer.mode = "raster"; renderer.antialiasing = {samples: SpatialResolve.rotated4(), temporalBlend: 0.6};
      */
@@ -880,6 +884,7 @@ export class Renderer {
     private prevViewProj = new Matrix4();
     private hybridTargets: HybridTargets | null = null;
     private hybridReset = true;
+    private nrdReset: boolean | null = null;
     private hybridViewInv = new Float32Array(16);
     private denoiserName: "auto" | "rr" | "nrd" = "auto";
     /**
@@ -986,7 +991,10 @@ export class Renderer {
             .custom("ptaccum", () => this.runPtAccumulate())
             .custom("hybrid", () => this.runHybrid())
             .custom("ptshow", () => this.runPtShow())
-            .custom("sky", () => this.runSky())
+            .custom("sky", () => {
+                if (this.layers && this.hybridLike) this.nextSample(this.shifts![0]!);
+                this.runSky();
+            })
             .custom("forward", () => { if (!this.lookData) this.drawForward(); })
             .custom("spatial", () => this.finishSamples())
             .custom("reference", () => this.runReference())
@@ -1269,8 +1277,8 @@ export class Renderer {
         }
         const shifts = grouped ? aa.coverage : full ? aa.samples : aa as ProjectionShifts;
         checkShifts(shifts, grouped);
-        if (this.modeName !== "raster" || this.lookData || this.upscalerName === "dlss" || this.upscalerName === "fsr" || renderConfig.frameGeneration > 1) {
-            throw new NovaError("NV-RENDER-0001", "spatial samples need raster without look data, DLSS, FSR or frame generation");
+        if ((this.modeName !== "raster" && !(grouped && this.modeName === "hybrid" && !this.rayReconstruction)) || this.lookData || this.upscalerName === "dlss" || this.upscalerName === "fsr" || renderConfig.frameGeneration > 1) {
+            throw new NovaError("NV-RENDER-0001", "spatial samples need raster or hybrid NRD with {coverage}, without look data, DLSS, FSR or frame generation");
         }
         if (!grouped && this.shareShading) this.releaseCoverage();
         if ((shifts.length === 1 || (grouped && !this.shareShading)) && this.spatial.count) this.spatial.dispose();
@@ -1589,6 +1597,10 @@ export class Renderer {
                 12 * (this.layers?.color.length ?? 0) + 4 * (this.layers?.motion.length ?? 0) + (this.spatial.count ? 16 : 0)),
             /** Full passes (sample), shared coverage (centroid), coverage with overrides (selective) or null. */
             spatialShading: !this.shifts ? null : !this.shareShading ? "sample" : this.sampleMaterialIds.size ? "selective" : "centroid",
+            /** Reset flag sent to NRD, null when skipped. Coverage keeps lighting history even without color TAA. */
+            nrdReset: this.nrdReset,
+            /** Hybrid coverage denoises only the group containing the last projection. Other surfaces retain independent noisy lighting. */
+            hybridCoverageGuide: this.shareShading && this.hybridLike && this.hasGeometry ? this.shifts!.length - 1 : null,
             /** Selected material IDs in coverage mode. Compare {@link GraphicsSnapshot.spatialPerSampleBound}. */
             spatialPerSampleRequested: this.shareShading ? Object.freeze(Array.from(this.sampleRequests, m => m.id)) : null,
             /** Matching visibility materials before GPU culling in coverage mode. Does not count visible pixels. */
@@ -1899,6 +1911,7 @@ export class Renderer {
     render(scene: Scene, camera: Camera): void {
         if (this.disposed) return;   // a requestAnimationFrame loop may outlive the renderer; like Three.js after dispose, nothing happens
         this.lastGraphics = null;
+        this.nrdReset = null;
         this.lastDrawables.length = 0;
         if (this.presenting) withdrawFrame(this);
         this.restirGi.beginFrame();
@@ -2666,8 +2679,10 @@ export class Renderer {
         new Uint32Array(this.envData.buffer)[23] = this.reflectionSamples | (mask ? (mask.srvIndex + 1) << 8 : 0);
         if ((this.envBuffer!.sampledTextures[0] ?? null) !== mask) this.envBuffer!.sampledTextures = mask ? [mask] : [];
         new Uint32Array(this.envData.buffer)[18] = this.ssrActive ? this.ssr.reserve() : 0xffffffff;
+        if (this.shareShading && this.hybridLike && this.hasGeometry && this.restirDI.active && this.shifts!.length > 1)
+            throw new NovaError("NV-RENDER-0001", "hybrid coverage needs independent light samples per surface. Use point TAA for ReSTIR DI light clouds or emissive mesh sampling");
         if (this.shareShading && this.sssOn)
-            throw new NovaError("NV-RENDER-0001", "coverage cannot share screen subsurface scattering. Set antialiasing to the shifts array for full per-sample shading");
+            throw new NovaError("NV-RENDER-0001", "coverage cannot share screen subsurface scattering. Use single-point TAA or the shifts array in raster mode");
         this.sssTargets = this.sssOn ? this.subsurface.ensure(this.renderWidth, this.renderHeight) : null;
         new Uint32Array(this.envData.buffer)[28] = this.sssTargets ? this.sssTargets[0].uavIndex : 0xffffffff;
         new Uint32Array(this.envData.buffer)[29] = this.sssTargets ? this.sssTargets[1].uavIndex : 0xffffffff;
@@ -3281,9 +3296,7 @@ export class Renderer {
             this.hazePasses = this.shifts!.length;
         }
         pipeline.dispatchThreads(params, size);
-        if (this.layers) {
-            this.nextSample(this.shifts![0]!);
-        }
+        if (this.layers && !this.hybridLike) this.nextSample(this.shifts![0]!);
     }
 
     /** Blurs the irradiance of the skin pixels and adds it to the image (raster) or to the diffuse signal the denoiser takes (hybrid). */
@@ -3305,7 +3318,7 @@ export class Renderer {
         this.restirGi.run({
             frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer, env: this.envBuffer,
             linearClamp: this.linearClamp, tlas: this.accel.tlas,
-        }, { ...this.hybridTargets.giTargets, exposureState: this.exposureState, motion: this.motion, output: this.hdr }, [this.renderWidth, this.renderHeight], this.history.resetReservoirs || this.hybridReset);
+        }, { ...this.hybridTargets.giTargets, exposureState: this.exposureState, motion: this.motion, output: this.hdr, signalOnly: this.shareShading }, [this.renderWidth, this.renderHeight], this.history.resetLighting || this.hybridReset);
     }
 
     /** Path tracing mode: the view stood still long enough that the average of the accumulated frames is what is shown. */
@@ -3335,11 +3348,14 @@ export class Renderer {
         if (this.ptShowing) { this.hybridReset = true; return; }   // the average of the accumulated frames needs no denoiser
         if (this.rayReconstruction) { this.hybridReset = false; return; }   // the upscale pass denoises
         const w = this.renderWidth, h = this.renderHeight;
+        this.nrdReset = this.hybridReset || (this.shareShading ? this.history.resetLighting : this.history.reset);
         this.hybridTargets.denoise(this.motion, {
             worldToView: this.hybridView, worldToViewPrev: this.hybridViewPrev, viewToClip: this.hybridProj, viewToClipPrev: this.hybridProjPrev,
-            jitter: this.jitter, jitterPrev: this.prevJitter, frameIndex: this.frameIndex, reset: this.history.reset || this.hybridReset, frameMs: Math.max(1, time.delta * 1000),
+            jitter: this.jitter, jitterPrev: this.prevJitter, frameIndex: this.frameIndex, reset: this.nrdReset, frameMs: Math.max(1, time.delta * 1000),
         }, w, h);
-        this.hybridTargets.combine(this.hdr, w, h, { frame: this.frameBuffer!, state: this.exposureState });
+        this.hybridTargets.combine(this.hdr, w, h, { frame: this.frameBuffer!, state: this.exposureState },
+            this.shareShading ? {table: this.layers?.table, count: this.shifts!.length, linearClamp: this.linearClamp,
+                haze: this.surfaceHaze ? this.haze!.tableIndex : undefined} : undefined);
         this.hybridReset = false;
     }
 

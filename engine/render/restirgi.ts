@@ -73,19 +73,18 @@ export class RestirGi {
     }
 
     /** @internal Temporal and spatial reuse after the resolve pass; `cameraCut` drops the history. */
-    run(inputs: Record<string, unknown>, targets: { exposureState: GpuBuffer; diffuseSignal: GpuTexture; diffuseFactor: GpuTexture; viewZ: GpuTexture; motion: GpuTexture; output: GpuTexture },
+    run(inputs: Record<string, unknown>, targets: { exposureState: GpuBuffer; diffuseSignal: GpuTexture; diffuseFactor: GpuTexture; viewZ: GpuTexture; motion: GpuTexture; output: GpuTexture; signalOnly?: boolean },
         size: readonly [number, number], cameraCut: boolean): void {
         const pl = this.pipelines;
         if (!pl) return;
         const cur = this.parity, prev = 1 - this.parity;
-        const common = { ...inputs, size: [size[0], size[1]] };
         const reuse = !this.fresh && !cameraCut && this.temporal;
         pl.temporal.dispatchThreads({
-            ...common, motion: targets.motion.uav, resCur: this.res[cur]!.uav, resPrev: this.res[prev]!.uav, geoCur: this.geo[cur]!.uav, geoPrev: this.geo[prev]!.uav,
+            ...inputs, size, motion: targets.motion.uav, resCur: this.res[cur]!.uav, resPrev: this.res[prev]!.uav, geoCur: this.geo[cur]!.uav, geoPrev: this.geo[prev]!.uav,
             fresh: reuse ? 0 : 1, historyCap: Math.max(1, this.historyCap),
         }, [size[0], size[1]]);
         pl.spatial.dispatchThreads({
-            ...common, resCur: this.res[cur]!.uav, geoCur: this.geo[cur]!.uav, diffuseSignal: targets.diffuseSignal.uav, diffuseFactor: targets.diffuseFactor.uav,
+            ...inputs, signalOnly: Number(!!targets.signalOnly), resCur: this.res[cur]!.uav, geoCur: this.geo[cur]!.uav, diffuseSignal: targets.diffuseSignal.uav, diffuseFactor: targets.diffuseFactor.uav,
             viewZ: targets.viewZ.uav, output: targets.output.uav, exposureState: targets.exposureState, neighbors: Math.max(0, Math.min(8, Math.round(this.spatialNeighbors))), radius: Math.max(1, this.spatialRadius),
         }, [size[0], size[1]]);
         this.parity = prev;

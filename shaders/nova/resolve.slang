@@ -330,8 +330,9 @@ void hybridWriteEmpty(uint table, uint2 id)
     hybridUav(table, kHybridGuideNormal)[id] = float4(0, 0, 1, 1);
 }
 
-void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pixelNdc, out float4 radiance, out float2 velocity, out float axialDepth)
+void resolveSample(uint3 id, bool owner, out bool denoise, uint2 projection, FrameData f, uint2 vis, float2 pixelNdc, out float4 radiance, out float2 velocity, out float axialDepth)
 {
+    denoise = false;
     axialDepth = 0;
     velocity = 0;
 #ifdef NOVA_MIRROR_MOTION
@@ -350,7 +351,7 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
 #ifndef NOVA_RASTER
     if (hy != kInvalid)
     {
-        sigma = hybridSlot(hy, kHybridPenumbra) != kInvalid;
+        sigma = owner && hybridSlot(hy, kHybridPenumbra) != kInvalid;
         spatialGuide = hybridSlot(hy, kHybridReflectionGuide) == 1u;
     }
     if (sigma)
@@ -397,6 +398,7 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
         // Atmospheric sky integrates only uncovered samples after resolve. Preserve sky motion.
         if ((p.flags & 16384u) != 0)
         {
+            if (owner && hy != kInvalid) hybridWriteEmpty(hy, id.xy);
             radiance = 0;
             velocity = motionVector(f, pixelNdc, mul(f.prevViewProj, float4(viewRay, 0.0)));
             return;
@@ -408,7 +410,7 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
                    : f.background.a > 0.0 ? f.background.rgb : float3(0.0, 0.0, 0.0);
         radiance = float4(sky * exposure, 1.0);
         velocity = motionVector(f, pixelNdc, mul(f.prevViewProj, float4(viewRay, 0.0)));
-        if (hy != kInvalid)
+        if (owner && hy != kInvalid)
             hybridWriteEmpty(hy, id.xy);
         return;
     }
@@ -467,14 +469,14 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
             c = view == 9 ? gi.rgb * 3.14159 : gi.aaa / max(exposure, 1e-9);
         }
         radiance = float4(c * exposure, 1.0);
-        if (hy != kInvalid)
+        if (owner && hy != kInvalid)
             hybridWriteEmpty(hy, id.xy);
         return;
     }
     if ((ss.materialFlags & 2u) != 0)
     {
         radiance = float4(emission * exposure, 1.0);
-        if (hy != kInvalid)
+        if (owner && hy != kInvalid)
             hybridWriteEmpty(hy, id.xy);
         return;
     }
@@ -521,10 +523,11 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
             ksColor = hairAccumulate(id.xy, ksRadiance, ksViewZ, motionUv);
         }
         ksColor *= exposure;
-        if (hy != kInvalid)
+        if (owner && hy != kInvalid)
         {
             if (hybridSlot(hy, kHybridGiReservoirs) != kInvalid)
                 giWriteEmpty(hy, id.xy);
+            denoise = true;
             float3 ksFactor = hybridFactor(s.baseColor);
             hybridUav(hy, kHybridDiffuseSignal)[id.xy] = nrdPackSignal(float3(0, 0, 0), 0.05);
             hybridUav(hy, kHybridSpecularSignal)[id.xy] = nrdPackSignal(float3(0, 0, 0), 0.05);
@@ -551,9 +554,11 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
         Rng tsRng = makeRng(id.xy, f.frameIndex * 29u + 3u);
         float tsFirst;
         float3 glassRadiance = ptClampFireflies(ptPath(ts, cameraRayOrigin(f, pixelNdc), -viewDir, tsRng, f, p.env[0].ptBounces + 3u, true, tsDfg, tsSampler, makeRcView(), tsFirst), f);
+        if (!owner) { radiance = float4(glassRadiance * exposure, 1); return; }
         if (hybridSlot(hy, kHybridGiReservoirs) != kInvalid)
             giWriteEmpty(hy, id.xy);
         float viewZ = mul(f.view, float4(position, 1.0)).z;
+        denoise = true;
         float3 specular = glassRadiance;
         hybridUav(hy, kHybridDiffuseSignal)[id.xy] = nrdPackSignal(float3(0), 0.05);
         hybridUav(hy, kHybridSpecularSignal)[id.xy] = nrdPackSignal(specular, nrdNormHitDist(1e4, viewZ, s.roughness));
@@ -832,6 +837,13 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
             if (caustics.lookup(f, position, geometricNormal, irradiance))
                 hs.emission += hs.diffuseAlbedo * irradiance / kPi;
         }
+        // One depth/motion pair owns the denoiser and reservoirs. Other surfaces still
+        // evaluate their own rays, direct visibility and emission, without overwriting it.
+        if (!owner)
+        {
+            radiance = float4((hs.diffuse + hs.specular + hs.emission) * exposure, 1.0);
+            return;
+        }
         if (hybridSlot(hy, kHybridGiReservoirs) != kInvalid)
         {
             // ReSTIR GI: the bounce traced above is this pixel's initial reservoir (M = 1, contribution weight 1 / pdf = pi / cos); the passes after the resolve
@@ -853,6 +865,7 @@ void resolveSample(uint3 id, uint2 projection, FrameData f, uint2 vis, float2 pi
             else
                 giWriteEmpty(hy, id.xy);
         }
+        denoise = true;
         // The denoiser knows one roughness: anisotropic highlights are as sharp as their narrow axis.
         // Match the single specular guide and distance to the dominant integrated
         // lobe. A random miss must not switch interfaces and invalidate history.
@@ -955,12 +968,14 @@ void main(uint3 id : SV_DispatchThreadID)
     float4 color;
     float2 motion;
     float axialDepth;
+    bool denoise;
 #ifdef NOVA_COVERAGE
     StructuredBuffer<CoverageSample> samples = p.coverage;
     uint remaining = coverageMask(samples);
     uint layerChannels = (p.flags >> 28u) & 3u; // 0 direct average, 1 colors, 2 colors and motion
     float4 sum = 0;
     bool first = true;
+    float primaryCount = 0;
     [loop]
     while (remaining != 0)
     {
@@ -981,11 +996,20 @@ void main(uint3 id : SV_DispatchThreadID)
             // A centroid represents a single shading event. Individual projections use their
             // original ordinal, even for a singleton triangle or a non-contiguous group.
             uint2 projection = countbits(g.mask) == 1 ? uint2(firstbithigh(g.mask), samples[0].count) : uint2(0, 1);
-            resolveSample(id, projection, f, g.surface, ndc, color, motion, axialDepth);
+            resolveSample(id, first, denoise, projection, f, g.surface, ndc, color, motion, axialDepth);
             // Fog each visible surface before averaging. The sky pass handles atmospheric sky separately.
-            if ((p.flags & 0x40000000u) != 0 && (g.surface.x != 0 || (p.flags & 16384u) == 0))
+            if (!denoise && (p.flags & 0x40000000u) != 0 && (g.surface.x != 0 || (p.flags & 16384u) == 0))
                 color.rgb = hazeRadiance(p.env[0].haze, p.linearClamp, color.rgb, axialDepth,
                                          (float2(id.xy) + 0.5) * f.screen.zw, sceneExposure(f, p.exposureState));
+            // Mark exactly those projections that will receive the reconstructed primary
+            // signal. Sky, debug and unlit surfaces bypass the composite completely.
+#ifndef NOVA_RASTER
+            if (denoise)
+            {
+                primaryCount = float(countbits(g.mask));
+                color = layerChannels == 0 ? float4(0) : float4(0, 0, 0, -1);
+            }
+#endif
             if (first) p.motion[id.xy] = motion;
             first = false;
             if (!all(isfinite(color))) color = 0;
@@ -1014,6 +1038,7 @@ void main(uint3 id : SV_DispatchThreadID)
     if (layerChannels == 0)
     {
         RWTexture2D<float4> hdr = DescriptorHandle<RWTexture2D<float4>>(p.output);
+        if (primaryCount > 0) sum.a = primaryCount;
         hdr[id.xy] = sum / float(samples[0].count);
     }
 #else
@@ -1022,7 +1047,7 @@ void main(uint3 id : SV_DispatchThreadID)
 #else
     uint2 projection = p.projection;
 #endif
-    resolveSample(id, projection, f, p.visibility.Load(int3(id.xy, 0)), center, color, motion, axialDepth);
+    resolveSample(id, true, denoise, projection, f, p.visibility.Load(int3(id.xy, 0)), center, color, motion, axialDepth);
     p.output[id.xy] = color;
 #ifndef NOVA_LOOK_DATA
     p.motion[id.xy] = motion;

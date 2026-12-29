@@ -2,7 +2,7 @@
 // diffuse and a specular signal (resolve.slang writes them through the table of nova/hybrid.slang), denoised by NVIDIA NRD (REBLUR), recombined
 // with the material factors (hybrid_composite.slang) before the forward pass, the upscaler and the post stack.
 import {
-    BufferUsage, ComputePipeline, GpuBuffer, GpuTexture, TextureUsage, createBuffer, createComputePipeline, createTexture, nativePass,
+    BufferUsage, ComputePipeline, GpuBuffer, GpuSampler, GpuTexture, TextureUsage, createBuffer, createComputePipeline, createTexture, nativePass,
 } from "../gpu";
 
 /** Camera state NRD needs from the renderer (matrices column-major, as three.js stores them; the projections are not jittered). */
@@ -166,11 +166,12 @@ export class HybridTargets {
     }
 
     /** Apply current exposure (default 1) to denoised linear diffuse and specular, then add already exposed emission. */
-    combine(hdr: GpuTexture, width: number, height: number, exposure?: { frame: GpuBuffer; state: GpuBuffer }): void {
+    combine(hdr: GpuTexture, width: number, height: number, exposure?: { frame: GpuBuffer; state: GpuBuffer }, coverage?: { table?: GpuBuffer; count: number; haze?: number; linearClamp: GpuSampler }): void {
         this.composite ??= createComputePipeline({ file: "nova/hybrid_composite.slang", entry: "main", name: "nova hybrid composite" });
         this.composite.dispatchThreads({
             diffuse: this.diffuseOut, specular: this.specularOut, diffuseFactor: this.diffuseFactor, specularFactor: this.specularFactor,
             emission: this.emission, viewZ: this.viewZ, output: hdr.uav, size: [width, height],
+            ...(coverage ? { coverage: coverage.table ? coverage.count : 1, haze: coverage.haze ?? 0xffffffff, linearClamp: coverage.linearClamp, ...(coverage.table ? { layers: coverage.table } : {}) } : {}),
             ...(this.sun ? { sigma: 1, sun: this.sun, shadow: this.shadow } : {}),
             ...(exposure ? { applyExposure: 1, frame: exposure.frame, exposureState: exposure.state } : {}),
         }, [width, height]);

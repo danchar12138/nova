@@ -26,7 +26,7 @@ struct Params
     DescriptorHandle<RWTexture2D<float4>> viewZ;
     DescriptorHandle<RWTexture2D<float4>> output;
     DescriptorHandle<StructuredBuffer<float4>> exposureState;
-    uint2 size;
+    uint signalOnly; // Coverage keeps the other surfaces in HDR until denoising.
     uint neighbors;   // spatial candidates (0: none)
     float radius;     // pixels
 };
@@ -38,9 +38,10 @@ static const uint kMaxNeighbors = 8u;
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
-    if (id.x >= p.size.x || id.y >= p.size.y)
+    uint2 size = uint2(p.frame[0].screen.xy);
+    if (any(id.xy >= size))
         return;
-    uint index = id.y * p.size.x + id.x;
+    uint index = id.y * size.x + id.x;
     RWStructuredBuffer<uint4> resCur = p.resCur, geoCur = p.geoCur;
     GiReservoir self = giLoad(resCur, index);
     GiGeo gq = giLoadGeo(geoCur, index);
@@ -73,9 +74,9 @@ void main(uint3 id : SV_DispatchThreadID)
     {
         float a = 2.0 * kPi * nextFloat(rng), r = p.radius * sqrt(nextFloat(rng));
         int2 np = int2(id.xy) + int2(round(cos(a) * r), round(sin(a) * r));
-        if (any(np < 0) || any(np >= int2(p.size)) || all(np == int2(id.xy)))
+        if (any(np < 0) || any(np >= int2(size)) || all(np == int2(id.xy)))
             continue;
-        uint ni = uint(np.y) * p.size.x + uint(np.x);
+        uint ni = uint(np.y) * size.x + uint(np.x);
         GiReservoir rk = giLoad(resCur, ni);
         GiGeo gk = giLoadGeo(geoCur, ni);
         if ((rk.flags & kGiValid) == 0u || gk.valid == 0u || dot(gk.n, gq.n) < 0.9 || rk.W <= 0.0 || !isfinite(rk.W))
@@ -131,9 +132,12 @@ void main(uint3 id : SV_DispatchThreadID)
     if (!all(isfinite(gi)))
         gi = gq.init;
     float3 delta = (gi - gq.init) * gq.scale;
-    RWTexture2D<float4> outTex = p.output;
-    float4 c0 = outTex[id.xy];
-    outTex[id.xy] = float4(max(c0.rgb + delta * sceneExposure(f, p.exposureState), 0.0), c0.a);
+    if (p.signalOnly == 0)
+    {
+        RWTexture2D<float4> outTex = p.output;
+        float4 c0 = outTex[id.xy];
+        outTex[id.xy] = float4(max(c0.rgb + delta * sceneExposure(f, p.exposureState), 0.0), c0.a);
+    }
     RWTexture2D<float4> sig = p.diffuseSignal, fac = p.diffuseFactor, vz = p.viewZ;
     float4 s0 = sig[id.xy];
     float3 factor = max(fac[id.xy].rgb, 1e-3);

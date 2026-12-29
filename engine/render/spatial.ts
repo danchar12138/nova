@@ -6,7 +6,7 @@ import { NovaError } from "../errors";
  * Pass linear RGBA at one exposure, premultiplied for transparency. A nonfinite texel contributes zero.
  * Caller owns all inputs and outputs. Each add and resolve records one dispatch. Scratch costs 16 bytes/pixel.
  * If all inputs are available together, use {@link SpatialResolve.combine} for a single pass without an image sum.
- * For built-in raster set {@link Renderer.antialiasing} directly. See {@link TemporalResolve} for reprojection.
+ * For raster or hybrid NRD coverage set {@link Renderer.antialiasing} directly. See {@link TemporalResolve} for reprojection.
  * @example
  * const sum = new SpatialResolve();
  * for (const shift of SpatialResolve.rotated4()) { drawSample(shift); sum.add(hdr); }

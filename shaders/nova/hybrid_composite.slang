@@ -2,6 +2,7 @@
 // written over the noisy image the resolve pass left in the HDR target. Pixels the denoiser skipped (sky, unlit, debug views) keep what the resolve wrote.
 import nova.common;
 import nova.hybrid;
+import nova.haze;
 
 struct Params
 {
@@ -15,6 +16,10 @@ struct Params
     uint2 size;
     uint applyExposure;
     uint sigma;
+    uint coverage; // 0 point, 1 integrated, >1 number of separate projection layers
+    uint haze;
+    DescriptorHandle<SamplerState> linearClamp;
+    DescriptorHandle<StructuredBuffer<uint>> layers;
     DescriptorHandle<Texture2D<float4>> sun;
     DescriptorHandle<Texture2D<float4>> shadow;
     DescriptorHandle<StructuredBuffer<FrameData>> frame;
@@ -121,5 +126,23 @@ void main(uint3 id : SV_DispatchThreadID, uint3 tid : SV_GroupThreadID)
         float interior = saturate(32.0 * min(visibility, 1.0 - visibility));
         direct = p.sun.Load(int3(id.xy, 0)).rgb * saturate(visibility * visibility + correction * interior);
     }
-    p.output[id.xy] = float4((d + s + direct) * exposure + p.emission.Load(int3(id.xy, 0)).rgb, 1.0);
+    float3 primary = (d + s + direct) * exposure + p.emission.Load(int3(id.xy, 0)).rgb;
+    if (p.coverage != 0 && p.haze != kInvalid)
+        primary = hazeRadiance(p.haze, p.linearClamp, primary, abs(p.viewZ.Load(int3(id.xy, 0)).x),
+                               (float2(id.xy) + 0.5) / float2(p.size), exposure);
+    if (p.coverage > 1)
+    {
+        // Last projection always owns the guide. Other projections can share its centroid.
+        for (uint i = 0; i + 1 < p.coverage; ++i)
+        {
+            RWTexture2D<float4> layer = DescriptorHandle<RWTexture2D<float4>>(uint2(p.layers[i], 0));
+            if (layer[id.xy].a < 0) layer[id.xy] = float4(primary, 1.0);
+        }
+    }
+    else if (p.coverage != 0)
+    {
+        float4 other = p.output[id.xy];
+        primary = other.rgb + other.a * primary;
+    }
+    p.output[id.xy] = float4(primary, 1.0);
 }

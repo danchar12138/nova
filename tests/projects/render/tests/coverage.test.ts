@@ -1879,3 +1879,62 @@ it("exact graphics > sparse ray cutouts update distant index ranges and keep oth
         expect(await sample()).toEqual(prev);
     } finally { r.dispose(); }
 });
+
+it("exact graphics > hybrid coverage keeps independently lit surfaces across fog, transparency and projection order", async () => {
+    const r=view(), scene=new Scene(), camera=new PerspectiveCamera(90,1,.01,100);
+    r.mode="hybrid"; r.ssr.enabled=false; r.restir.emissiveMeshes=false;
+    r.rayTracedGi=r.rayTracedShadows=r.rayTracedReflections=false;
+    const red=new MeshStandardMaterial({emissive:new Color(2,0,0),color:0,roughness:1});
+    const green=new MeshStandardMaterial({emissive:new Color(0,1,0),color:0,roughness:1});
+    const back=new Mesh(new PlaneGeometry(48,48),red), strip=new Mesh(new PlaneGeometry(.5,10),green);
+    const pane=new Mesh(new PlaneGeometry(8,8),new MeshBasicMaterial({color:new Color(0,0,1),transparent:true,opacity:.5}));
+    back.position.z=-24; strip.position.set(.5,0,-16); pane.position.z=-18;
+    scene.add(back,strip);
+    const shifts=SpatialResolve.rotated4(), k=3*(13*32+16);
+    const fog=r.fog; fog.rayTracedSun=false; fog.resolution=[12,12,24]; fog.density=.04; fog.heightFalloff=0; fog.albedo=[0,0,0];
+    try {
+        for (const [layered,hazy] of [[false,false],[false,true],[true,true]] as const) {
+            if (layered) scene.add(pane);
+            fog.enabled=hazy;
+            const refs:number[][]=[];
+            for (const shift of shifts) {
+                r.antialiasing={coverage:[shift]}; r.render(scene,camera);
+                refs.push(await linearSceneRgb(r));
+            }
+            for (const perSample of [[],[green,red]]) for (const order of [shifts,[...shifts].reverse(),[...shifts.slice(1),shifts[0]!]]) {
+                r.antialiasing={coverage:order,perSample}; r.render(scene,camera);
+                const a=await linearSceneRgb(r), snap=r.graphicsSnapshot()!;
+                expect(snap.hybridCoverageGuide).toBe(3);
+                expect(snap.spatialLayers).toBe(layered?4:0);
+                expect(snap.hazeInResolve).toBe(hazy);
+                if (!layered) expect(snap.spatialScratchBytes).toBe(32*32*3*4);
+                expect(snap.hazePasses).toBe(hazy?4:0);
+                if (!hazy) { expect(a[k]).toBeCloseTo(1,2); expect(a[k+1]).toBeCloseTo(.5,2); }
+                const errors=a.map((v,i)=>Math.abs(v-refs.reduce((sum,b)=>sum+b[i]!,0)/4));
+                const max=Math.max(...errors), at=errors.indexOf(max);
+                if (max>=.004) throw new Error(JSON.stringify({layered,order,max,at,actual:a[at],ref:refs.map(b=>b[at])}));
+            }
+        }
+        r.restir.emissiveMeshes=true;
+        expect(()=>r.render(scene,camera)).toThrow("ReSTIR DI");
+        r.antialiasing="none"; r.render(scene,camera);
+        expect(r.graphicsSnapshot()!.hybridCoverageGuide).toBeNull();
+        r.render(scene,camera);
+        expect(r.graphicsSnapshot()!.nrdReset).toBe(true);
+        r.restir.emissiveMeshes=false; r.antialiasing={coverage:shifts};
+        r.render(scene,camera); r.render(scene,camera);
+        expect(r.graphicsSnapshot()!.nrdReset).toBe(false);
+        r.resetTemporal(); r.render(scene,camera);
+        expect(r.graphicsSnapshot()!.nrdReset).toBe(true);
+        scene.remove(back,pane); fog.enabled=false;
+        for (const order of [shifts,[...shifts].reverse()]) {
+            r.antialiasing={coverage:order,temporalBlend:.25}; r.render(scene,camera);
+            const a=await linearSceneRgb(r);
+            expect(a[k+1]).toBeCloseTo(.5,2);
+            expect(r.graphicsSnapshot()!.nrdReset).toBe(false);
+        }
+        r.antialiasing="taa"; r.render(scene,camera);
+        expect(r.graphicsSnapshot()!.taaHistoryBound).toBe(false);
+        expect(r.graphicsSnapshot()!.nrdReset).toBe(false);
+    } finally { r.dispose(); }
+});
