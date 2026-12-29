@@ -60,8 +60,10 @@ export interface TemporalInputs {
     depthHistory?: { readonly depth: GpuTexture; readonly jitter: readonly [number, number] };
     /** Set only when the unjittered camera, geometry, illumination and layer inputs are unchanged.
      * Point samples and repeated integrated patterns then keep accumulating at stationary pixels without inferring independent motion
-     * from a color edge or clipping a missed subpixel feature. Depth rejection stays active. Default false. */
-    stableInputs?: boolean;
+     * from a color edge or clipping a missed subpixel feature. Depth rejection stays active. Default false.
+     * For local changes supply two uint32 masks of unchanged tiles in an 8 by 8 grid, row-major from top left,
+     * least significant bit first. Include filtering support in changed regions. See GraphicsSnapshot.taaStableTiles. */
+    stableInputs?: boolean | readonly [number, number];
     /** Fixed exposure ratio (曝光校正), current divided by previous. Default 1. Omit history across blackouts. */
     historyScale?: number;
     /** Optional GPU automatic exposure, in addition to historyScale. Borrowed Storage float4 buffer from
@@ -126,7 +128,8 @@ export class TemporalResolve {
         const offset = jitter === "integrated" ? [0, 0] as const : jitter;
         checkTemporalJitter(offset);
         checkTemporalBlend(blend);
-        if (typeof stableInputs !== "boolean") fail("stableInputs must be a boolean");
+        if (typeof stableInputs !== "boolean" && (!Array.isArray(stableInputs) || stableInputs.length !== 2 ||
+            !Array.from(stableInputs).every(v => Number.isInteger(v) && v >= 0 && v <= 0xffffffff))) fail("stableInputs requires a boolean or two uint32 masks");
         if (!Number.isFinite(historyScale) || !Number.isFinite(Math.fround(historyScale)) || Math.fround(historyScale) <= 0)
             fail("historyScale needs a finite positive float32 ratio of current to previous exposure");
         if (exposureState !== undefined) checkExposureState(exposureState);
@@ -161,14 +164,16 @@ export class TemporalResolve {
             check("depthHistory.depth", depthHistory.depth, current, "depth32float", "r32float");
         }
         const { width, height } = output;
+        if (width > 65535 || height > 65535) fail("output dimensions exceed 16 bits");
         if (width < current.width || height < current.height) fail("output smaller than current. See AreaDownsample for reduction");
         // Reset still reconstructs the centered layer. Keep unused history inputs out of GPU dependencies.
         const reuse = history !== undefined && blend < 1;
         this.pipeline.dispatchThreads({
             current, history: reuse ? history : current, depth: reuse ? depth : current, motion: reuse ? motion : current,
             output: output.uav, linearClamp: this.sampler,
-            size: [width, height], renderSize: [current.width, current.height],
+            dimensions: [width + height * 65536, current.width + current.height * 65536],
             jitter: offset,
+            stableTiles: typeof stableInputs === "boolean" ? [0xffffffff, 0xffffffff] : stableInputs,
             guides: (reuse ? 32 | (stableInputs ? 64 : 0) | (depthHistory ? 1 : 0) | (mirrorMotion ? 2 : 0) | (exposureState ? 16 : 0) : 0) |
                 (mirrorLayer ? 4 : 0) | (jitter === "integrated" ? 8 : 0),
             ...(mirrorLayer ? { mirrorLayer } : {}),

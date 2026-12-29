@@ -298,6 +298,25 @@ it("standalone stages > temporal motion > fixed hybrid coverage accumulates only
             expect(draw()).toBe(false);
             expect(draw()).toBe(true);
         }
+        const moving = new LightCloud(1,{range:.25}).set(0,-5,0,-10,3,0,0);
+        scene.add(moving);
+        expect(draw()).toBe(false);
+        moving.markDirty();
+        expect(draw()).toBe(true);
+        moving.set(0,5,0,-10,0,3,0).markDirty();
+        expect(draw()).toBe(false);
+        const tiles = r.graphicsSnapshot()!.taaStableTiles!;
+        // Both light positions intersect the middle rows. The top remains unchanged.
+        expect(tiles[0] & 255).toBe(255);
+        expect((tiles[1] & 66)).toBe(0);
+        camera.position.y += .1;
+        moving.set(0,6,0,-10,0,3,0).markDirty();
+        expect(draw()).toBe(false);
+        expect(r.graphicsSnapshot()!.taaStableTiles).toBe(null);
+        moving.set(0,7,0,-10,0,3,0).markDirty();
+        r.restir.candidates++;
+        expect(draw()).toBe(false);
+        expect(r.graphicsSnapshot()!.taaStableTiles).toBe(null);
         surface.visible = false;
         expect(draw()).toBe(false);
         expect((await r.sceneColor.readFloats("rgb")).pixels[k+1]!).toBeLessThan(.001);

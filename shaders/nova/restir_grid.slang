@@ -1,4 +1,4 @@
-// ReSTIR DI light grid: clears the cell counters, then every light adds itself to the cells its range overlaps (lists are fixed size; a full cell drops the newest lights).
+// ReSTIR DI light grid: clears the cell counters, then every light adds itself to the cells its range overlaps (overflow selects the complete domain).
 import nova.restirdata;
 
 struct Params
@@ -17,7 +17,7 @@ void clearGrid(uint3 id : SV_DispatchThreadID)
 {
     RestirParams rp = p.params[0];
     uint cells = rp.gridDims.x * rp.gridDims.y * rp.gridDims.z;
-    if (id.x < cells)
+    if (id.x <= cells)
         p.cellCount[id.x] = 0;
 }
 
@@ -31,11 +31,12 @@ void insertLights(uint3 id : SV_DispatchThreadID)
         return;
     float3 lower, upper, center = 0;
     float radius = 0;
+    bool unlimited;
     float3 facing = 0;
     if (id.x < rp.cloudCount)
     {
         float4 pr = p.cloudPos[id.x];
-        center = pr.xyz; radius = pr.w;
+        center = pr.xyz; radius = pr.w; unlimited = pr.w <= 0;
         lower = pr.xyz - pr.w;
         upper = pr.xyz + pr.w;
     }
@@ -44,10 +45,19 @@ void insertLights(uint3 id : SV_DispatchThreadID)
         uint t = (id.x - rp.cloudCount) * 4;
         float4 a = p.tris[t];
         float3 b = a.xyz + p.tris[t + 2].xyz, c = a.xyz + p.tris[t + 3].xyz;
-        center = a.xyz;
+        center = a.xyz; unlimited = a.w <= 0;
         facing = cross(p.tris[t + 2].xyz, p.tris[t + 3].xyz) * p.tris[t + 1].w;
         lower = min(a.xyz, min(b, c)) - a.w;
         upper = max(a.xyz, max(b, c)) + a.w;
+    }
+    // rangeWindow treats nonpositive ranges as unbounded. Store once for all cells.
+    if (unlimited)
+    {
+        uint sharedCell = rp.gridDims.x * rp.gridDims.y * rp.gridDims.z;
+        uint slot;
+        InterlockedAdd(p.cellCount[sharedCell], 1u, slot);
+        if (slot < rp.gridDims.w) p.cellLights[sharedCell * rp.gridDims.w + slot] = id.x;
+        return;
     }
     // Clip against the grid itself. A fixed span starting at the negative corner
     // discarded the positive side of broad emitters, even inside their range.

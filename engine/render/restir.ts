@@ -17,6 +17,26 @@ export type EmissiveMaterial = { emissive: { r: number; g: number; b: number }; 
 const GRID_X = 64, GRID_Y = 32, GRID_Z = 64;
 const MAX_TRIANGLES = 262144;
 
+// Test each tile against the sphere in homogeneous clip space. No division by w:
+// the same bounds work across the eye plane and for parallel cameras.
+function lightTiles(mask: [number, number], data: Float32Array, offset: number, m: number[], width: number, height: number): void {
+    const x = data[offset]!, y = data[offset+1]!, z = data[offset+2]!, r = data[offset+3]!;
+    if (!(r > 0 && Number.isFinite(x+y+z+r))) { mask[0] = mask[1] = 0xffffffff; return; }
+    const intersects = (axis: number, sign: number, w: number): boolean => {
+        const a = sign*m[axis]! + w*m[3]!, b = sign*m[axis+4]! + w*m[7]!, c = sign*m[axis+8]! + w*m[11]!;
+        return a*x + b*y + c*z + sign*m[axis+12]! + w*m[15]! >= -r*Math.sqrt(a*a+b*b+c*c);
+    };
+    // Include neighbouring samples used by reconstruction and spatial filtering.
+    const dx = 32/width, dy = 32/height;
+    let columns = 0;
+    for (let i = 0; i < 8; i++) if (intersects(0,1,1-i/4+dx) && intersects(0,-1,(i+1)/4-1+dx)) columns |= 1 << i;
+    if (!columns) return;
+    for (let i = 0; i < 8; i++) if (intersects(1,-1,1-i/4+dy) && intersects(1,1,(i+1)/4-1+dy)) {
+        const k = i < 4 ? 0 : 1;
+        mask[k] = (mask[k] | (columns << ((i%4)*8))) >>> 0;
+    }
+}
+
 /**
  * Settings of ReSTIR DI (`renderer.restir`).
  *
@@ -32,7 +52,7 @@ export class RestirSettings {
     candidates = 8;
     /** Grid cell edge in meters. Larger lights visit more cells. The camera grid spans 64 × 32 × 64 cells. */
     cellSize = 4;
-    /** Lights one cell remembers; further lights in a crowded cell are ignored. */
+    /** Light indices per cell. Overflow or out-of-grid receivers sample the entire source set at the same candidate budget, increasing variance in sparse scenes. */
     lightsPerCell = 96;
     /** Radius in pixels of the spatial reuse. */
     spatialRadius = 14;
@@ -90,6 +110,10 @@ export class RestirDI {
     private cloudCount = 0;
     private triCount = 0;
     private cloudVersions = "";
+    private positions = new Float32Array(0);
+    private colors = new Float32Array(0);
+    /** Defined only for point data edits with unchanged light layout and sampling. */
+    changedTiles?: [number, number];
     private lightLayout = "";
     private sampling = "";
     /** Changes with uploaded light data and sampling settings, independent of camera jitter. */
@@ -109,7 +133,8 @@ export class RestirDI {
     }
 
     /** Gathers the lights of the frame: uploads the clouds (when they changed) and the emissive triangles. */
-    update(clouds: LightCloud[], emissive: Mesh[]): void {
+    update(clouds: LightCloud[], emissive: Mesh[], view?: Matrix4, width = 0, height = 0): void {
+        this.changedTiles = undefined;
         const s = this.settings;
         this.cloudPos ??= this.ensureBuffer(null, 16, 16, "nova restir cloud positions");
         this.cloudCol ??= this.ensureBuffer(null, 16, 16, "nova restir cloud colors");
@@ -118,18 +143,36 @@ export class RestirDI {
         for (const c of clouds) total += c.count;
         const versions = clouds.map((c) => `${c.id}:${c.version}:${c.count}`).join(",");
         if (total !== this.cloudCount || versions !== this.cloudVersions) {
-            this.inputRevision++;
-            this.cloudPos = this.ensureBuffer(this.cloudPos, Math.max(1, total) * 16, 16, "nova restir cloud positions");
-            this.cloudCol = this.ensureBuffer(this.cloudCol, Math.max(1, total) * 16, 16, "nova restir cloud colors");
-            if (clouds.length === 1) {
-                this.cloudPos.write(clouds[0]!.positions);
-                this.cloudCol.write(clouds[0]!.colors);
-            } else if (total > 0) {
-                const p = new Float32Array(total * 4), c = new Float32Array(total * 4);
-                let o = 0;
-                for (const cloud of clouds) { p.set(cloud.positions, o); c.set(cloud.colors, o); o += cloud.count * 4; }
-                this.cloudPos.write(p);
-                this.cloudCol.write(c);
+            let dirty = total !== this.cloudCount;
+            if (dirty) {
+                this.positions = new Float32Array(total * 4);
+                this.colors = new Float32Array(total * 4);
+            }
+            const mask: [number, number] = [0, 0];
+            // Bound CPU projection work. Dense edits revert to ordinary whole-frame rejection.
+            let remaining = !dirty && view && width && height ? 64 : 0;
+            let offset = 0;
+            for (const cloud of clouds) {
+                const p = cloud.positions, c = cloud.colors;
+                for (let i = 0; i < p.length && remaining; i += 4) {
+                    const j = offset+i;
+                    if (p[i] === this.positions[j] && p[i+1] === this.positions[j+1] && p[i+2] === this.positions[j+2] && p[i+3] === this.positions[j+3] &&
+                        c[i] === this.colors[j] && c[i+1] === this.colors[j+1] && c[i+2] === this.colors[j+2] && c[i+3] === this.colors[j+3]) continue;
+                    dirty = true;
+                    lightTiles(mask, this.positions, j, view!.elements, width, height);
+                    lightTiles(mask, p, i, view!.elements, width, height);
+                    remaining--;
+                }
+                this.positions.set(p, offset);
+                this.colors.set(c, offset);
+                offset += p.length;
+            }
+            if (dirty || !remaining) {
+                if (remaining) this.changedTiles = mask;
+                this.inputRevision++;
+                this.cloudPos = this.ensureBuffer(this.cloudPos, Math.max(1, total) * 16, 16, "nova restir cloud positions");
+                this.cloudCol = this.ensureBuffer(this.cloudCol, Math.max(1, total) * 16, 16, "nova restir cloud colors");
+                if (total) { this.cloudPos.write(this.positions); this.cloudCol.write(this.colors); }
             }
             this.cloudCount = total;
             this.cloudVersions = versions;
@@ -137,15 +180,16 @@ export class RestirDI {
         // Emissive meshes: re-gathered only when a mesh, its transform, geometry or material changed.
         const list = s.emissiveMeshes ? emissive : [];
         const sampling = s.enabled ? `${s.cellSize}:${s.lightsPerCell}:${s.candidates}:${s.spatialRadius}:${s.maxHistory}` : "";
-        if (sampling !== this.sampling) { this.inputRevision++; this.sampling = sampling; this.fresh = true; }
+        if (sampling !== this.sampling) { this.changedTiles = undefined; this.inputRevision++; this.sampling = sampling; this.fresh = true; }
         // Reservoir indices refer to the concatenated point and triangle arrays. Invalidate on
         // topology or order changes, while preserving reuse for moving lights with stable IDs.
         const layout = clouds.map(c => `${c.id}:${c.count}`).join(",") + "|" +
             list.map(m => `${m.id}:${m.geometry.id}:${m.geometry.version}:${m instanceof InstancedMesh ? m.count : 1}`).join(",");
-        if (layout !== this.lightLayout) { this.fresh = true; this.lightLayout = layout; }
+        if (layout !== this.lightLayout) { this.changedTiles = undefined; this.inputRevision++; this.fresh = true; this.lightLayout = layout; }
         const key = `${s.emissiveRange}|` + list.map(m => [m.id, m.worldVersion, m.geometry.id, m.geometry.version,
             m.material.id, m.material.version, m.material.side, m instanceof InstancedMesh ? `${m.instanceVersion}/${m.count}` : 0].join(":")).join(",");
         if (key !== this.triKey) {
+            this.changedTiles = undefined;
             this.inputRevision++;
             this.triKey = key;
             this.triCount = this.gatherTriangles(list);
@@ -242,7 +286,7 @@ export class RestirDI {
         if (cellsKey !== this.cellsKey || !this.cellCount) {
             this.cellCount?.dispose();
             this.cellLights?.dispose();
-            const cells = GRID_X * GRID_Y * GRID_Z;
+            const cells = GRID_X * GRID_Y * GRID_Z + 1; // final list holds unbounded emitters
             this.cellCount = createBuffer({ size: cells * 4, stride: 4, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova restir cell counts" });
             this.cellLights = createBuffer({ size: cells * s.lightsPerCell * 4, stride: 4, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova restir cell lights" });
             this.params ??= createBuffer({ size: 64, stride: 64, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova restir params" });
@@ -289,7 +333,7 @@ export class RestirDI {
 
         const touch = (r: GpuBuffer | GpuTexture): void => pl.touch.dispatch({ buffer: r }, [1]);
         for (const r of [this.params!, this.cloudPos!, this.cloudCol!, this.tris!]) touch(r);
-        const cells = GRID_X * GRID_Y * GRID_Z;
+        const cells = GRID_X * GRID_Y * GRID_Z + 1; // final list holds unbounded emitters
         const gridParams = { params: this.params, cloudPos: this.cloudPos, tris: this.tris, cellCount: this.cellCount!.uav, cellLights: this.cellLights!.uav };
         pl.clear.dispatchThreads(gridParams, [cells]);
         pl.insert.dispatchThreads(gridParams, [this.lightCount]);
@@ -329,6 +373,7 @@ export class RestirDI {
         this.geom = [null, null];
         this.geomB = this.diffuse = this.specular = null;
         this.sizeKey = this.cellsKey = this.cloudVersions = this.triKey = this.lightLayout = "";
+        this.positions = this.colors = new Float32Array(0);
         this.cloudCount = this.triCount = 0;
         this.ran = false;
         this.reset();

@@ -4,7 +4,7 @@ import { Object3D } from "./object3d";
 
 /** Constructor options of {@link LightCloud}. */
 export interface LightCloudOptions {
-    /** Distance in meters beyond which a light no longer lights anything (default 4). Smaller is cheaper. */
+    /** Distance in meters beyond which a light no longer lights anything (default 4). Positive ranges limit grid work. Nonpositive ranges have no distance cutoff. */
     range?: number;
     /** Radius of the emitting spheres in meters (default 0, points). */
     radius?: number;

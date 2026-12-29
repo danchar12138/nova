@@ -2033,6 +2033,24 @@ it("exact graphics > light grid preserves point energy across candidate and mask
             }
             scene.remove(lights);
         }
+        // One local slot cannot exclude the only reachable point. The grid boundary
+        // and nonpositive range must not create a second distance cutoff.
+        const sparse=new LightCloud(2,{range:1}).set(0,3,.1,-2.5,1,0,0).set(1,.1,.1,-2.5,1,0,0);
+        scene.add(sparse);
+        r.restir.lightsPerCell=1;
+        for (const cellSize of [4,.05]) {
+            r.restir.cellSize=cellSize;
+            r.resetTemporal(); r.render(scene,camera);
+            expect((await linearSceneRgb(r))[k]).toBeCloseTo(reference,3);
+        }
+        scene.remove(sparse);
+        r.restir.cellSize=.25; r.restir.lightsPerCell=96;
+        const unbounded=new LightCloud(1,{range:0}).set(0,.1,.1,-2.5,1,0,0);
+        scene.add(unbounded);
+        r.resetTemporal(); r.render(scene,camera);
+        expect((await linearSceneRgb(r))[k]!).toBeGreaterThan(reference);
+        scene.remove(unbounded);
+        r.restir.cellSize=4;
         // A distant emitter or an in-cell emitter facing away cannot influence the point estimate.
         const point=new LightCloud(1,{range:1}).set(0,.1,.1,-2.5,1,0,0);
         const material=new MeshStandardMaterial({emissive:new Color(0,40,0)});
@@ -2069,7 +2087,7 @@ it("exact graphics > light grid preserves point energy across candidate and mask
         wall.position.x=4+3*Math.tan(Math.PI/6)/32;
         r.antialiasing={coverage:[[-.25,0],[.25,0]]};
         let pair=0;
-        for (const count of [1,2,8,9,32,64,65,96]) {
+        for (const count of [1,2,8,9,32,64,65,96,97,192,512]) {
             const lights=new LightCloud(count,{range:1}); scene.add(lights);
             for (let i=0;i<count;i++) lights.set(i,0,0,-2.5,1/count,0,0);
             r.resetTemporal(); r.render(scene,camera);

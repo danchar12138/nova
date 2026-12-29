@@ -203,6 +203,12 @@ Geom rsUnpackGeom(uint4 g)
 // its two float4 reservoir records for the full material response. Neighbours see invalid geometry.
 static const uint kRsDirect = 1u;
 
+uint rsCandidate(StructuredBuffer<uint> indices, bool globalDomain, uint cell, uint sharedCell, uint capacity, uint localCount, uint slot)
+{
+    if (globalDomain) return slot;
+    return indices[slot < localCount ? cell * capacity + slot : sharedCell * capacity + (slot - localCount)];
+}
+
 // Shared by the guide's temporal pass and additional receivers without a matching history.
 Reservoir rsInitial(StructuredBuffer<uint> table, RestirParams rp, StructuredBuffer<float4> cloudPos,
                     StructuredBuffer<float4> cloudCol, StructuredBuffer<float4> tris, RtScene sc,
@@ -213,21 +219,25 @@ Reservoir rsInitial(StructuredBuffer<uint> table, RestirParams rp, StructuredBuf
     // Initial candidates: uniform over the lights listed in this point's cell.
     Reservoir r = rsEmpty();
     int3 cellCoord = rsCellOf(rp, P);
-    if (!rsCellValid(rp, cellCoord)) { direct = true; return r; }
-    uint cell = rsCellIndex(rp, cellCoord);
-    uint population = cellCount[cell];
-    uint n = min(population, rp.gridDims.w);
+    // The grid is an acceleration structure. A truncated list has zero probability
+    // for omitted lights, so use the complete source domain and its matching PDF.
+    bool globalDomain = !rsCellValid(rp, cellCoord);
+    uint cell = globalDomain ? 0u : rsCellIndex(rp, cellCoord);
+    uint sharedCell = rp.gridDims.x * rp.gridDims.y * rp.gridDims.z;
+    uint population = cellCount[cell], unlimited = cellCount[sharedCell];
+    globalDomain = globalDomain || max(population, unlimited) > rp.gridDims.w;
+    uint n = globalDomain ? rp.cloudCount + rp.triCount : population + unlimited;
     // Filter bounded cell lists before sampling. The mask records eligible slots,
     // so the BSDF budget and inverse PDF only count lights that can reach P.
     uint2 mask = 0;
     bool compact = n <= 64u && (n + 7u) / 8u <= rp.candidates;
     bool area = false;
-    direct = compact && population == n;
+    direct = compact;
     if (compact)
     {
         for (uint j = 0; j < n; ++j)
         {
-            uint candidate = cellLights[cell * rp.gridDims.w + j];
+            uint candidate = rsCandidate(cellLights, globalDomain, cell, sharedCell, rp.gridDims.w, population, j);
             if (candidate < rp.cloudCount)
             {
                 float4 pr = cloudPos[candidate];
@@ -272,7 +282,7 @@ Reservoir rsInitial(StructuredBuffer<uint> table, RestirParams rp, StructuredBuf
                 uint word = mask.x != 0u ? 0u : 1u;
                 slot = word * 32u + firstbitlow(mask[word]);
             }
-            uint light = cellLights[cell * rp.gridDims.w + slot];
+            uint light = rsCandidate(cellLights, globalDomain, cell, sharedCell, rp.gridDims.w, population, slot);
             float2 uv = float2(nextFloat(rng), nextFloat(rng));
             LightEval e = rsEvalLight(cloudPos, cloudCol, tris, rp.cloudCount, light, uv, P);
             float pHat = rsTarget(b, e);

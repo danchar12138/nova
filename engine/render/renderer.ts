@@ -508,6 +508,9 @@ export class Renderer {
     private trackedAo = -1;
     private trackedCoverage: [number, number][] | null = null;
     private stableHistory = false;
+    private stableTiles?: [number, number];
+    private readonly lightHistory = new Float32Array(64);
+    private settling = false;
     private pathState = new Uint32Array(0);
     private referenceAtmosphere: ReferenceAtmosphereInputs | null = null;
     private referenceEnvironment: ReferenceEnvironmentInputs | null = null;
@@ -1629,8 +1632,10 @@ export class Renderer {
             jitterYPx: this.jitter[1],
             /** Whether {@link TemporalResolve} received a previous frame, null for other paths. Pixels may reject history. */
             taaHistoryBound: this.history.bound,
-            /** Point TAA or fixed hybrid coverage used unchanged packed inputs to retain stationary detail. */
+            /** Packed inputs are unchanged and history is bound. Check taaStableTiles for local lighting still settling. */
             taaStableInputs: this.stableHistory,
+            /** Two uint32 masks for local reuse (8 by 8, top-left first), null without a local transition. */
+            taaStableTiles: this.stableTiles ?? null,
             /** Previous depth supplied to point TAA for disocclusion detection. */
             taaDepthBound: this.history.depthBound,
             /** Requested setting even when the active path cannot consume previous depth. */
@@ -2583,7 +2588,7 @@ export class Renderer {
                 const mat = m.material as unknown as EmissiveMaterial;
                 const e = mat.emissive;
                 return !!e && mat.emissiveIntensity > 0 && e.r + e.g + e.b > 0;
-            }));
+            }), viewProj, this.renderWidth, this.renderHeight);
         } else {
             this.restirDI.update([], []);
         }
@@ -2781,6 +2786,7 @@ export class Renderer {
             !this.resources.hasVirtualSlots && !untrackedGeometry && !deformedNow &&
             this.upscalerName !== "dlss" && this.upscalerName !== "fsr";
         this.stableInputs = false;
+        this.stableTiles = undefined;
         if (trackTemporal || reference || this.modeName === "pt" || (this.fogState?.enabled && this.fogState.reference)) {
             const revision = this.referenceKey;
             this.trackPathState(lightFloats, lightCount, camera.projectionMatrix.elements);
@@ -2791,7 +2797,9 @@ export class Renderer {
             const samePattern = this.shifts ? previous?.length === this.shifts.length &&
                 this.shifts.every(([x,y],i) => x === previous[i]![0] && y === previous[i]![1]) : !previous;
             this.trackedCoverage = this.shifts;
-            this.stableInputs = trackTemporal && samePattern && revision === this.referenceKey && this.trackedFrame === this.frameIndex - 1 && ao === this.trackedAo;
+            const continuous = trackTemporal && samePattern && this.trackedFrame === this.frameIndex - 1 && ao === this.trackedAo;
+            this.stableInputs = continuous && revision === this.referenceKey;
+            if (!continuous) this.stableTiles = undefined;
             this.trackedAo = ao;
             this.trackedFrame = trackTemporal ? this.frameIndex : -2;
         }
@@ -2825,7 +2833,11 @@ export class Renderer {
         compare(!playable ? 0 : this.modeName === "pt" ? 1 : this.modeName === "hybrid" ? 2 : 3);
         compare(this.causticWanted ? this.caustics.settingsRevision : 0);
         compare(this.sceneChanges);
-        compare(this.restirDI.active ? this.restirDI.inputRevision : 0);
+        // A local mask describes exactly one transition, never an interrupted sequence.
+        const lightsBefore = previous[cursor]!;
+        const lightsNow = this.restirDI.active ? this.restirDI.inputRevision >>> 0 : 0;
+        const local = lightsBefore !== 0 && lightsNow === ((lightsBefore + 1) >>> 0) ? this.restirDI.changedTiles : undefined;
+        previous[cursor++] = lightsNow;
         for (let i = 0; i < FRAME_DATA_FLOATS; i++) {
             if (i === 113 || i === 115 || (i >= 64 && i < 80)) continue; // time, frame index, previous projection
             if (playable && ((i >= 16 && i < 64) || (i >= 88 && i < 92))) continue; // jitter and the matrices that carry it
@@ -2841,7 +2853,31 @@ export class Renderer {
         }
         for (let i = 0; i < lights.length; i++) compare(lights[i]!);
         for (let i = 0; i < env.length; i++) compare(env[i]!);
-        if (changed) this.referenceKey++;
+        if (!changed && local) this.stableTiles = [~local[0] >>> 0, ~local[1] >>> 0];
+        if (changed || lightsBefore !== lightsNow) this.referenceKey++;
+    }
+
+    // The denoiser continues changing after the last light edit. Keep normal rejection
+    // until the original TAA sample has less than 1/255 of its initial weight.
+    private trackLightHistory(reuse: boolean): void {
+        if (!reuse || (!this.stableInputs && !this.stableTiles)) {
+            this.stableTiles = undefined;
+            if (this.settling) this.lightHistory.fill(0);
+            this.settling = false;
+            return;
+        }
+        if (!this.settling && !this.stableTiles) return;
+        const stable: [number, number] = [0, 0];
+        const retention = 1 - (this.temporalWeight ?? DEFAULT_TEMPORAL_BLEND);
+        this.settling = false;
+        for (let i = 0; i < 64; i++) {
+            const word = i < 32 ? 0 : 1, bit = 1 << (i & 31);
+            const residual = this.stableTiles && !(this.stableTiles[word] & bit) ? 1 : this.lightHistory[i]!;
+            this.lightHistory[i] = residual * retention;
+            if (residual < 1/255) stable[word] = (stable[word] | bit) >>> 0;
+            else this.settling = true;
+        }
+        this.stableTiles = this.settling || !this.stableInputs ? stable : undefined;
     }
 
     /** Grow in records across all views. Dispatch and draw only the packed active ranges. */
@@ -3591,12 +3627,14 @@ export class Renderer {
             const fixed = this.frameFloats[107]!, auto = !!this.frameFloats[106];
             const { output, history, scale } = this.history.select(source, this.temporalWeight, fixed, auto, this.debugView, this.reducing);
             resolved = output;
-            this.stableHistory = !!history && this.stableInputs && this.previousEffects.every(effect =>
+            const reuse = !!history && this.previousEffects.every(effect =>
                 effect === this.fogState && (this.fogState.currentWeight ?? 1) < 1);
+            this.stableHistory = reuse && this.stableInputs;
+            this.trackLightHistory(reuse);
             (this.temporalResolve ??= new TemporalResolve()).dispatch({
                 current: this.hdr, history, depth: this.depth, motion: this.motion, mirrorMotion: this.mirrorGuide ?? undefined, mirrorLayer: this.mirrorLayer ?? undefined, output: resolved,
                 depthHistory: history ? this.history.depthHistory : undefined,
-                stableInputs: this.stableHistory, historyScale: scale ?? 1, exposureState: history && auto ? this.exposureState : undefined,
+                stableInputs: this.stableTiles ?? this.stableHistory, historyScale: scale ?? 1, exposureState: history && auto ? this.exposureState : undefined,
                 jitter: this.shifts ? "integrated" : this.jitter, blend: this.temporalWeight,
             });
             this.history.recordResolve(scale, fixed, auto, this.debugView);
