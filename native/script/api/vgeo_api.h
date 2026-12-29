@@ -92,15 +92,12 @@ struct VgRayRemap {
 };
 
 // @fn
-/// Simplifies one authored mesh once, returning the matching compacted vertex mapping and triangle indices.
-/// Positions are float3 in metres. Indices are uint32 triples. Use the map to preserve any project vertex attributes.
-Result<VgRayRemap> vgRayRemap(std::span<const uint8_t> positions, std::span<const uint8_t> indices, uint32_t targetTriangles);
-
-// @fn
-/// A coarse version of an authored mesh (about `targetTriangles` triangles) for the ray tracer. `part` is "positions", "normals", "indices"
-/// or "sourceVertices" (uint32 original vertex index per compacted vertex, for retaining arbitrary vertex attributes).
-Result<std::vector<uint8_t>> vgSimplifyMesh(std::span<const uint8_t> positions, std::span<const uint8_t> normals, std::span<const uint8_t> indices,
-                                            uint32_t targetTriangles, const std::string& part);
+/// Float3 positions, uint32 triangles, optional float3 normals and float2 UVs. Extended streams use the
+/// vgBakeMeshStreams layout. Varying vertex alpha can keep more triangles than requested. Returns compact indices and
+/// source vertices together.
+Result<VgRayRemap> vgRayRemap(std::span<const uint8_t> positions, std::span<const uint8_t> indices,
+                              uint32_t targetTriangles, std::span<const uint8_t> normals, std::span<const uint8_t> uvs,
+                              uint32_t mask, std::span<const uint8_t> attributes);
 
 // @fn
 /// Opens a container; the tables are read into memory.

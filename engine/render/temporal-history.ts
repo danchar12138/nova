@@ -27,6 +27,9 @@ export class TemporalHistoryState {
     get output(): GpuTexture { return this.targets.taaTextures[this.index]; }
     get lastOutput(): GpuTexture { return this.targets.taaTextures[1 - this.index]; }
     get reset(): boolean { return this.resetReason !== null; }
+    // ReSTIR reservoirs do not depend on the final color resolve. A cut or mode
+    // change still invalidates them even with anti-aliasing disabled.
+    get resetReservoirs(): boolean { return this.reset && this.resetReason !== "no-resolve"; }
     get autoExposureBound(): boolean { return this.bound === true && this.auto; }
     get depthBytes(): number {
         const depth = this.depthHistory?.depth;

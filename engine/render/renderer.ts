@@ -3259,11 +3259,10 @@ export class Renderer {
     /** Hybrid and path tracing modes: temporal and spatial reuse of the indirect bounce, correcting the lighting the resolve pass wrote. */
     private runRestirGi(): void {
         if (!this.restirGiActive || !this.hybridTargets) return;
-        if (this.history.reset) this.restirGi.reset();
         this.restirGi.run({
             frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer, env: this.envBuffer,
             linearClamp: this.linearClamp, tlas: this.accel.tlas,
-        }, { ...this.hybridTargets.giTargets, exposureState: this.exposureState, motion: this.motion, output: this.hdr }, [this.renderWidth, this.renderHeight], this.history.reset || this.hybridReset);
+        }, { ...this.hybridTargets.giTargets, exposureState: this.exposureState, motion: this.motion, output: this.hdr }, [this.renderWidth, this.renderHeight], this.history.resetReservoirs || this.hybridReset);
     }
 
     /** Path tracing mode: the view stood still long enough that the average of the accumulated frames is what is shown. */
@@ -3488,7 +3487,7 @@ export class Renderer {
             nativePass("streamline.frame", [this.hdr, this.depth, this.motion, null, hudless, ui], this.upscalerValues);
         }
         if (!this.needsResolve) {
-            this.history.invalidate("no-resolve");
+            this.history.skipResolve();
             return;
         }
         const out = this.history.output;

@@ -30,33 +30,37 @@ describe("virtual ray sources", () => {
             verifyTerrain(mesh);
         } finally { geo.dispose(); }
     });
-    it("remaps arbitrary authored attributes once and matches individual compacted outputs", () => {
+    it("maps the selected source vertices and compact indices in one call", () => {
         const source = new SphereGeometry(1, 20, 16);
+        source.deleteAttribute("tangent");
         const positions = source.getAttribute("position")!.array, indices = Uint32Array.from(source.index!.array);
-        const marker = Float32Array.from({ length: source.vertexCount }, (_, i) => i + 0.25);
-        source.setAttribute("marker", new BufferAttribute(marker, 1));
-        const geo = VirtualGeometry.bakeMeshes(".nova/vg/remap117.nvg", [source], { threads: 1 });
+        const marker = Float32Array.from({length:source.vertexCount}, (_,i) => i + .25);
+        source.setAttribute("marker",new BufferAttribute(marker,1));
+        const geo = VirtualGeometry.bakeMeshes(".nova/vg/remap117.nvg",[source],{threads:1});
         try {
-            for (const target of [40, 180, 1000]) {
-                const remap = native.vgRayRemap(positions, indices, target);
-                for (const part of ["indices", "sourceVertices"] as const) {
-                    const single = native.vgSimplifyMesh(positions, new Float32Array(0), indices, target, part);
-                    expect(Array.from(new Uint32Array(remap[part]!))).toEqual(Array.from(new Uint32Array(single)));
-                }
-                if (target < indices.length / 3) {
-                    const proxy = new VirtualMesh(geo, 0).rayProxy(target)!;
-                    const actual = proxy.geometry.getAttribute("marker")!.array;
-                    expect(Array.from(actual)).toEqual(Array.from(new Uint32Array(remap.sourceVertices!), (i) => marker[i]!));
-                }
+            const mesh = new VirtualMesh(geo,0);
+            for (const target of [40,180]) {
+                const remap = native.vgRayRemap(positions,indices,target,source.getAttribute("normal")!.array,
+                    source.getAttribute("uv")!.array,0,new Float32Array(0));
+                const proxy = mesh.rayProxy(target)!.geometry;
+                const ids = new Uint32Array(remap.sourceVertices!);
+                expect(Array.from(proxy.index!.array)).toEqual(Array.from(new Uint32Array(remap.indices!)));
+                expect(Array.from(proxy.getAttribute("marker")!.array)).toEqual(Array.from(ids,i=>marker[i]!));
+                const pos = proxy.getAttribute("position")!;
+                for (let i=0; i<ids.length; i++) expect(pos.getX(i)).toBe(positions[3*ids[i]!]!);
             }
         } finally { geo.dispose(); }
     });
-    it("rejects invalid combined requests and allows corrected retry", () => {
+    it("rejects malformed streams and allows corrected retry", () => {
         const positions = new Float32Array([0,0,0, 1,0,0, 0,1,0]);
-        const indices = new Uint32Array([0, 1, 2]);
-        expect(() => native.vgRayRemap(positions, indices, 0)).toThrow("positive");
-        expect(() => native.vgRayRemap(positions, new Uint32Array([0, 1, 3]), 1)).toThrow("beyond");
-        expect(() => native.vgRayRemap(positions, new Uint32Array(0), 1)).toThrow("triples");
-        expect(Array.from(new Uint32Array(native.vgRayRemap(positions, indices, 1).indices!))).toEqual([0, 1, 2]);
+        const indices = new Uint32Array([0,1,2]), empty = new Float32Array(0);
+        const remap = (idx=indices,target=1,mask=0,data=empty) => native.vgRayRemap(positions,idx,target,empty,empty,mask,data);
+        expect(() => remap(indices,0)).toThrow("positive");
+        expect(() => remap(new Uint32Array([0,1,3]))).toThrow("beyond");
+        expect(() => remap(new Uint32Array(0))).toThrow("triples");
+        expect(() => remap(indices,1,8)).toThrow("layout");
+        expect(() => remap(indices,1,2,new Float32Array(11))).toThrow("layout");
+        expect(() => remap(indices,1,2,new Float32Array(12).fill(NaN))).toThrow("non-finite");
+        expect(Array.from(new Uint32Array(remap().indices!))).toEqual([0,1,2]);
     });
 });

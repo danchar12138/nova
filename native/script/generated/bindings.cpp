@@ -2902,8 +2902,8 @@ void fn_vgBakeMeshStreams(const v8::FunctionCallbackInfo<v8::Value>& args) {
 
 void fn_vgRayRemap(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
-    if (args.Length() < 3) {
-        typeError(c, "vgRayRemap(positions, indices, targetTriangles) needs 3 argument(s), got " + std::to_string(args.Length()));
+    if (args.Length() < 7) {
+        typeError(c, "vgRayRemap(positions, indices, targetTriangles, normals, uvs, mask, attributes) needs 7 argument(s), got " + std::to_string(args.Length()));
         return;
     }
     std::span<const uint8_t> a0{};
@@ -2912,31 +2912,15 @@ void fn_vgRayRemap(const v8::FunctionCallbackInfo<v8::Value>& args) {
     if (!fromJs(c, args[1], a1, "vgRayRemap(indices)")) return;
     uint32_t a2{};
     if (!fromJs(c, args[2], a2, "vgRayRemap(targetTriangles)")) return;
-    auto r = api::vgRayRemap(a0, a1, a2);
-    if (!r) {
-        throwResultError(c, r.error());
-        return;
-    }
-    args.GetReturnValue().Set(toJs(c, r.value()));
-}
-
-void fn_vgSimplifyMesh(const v8::FunctionCallbackInfo<v8::Value>& args) {
-    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
-    if (args.Length() < 5) {
-        typeError(c, "vgSimplifyMesh(positions, normals, indices, targetTriangles, part) needs 5 argument(s), got " + std::to_string(args.Length()));
-        return;
-    }
-    std::span<const uint8_t> a0{};
-    if (!fromJs(c, args[0], a0, "vgSimplifyMesh(positions)")) return;
-    std::span<const uint8_t> a1{};
-    if (!fromJs(c, args[1], a1, "vgSimplifyMesh(normals)")) return;
-    std::span<const uint8_t> a2{};
-    if (!fromJs(c, args[2], a2, "vgSimplifyMesh(indices)")) return;
-    uint32_t a3{};
-    if (!fromJs(c, args[3], a3, "vgSimplifyMesh(targetTriangles)")) return;
-    std::string a4{};
-    if (!fromJs(c, args[4], a4, "vgSimplifyMesh(part)")) return;
-    auto r = api::vgSimplifyMesh(a0, a1, a2, a3, a4);
+    std::span<const uint8_t> a3{};
+    if (!fromJs(c, args[3], a3, "vgRayRemap(normals)")) return;
+    std::span<const uint8_t> a4{};
+    if (!fromJs(c, args[4], a4, "vgRayRemap(uvs)")) return;
+    uint32_t a5{};
+    if (!fromJs(c, args[5], a5, "vgRayRemap(mask)")) return;
+    std::span<const uint8_t> a6{};
+    if (!fromJs(c, args[6], a6, "vgRayRemap(attributes)")) return;
+    auto r = api::vgRayRemap(a0, a1, a2, a3, a4, a5, a6);
     if (!r) {
         throwResultError(c, r.error());
         return;
@@ -5721,7 +5705,6 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "vgBakeMeshes"), v8::Function::New(context, fn_vgBakeMeshes).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgBakeMeshStreams"), v8::Function::New(context, fn_vgBakeMeshStreams).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgRayRemap"), v8::Function::New(context, fn_vgRayRemap).ToLocalChecked()).Check();
-    native->Set(context, fromUtf8(isolate, "vgSimplifyMesh"), v8::Function::New(context, fn_vgSimplifyMesh).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgOpen"), v8::Function::New(context, fn_vgOpen).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgTable"), v8::Function::New(context, fn_vgTable).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgLoadPages"), v8::Function::New(context, fn_vgLoadPages).ToLocalChecked()).Check();

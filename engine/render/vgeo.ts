@@ -39,7 +39,8 @@ export class VirtualGeometrySettings {
     maxUploadsPerFrame = 96;
     /** Frames a page must be unused before it can be evicted. */
     evictAfterFrames = 8;
-    /** Wait for every requested page each frame (deterministic captures and tests; slow). */
+    /** Wait for requested pages. Preload vertex cutouts before the first draw when their pages fit together
+     * with required coarse pages. Otherwise refinement waits for feedback. Check {@link VirtualGeometrySystem.stats}. */
     blocking = false;
     private requestedBackend: "auto" | "directstorage" | "cpu" = "auto";
     /** Select before streaming begins. Auto prefers DirectStorage when available. See stats.backend for the actual loader. */
@@ -381,6 +382,22 @@ export class VirtualGeometrySystem {
         }
         if (pinned.size > res.slotPage.length) {
             throw new NovaError("NV-RENDER-0003", `virtual geometry requires ${pinned.size} coarse pages, pool holds ${res.slotPage.length}. Increase poolMB before rendering.`);
+        }
+        // A cold GPU has no feedback yet. A coarse cluster can lose a cutout even on a planar mesh.
+        // Avoid changing nonblocking streaming or evicting another mesh's required pages.
+        if (this.settings.blocking && this.cutout) {
+            const extra = new Map<number, number>();
+            let needed = pinned.size;
+            for (const m of meshes) {
+                if (!m.material.vertexAlpha || !(m.material.alphaTest > 0)) continue;
+                const info = m.geometry.meshes[m.meshIndex]!;
+                if (extra.has(info.pageStart)) continue;
+                extra.set(info.pageStart, info.pageCount);
+                needed += Math.max(0, info.pageCount - Math.max(1, info.pinnedPages));
+            }
+            if (needed <= res.slotPage.length) {
+                for (const [first,count] of extra) for (let p=first; p<first+count; ++p) pinned.add(p);
+            }
         }
         const pages: number[] = [];
         for (const p of pinned) if (res.state[p] === 0) pages.push(p);

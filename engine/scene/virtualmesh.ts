@@ -21,9 +21,52 @@ function attributeFloats(attribute: BufferAttribute, items: number): Float32Arra
     return out;
 }
 
+/** @internal Both virtual meshes and vegetation compact all streams through one vertex mapping. */
+function proxyGeometry(authored: NonNullable<VirtualGeometry["authored"][number]>, maxTriangles: number | null, mesh: number): BufferGeometry {
+    const geometry = new BufferGeometry();
+    const attributes: Record<string, BufferAttribute> = {
+        ...authored.attributes,
+        position: new BufferAttribute(authored.positions, 3),
+    };
+    if (authored.normals) attributes.normal = new BufferAttribute(authored.normals, 3);
+    if (maxTriangles === null || maxTriangles * 3 >= authored.indices.length) {
+        for (const [name, attribute] of Object.entries(attributes)) geometry.setAttribute(name, new BufferAttribute(attribute.array, attribute.itemSize, attribute.normalized));
+        geometry.setIndex(new BufferAttribute(authored.indices, 1));
+    } else {
+        const empty = new Float32Array(0);
+        const extra = rasterAttributes(attributes, authored.positions.length / 3, mesh);
+        const remap = native.vgRayRemap(authored.positions, authored.indices, maxTriangles, authored.normals ?? empty,
+            attributes.uv ? attributeFloats(attributes.uv, 2) : empty, extra.mask, extra.data);
+        const vertices = new Uint32Array(remap.sourceVertices!);
+        const indices = new Uint32Array(remap.indices!);
+        if (vertices.length === 0 || indices.length === 0) {
+            throw new NovaError("NV-RENDER-0003", `VirtualMesh: simplifying mesh ${mesh} to ${maxTriangles} triangles produced an empty ray proxy. Request a larger target or use the full source.`);
+        }
+        geometry.setIndex(new BufferAttribute(indices, 1));
+        for (const [name, attribute] of Object.entries(attributes)) {
+            const values = new (attribute.array.constructor as new (length: number) => TypedArray)(vertices.length * attribute.itemSize);
+            for (let i = 0; i < vertices.length; i++) {
+                const start = vertices[i]! * attribute.itemSize;
+                values.set(attribute.array.subarray(start, start + attribute.itemSize), i * attribute.itemSize);
+            }
+            geometry.setAttribute(name, new BufferAttribute(values, attribute.itemSize, attribute.normalized));
+        }
+    }
+    if (!geometry.hasAttribute("normal")) geometry.computeVertexNormals();
+    return geometry;
+}
+
+/** @internal Use the same material constraints for source geometries without baking a cluster container. */
+export function simplifyRayGeometry(source: BufferGeometry, target: number): BufferGeometry {
+    const position = source.getAttribute("position")!, normal = source.getAttribute("normal");
+    const indices = source.index ? Uint32Array.from(source.index.array) : Uint32Array.from({ length: position.count }, (_, i) => i);
+    return proxyGeometry({ positions: attributeFloats(position, 3), normals: normal ? attributeFloats(normal, 3) : null,
+        attributes: source.attributes, indices }, target, 0);
+}
+
 // One interleaved block per mesh. No optional data is allocated for meshes using only the base NVG1 layout.
-function rasterAttributes(g: BufferGeometry, count: number, mesh: number): { mask: number; data: Float32Array } {
-    const uv = g.getAttribute("uv1"), color = g.getAttribute("color"), tangent = g.getAttribute("tangent");
+function rasterAttributes(attrs: Readonly<Record<string, BufferAttribute>>, count: number, mesh: number): { mask: number; data: Float32Array } {
+    const uv = attrs.uv1, color = attrs.color, tangent = attrs.tangent;
     if (uv && uv.itemSize !== 2) throw new NovaError("NV-ASSET-0001", `VirtualGeometry.bakeMeshes: geometry ${mesh} uv1 needs two components`);
     for (const [name, attr] of [["color", color], ["tangent", tangent]] as const) {
         if (attr && attr.itemSize !== 3 && attr.itemSize !== 4) throw new NovaError("NV-ASSET-0001", `VirtualGeometry.bakeMeshes: geometry ${mesh} ${name} needs three or four components`);
@@ -157,7 +200,7 @@ export class VirtualGeometry {
             const uv = g.getAttribute("uv");
             if (uv && uv.itemSize !== 2) throw new NovaError("NV-ASSET-0001", `VirtualGeometry.bakeMeshes: geometry ${i} uv needs two components`);
             const index = g.index ? Uint32Array.from(g.index.array as ArrayLike<number>) : Uint32Array.from({ length: count }, (_, k) => k);
-            return { g, count, index, raster: rasterAttributes(g, count, i), positions: attributeFloats(position, 3), normals: normal ? attributeFloats(normal, 3) : null, uv };
+            return { g, count, index, raster: rasterAttributes(g.attributes, count, i), positions: attributeFloats(position, 3), normals: normal ? attributeFloats(normal, 3) : null, uv };
         });
         const positions = concatFloats(parts.map((p) => p.positions));
         // The native upload accepts dense, optional streams. Fill only the missing parts in mixed batches, without editing callers.
@@ -364,41 +407,15 @@ export class VirtualMesh extends Object3D {
     private standIn(maxTriangles: number | null): BufferGeometry | null {
         const authored = this.geometry.authored[this.meshIndex];
         if (!authored) return null;
-        const geometry = new BufferGeometry();
-        const attributes: Record<string, BufferAttribute> = {
-            ...authored.attributes,
-            position: new BufferAttribute(authored.positions, 3),
-        };
-        if (authored.normals) attributes.normal = new BufferAttribute(authored.normals, 3);
-        if (maxTriangles === null || maxTriangles * 3 >= authored.indices.length) {
-            for (const [name, attribute] of Object.entries(attributes)) geometry.setAttribute(name, new BufferAttribute(attribute.array, attribute.itemSize, attribute.normalized));
-            geometry.setIndex(new BufferAttribute(authored.indices, 1));
-        } else {
-            const remap = native.vgRayRemap(authored.positions, authored.indices, maxTriangles);
-            const vertices = new Uint32Array(remap.sourceVertices!);
-            const indices = new Uint32Array(remap.indices!);
-            if (vertices.length === 0 || indices.length === 0) {
-                throw new NovaError("NV-RENDER-0003", `VirtualMesh: simplifying mesh ${this.meshIndex} to ${maxTriangles} triangles produced an empty ray proxy. Request a larger target or use the full source.`);
-            }
-            geometry.setIndex(new BufferAttribute(indices, 1));
-            for (const [name, attribute] of Object.entries(attributes)) {
-                const values = new (attribute.array.constructor as new (length: number) => TypedArray)(vertices.length * attribute.itemSize);
-                for (let i = 0; i < vertices.length; i++) {
-                    const start = vertices[i]! * attribute.itemSize;
-                    values.set(attribute.array.subarray(start, start + attribute.itemSize), i * attribute.itemSize);
-                }
-                geometry.setAttribute(name, new BufferAttribute(values, attribute.itemSize, attribute.normalized));
-            }
-        }
-        if (!geometry.hasAttribute("normal")) geometry.computeVertexNormals();
-        return geometry;
+        return proxyGeometry(authored, maxTriangles, this.meshIndex);
     }
 
     /**
      * The mesh the ray tracer traces for this one (hybrid and path tracing modes): a coarse version of the same shape (about `maxTriangles`
      * triangles, built from the project source the container was baked from), instanced like this object, never rasterized. Null when the
      * container was opened from a file (the source is unknown). One level for every instance; the renderer uses {@link rayProxies} instead.
-     * Changing the positive integer target takes effect on the next call. Empty simplification results raise NV-RENDER-0003.
+     * Normals, both UV sets, colors and tangents guide reduction. Varying vertex alpha locks triangle corners across all cutoffs,
+     * so the triangle target can be exceeded. Texture alpha is not sampled. Changing the positive integer target takes effect on the next call. Empty simplification results raise NV-RENDER-0003.
      */
     rayProxy(maxTriangles = 8192): InstancedMesh | null {
         this.syncSource();
@@ -440,20 +457,17 @@ export class VirtualMesh extends Object3D {
      * `rayLodTriangles` (meshes of 2048, 16384 and 131072 triangles by default), chosen by its apparent size so the nearby ones keep a precise silhouette
      * and normals in mirrors and the far ones stay cheap (the traced triangle count follows the screen, not the container). The result holds one instanced
      * mesh per level in use (never rasterized); empty when the container's source is unknown. The renderer calls this each frame; levels are built on first use.
-     * Cutout materials retain the authored ray silhouette until material-aware simplification is available. Target and angle edits, including in-place changes, take effect on the next call. Use positive integer targets and one finite, ordered,
+     * Like {@link VirtualMesh.rayProxy}, protects varying vertex alpha. Inspect each returned geometry.indexCount / 3 for actual cost.
+     * Target and angle edits take effect on the next call. Use positive integer targets and one finite, ordered,
      * non-negative threshold between adjacent levels. Invalid requests or empty simplifications raise NV-RENDER-0003 without lowering quality.
      */
     rayProxies(x: number, y: number, z: number): InstancedMesh[] {
         this.syncSource();
         if (!this.geometry.authored[this.meshIndex]) return [];
         const full = (this.geometry.authored[this.meshIndex]!.indices.length / 3);
-        // Position-only ray simplification can destroy an alpha-tested contour even when its
-        // triangle count and bounding sphere look acceptable. Keep the authored silhouette
-        // for cutout materials until the simplifier has a material-aware error metric.
-        const cutout = this.material.alphaTest > 0 && (this.material.vertexAlpha);
         const original = this.rayLodTriangles.length;
         if (original === 0) throw new NovaError("NV-RENDER-0003", "VirtualMesh: rayLodTriangles needs at least one positive triangle target");
-        const targets = Array.from(this.rayLodTriangles, (t) => cutout ? full : this.rayTarget(t));
+        const targets = Array.from(this.rayLodTriangles, (t) => this.rayTarget(t));
         const limits = this.rayLodAngles;
         for (let i = 0; i < original - 1; i++) {
             const value = limits[i]!;

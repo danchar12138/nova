@@ -3,7 +3,7 @@ import { linearSceneRgb } from "./linear-scene-rgb";
 import { expect, it } from "nova/test";
 
 it("ambient visibility > hybrid preserves fractional ray distances in meters", async () => {
-    const renderer = new Renderer({ width: 64, height: 64, present: false, upscaler: "taa" });
+    const renderer = new Renderer({ width: 64, height: 64, present: false, upscaler: "off" });
     renderer.mode = "hybrid"; renderer.antialiasing = "none"; renderer.autoExposure = false;
     renderer.rayTracedGi = renderer.rayTracedReflections = renderer.gi.enabled = renderer.caustics.enabled = false;
     renderer.ao.enabled = true; renderer.debugView = "ao";
@@ -150,8 +150,9 @@ it("ambient visibility > hybrid GI owns occlusion only while its cache is active
     } finally { r.dispose(); }
 });
 
-it("ambient visibility > indirect reuse reports its own submission and breaks history across skipped frames", () => {
-    const r = new Renderer({ width: 64, height: 64, present: false, upscaler: "off" });
+for (const upscaler of ["off","taa"] as const)
+it(`ambient visibility > indirect reuse breaks history across skipped frames (${upscaler})`, () => {
+    const r = new Renderer({ width: 64, height: 64, present: false, upscaler });
     const scene = new Scene(), empty = new Scene(), camera = new PerspectiveCamera(36, 1, .01, 20);
     camera.position.z = 3;
     scene.add(new Mesh(new PlaneGeometry(4, 4), new MeshPhysicalMaterial()));
@@ -168,14 +169,13 @@ it("ambient visibility > indirect reuse reports its own submission and breaks hi
         draw("hybrid-disabled",null);
         r.restirGi.hybrid = true;
         draw("ready",false);
-        const prior = draw("ready",false);
+        const prior = draw("ready",true);
         r.resetTemporal();
         draw("ready",false);
-        draw("ready",false);
-        draw("ready",false);
+        draw("ready",true);
         r.restirGi.enabled = false;
         draw("disabled",null);
-        expect(prior.restirGi.history).toBe(false);
+        expect(prior.restirGi.history).toBe(true);
         r.restirGi.enabled = true;
         draw("ready",false);
         draw("empty",null,empty);

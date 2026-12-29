@@ -26,16 +26,35 @@ describe("VirtualGeometry.bakeMeshes", () => {
 
     it("keeps the authored ray silhouette for vertex-alpha cutouts", () => {
         const geometry = new PlaneGeometry(2, 2, 32, 32);
-        const alpha = new Float32Array(geometry.getAttribute("position")!.count * 4).fill(1);
-        geometry.setAttribute("color", new BufferAttribute(alpha, 4));
-        const geo = VirtualGeometry.bakeMeshes(".nova/vg/test-alpha-cutout.nvg", [geometry], { threads: 1 });
-        const material = new MeshStandardMaterial({ vertexColors: true, vertexAlpha: true, alphaTest: .5 });
-        const mesh = new VirtualMesh(geo, 0, material);
-        mesh.rayLodTriangles = [8, 32];
-        const proxies = mesh.rayProxies(0, 0, 400);
-        expect(proxies.length).toBe(1);
-        expect(proxies[0]!.geometry.indexCount / 3).toBe(geometry.indexCount / 3);
-        geo.dispose();
+        const pos = geometry.getAttribute("position")!, alpha = new Uint8Array(pos.count * 4).fill(255);
+        for (let i=0; i<pos.count; i++) if (Math.hypot(pos.getX(i),pos.getY(i)) < .51) alpha[4*i+3] = 0;
+        geometry.setAttribute("color",new BufferAttribute(alpha,4,true));
+        geometry.setAttribute("uv1",geometry.getAttribute("uv")!.clone());
+        geometry.computeTangents();
+        function boundary(g: BufferGeometry) {
+            const a = g.getAttribute("color")!, p = g.getAttribute("position")!, idx = g.index!.array;
+            const result: string[] = [];
+            for (let i=0; i<idx.length; i+=3) {
+                const ids = [idx[i]!,idx[i+1]!,idx[i+2]!];
+                if (ids.every(k=>a.array[4*k+3]===a.array[4*ids[0]!+3])) continue;
+                result.push(ids.map(k=>`${p.getX(k)},${p.getY(k)},${a.array[4*k+3]}`).sort().join("|"));
+            }
+            return result.sort();
+        }
+        const expected = boundary(geometry);
+        expect(expected.length).toBeGreaterThan(0);
+        const geo = VirtualGeometry.bakeMeshes(".nova/vg/test-alpha-cutout.nvg",[geometry],{threads:1});
+        try {
+            const mesh = new VirtualMesh(geo,0,new MeshStandardMaterial({vertexAlpha:true,alphaTest:.5}));
+            mesh.rayLodTriangles = [8,32];
+            for (const {geometry:g} of [mesh.rayProxy(32)!,...mesh.rayProxies(0,0,400)]) {
+                expect(g.indexCount).toBeLessThan(geometry.indexCount);
+                expect(g.getAttribute("color")!.normalized).toBe(true);
+                expect(boundary(g)).toEqual(expected);
+            }
+            mesh.rayLodTriangles[0]=0;
+            expect(()=>mesh.rayProxies(0,0,400)).toThrow("positive");
+        } finally { geo.dispose(); }
     });
 
     it("ray proxies take a finer level for the near instance than for the far one, and the reference gets the full mesh ", () => {

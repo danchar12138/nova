@@ -1,4 +1,4 @@
-import { BufferAttribute, Color, DataTexture, DirectionalLight, DoubleSide, InstancedMesh, MeshBasicMaterial, MeshPhysicalMaterial, PerspectiveCamera, PlaneGeometry, Renderer, Scene, VirtualGeometry, VirtualMesh } from "nova";
+import { BufferAttribute, Color, DataTexture, DirectionalLight, DoubleSide, InstancedMesh, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, PerspectiveCamera, PlaneGeometry, Renderer, Scene, VirtualGeometry, VirtualMesh } from "nova";
 import { writeFile } from "nova/fs";
 import { expect, it } from "nova/test";
 import { linearSceneRgb } from "./linear-scene-rgb";
@@ -114,4 +114,41 @@ it("virtual material streams > keeps the material slot and cutout depth correct 
         writeFile(".nova/slot120.json", JSON.stringify(rows));
         expect(Math.max(...rows.map(row => row.error))).toBeLessThan(0.0005);
     } finally { renderer.dispose(); geo.dispose(); }
+});
+
+it("exact graphics > a cold vertex cutout preserves its silhouette through resident cluster selection", async () => {
+    const grid = new PlaneGeometry(2,2,128,128), position = grid.getAttribute("position")!;
+    grid.deleteAttribute("tangent");
+    const colors = new Float32Array(grid.vertexCount*4).fill(1);
+    for (let i=0; i<grid.vertexCount; ++i) {
+        const x = (position.getX(i)+1)*4%1-.5, y = (position.getY(i)+1)*4%1-.5;
+        colors[i*4+3] = (x/.32)**2 + (y/.46)**2 <= 1 ? 1 : 0;
+    }
+    grid.setAttribute("color",new BufferAttribute(colors,4));
+    const pages = VirtualGeometry.bakeMeshes(".nova/vg/cutout.nvg",[grid],{threads:1,compress:false});
+    const material = new MeshBasicMaterial({vertexAlpha:true,alphaTest:.5});
+    const source = new Scene(), clustered = new Scene(), camera = new PerspectiveCamera(60,1,.01,500);
+    source.background = clustered.background = new Color(0,0,0);
+    source.add(new Mesh(grid,material));
+    clustered.add(new VirtualMesh(pages,0,material));
+    const renderer = new Renderer({width:256,height:256,upscaler:"off",present:false});
+    try {
+        renderer.autoExposure = renderer.gi.enabled = renderer.ao.enabled = renderer.caustics.enabled = false;
+        const settings = renderer.virtualGeometry.settings;
+        settings.poolMB = 16; settings.blocking = true; settings.backend = "cpu";
+        for (const z of [2,12,60,2]) {
+            camera.position.set(z*.003,0,z);
+            renderer.render(source,camera);
+            const ref = (await renderer.sceneColor.readFloats("rgb")).pixels;
+            renderer.render(clustered,camera);
+            const actual = (await renderer.sceneColor.readFloats("rgb")).pixels;
+            let covered = 0, changed = 0;
+            for (let i=0; i<ref.length; i+=3) {
+                if (ref[i]!>.5) covered++;
+                if ((ref[i]!>.5) !== (actual[i]!>.5)) changed++;
+            }
+            expect(covered).toBeGreaterThan(0);
+            expect(changed).toBe(0);
+        }
+    } finally { renderer.dispose(); pages.dispose(); }
 });

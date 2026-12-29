@@ -162,6 +162,57 @@ std::vector<uint8_t> packCluster(const WorkCluster& c, const VgSource& s) {
     return out;
 }
 
+// Ray proxies and raster clusters consume the same source streams. Only the ray
+// hierarchy may stop above its target to keep all varying-alpha triangles intact.
+struct SurfaceMetric {
+    std::vector<float> values, weights;
+    std::vector<uint8_t> locks;
+
+    explicit SurfaceMetric(const VgSource& src) {
+        const size_t vertices = src.positions.size() / 3;
+        const size_t extra = vgExtraFloats(src.attributeMask);
+        weights = {0.4f, 0.4f, 0.4f, 0.1f, 0.1f};
+        if (src.attributeMask & kVgUv1)
+            weights.insert(weights.end(), {0.1f, 0.1f});
+        if (src.attributeMask & kVgColor)
+            weights.insert(weights.end(), {0.1f, 0.1f, 0.1f, 0.5f});
+        if (src.attributeMask & kVgTangent)
+            weights.insert(weights.end(), {0.1f, 0.1f, 0.1f, 0.25f});
+        values.resize(vertices * weights.size());
+        for (size_t v = 0; v < vertices; ++v) {
+            float* a = values.data() + v * weights.size();
+            if (!src.normals.empty())
+                std::copy_n(src.normals.data() + 3 * v, 3, a);
+            if (!src.uvs.empty())
+                std::copy_n(src.uvs.data() + 2 * v, 2, a + 3);
+            if (extra)
+                std::copy_n(src.attributes.data() + extra * v, extra, a + 5);
+        }
+        if (src.attributeMask & kVgColor) {
+            const size_t channel = ((src.attributeMask & kVgUv1) ? 2u : 0u) + 3;
+            auto alpha = [&](uint32_t v) { return src.attributes[extra * v + channel]; };
+            for (size_t t = 0; t < src.indices.size(); t += 3) {
+                const auto a = src.indices[t], b = src.indices[t + 1], c = src.indices[t + 2];
+                if (alpha(a) == alpha(b) && alpha(a) == alpha(c))
+                    continue;
+                if (locks.empty())
+                    locks.resize(vertices);
+                locks[a] = locks[b] = locks[c] = meshopt_SimplifyVertex_Lock;
+            }
+        }
+    }
+
+    size_t reduce(std::vector<uint32_t>& output, const std::vector<uint32_t>& indices, const VgSource& src,
+                  size_t triangles, unsigned options, float& error, bool protect = true) const {
+        if (protect && !locks.empty())
+            options |= meshopt_SimplifyLockBorder;
+        return meshopt_simplifyWithAttributes(
+            output.data(), indices.data(), indices.size(), src.positions.data(), src.positions.size() / 3,
+            3 * sizeof(float), values.data(), weights.size() * sizeof(float), weights.data(), weights.size(),
+            !protect || locks.empty() ? nullptr : locks.data(), triangles * 3, FLT_MAX, options, &error);
+    }
+};
+
 }  // namespace
 
 Result<VgBuiltMesh> buildVgMesh(const VgSource& input) {
@@ -185,14 +236,7 @@ Result<VgBuiltMesh> buildVgMesh(const VgSource& input) {
     if (src.normals.size() != vertexCount * 3) computeNormals(src);
     const float* positions = src.positions.data();
 
-    // Attributes that steer the simplification: normals (a little) and uvs.
-    std::vector<float> attributes(vertexCount * 5);
-    for (size_t v = 0; v < vertexCount; ++v) {
-        for (int i = 0; i < 3; ++i) attributes[v * 5 + i] = src.normals[v * 3 + i];
-        attributes[v * 5 + 3] = src.uvs.empty() ? 0.0f : src.uvs[v * 2];
-        attributes[v * 5 + 4] = src.uvs.empty() ? 0.0f : src.uvs[v * 2 + 1];
-    }
-    const float attributeWeights[5] = {0.4f, 0.4f, 0.4f, 0.1f, 0.1f};
+    const SurfaceMetric metric(src);
 
     std::vector<WorkCluster> cl;
     std::vector<WorkGroup> groups;
@@ -244,9 +288,12 @@ Result<VgBuiltMesh> buildVgMesh(const VgSource& input) {
                 float err = 0;
                 unsigned options = meshopt_SimplifySparse | meshopt_SimplifyErrorAbsolute;
                 if (groupCount > 1) options |= meshopt_SimplifyLockBorder;
-                size_t outCount = meshopt_simplifyWithAttributes(simplified.data(), merged.data(), merged.size(), positions, vertexCount,
-                                                                 sizeof(float) * 3, attributes.data(), sizeof(float) * 5, attributeWeights, 5, nullptr,
-                                                                 targetTris * 3, FLT_MAX, options, &err);
+                size_t outCount = metric.reduce(simplified, merged, src, targetTris, options, err);
+                // Streaming requires a single coarse root. If a protected group cannot shrink,
+                // charge its full diameter so traversal refines it as soon as pages are resident.
+                const bool relaxed = !metric.locks.empty() && (outCount * 10 > merged.size() * 9 || forced);
+                if (relaxed)
+                    outCount = metric.reduce(simplified, merged, src, targetTris, options, err, false);
                 if (outCount * 10 > merged.size() * 9 && inputs.size() > 1) {
                     // Stuck (e.g. locked borders everywhere): fall back to the sloppy simplifier with the border locked.
                     std::vector<uint8_t> lock(vertexCount, 0);
@@ -266,9 +313,12 @@ Result<VgBuiltMesh> buildVgMesh(const VgSource& input) {
                             }
                     }
                     float err2 = 0;
-                    const size_t sloppy = meshopt_simplifySloppy(simplified.data(), merged.data(), merged.size(), positions, vertexCount, sizeof(float) * 3,
-                                                                 lock.data(), targetTris * 3, FLT_MAX, &err2);
+                    std::vector<uint32_t> candidate(merged.size());
+                    const size_t sloppy =
+                        meshopt_simplifySloppy(candidate.data(), merged.data(), merged.size(), positions, vertexCount,
+                                               sizeof(float) * 3, lock.data(), targetTris * 3, FLT_MAX, &err2);
                     if (sloppy > 0 && sloppy < outCount) {
+                        simplified.swap(candidate);
                         outCount = sloppy;
                         err = err2;
                     }
@@ -282,7 +332,7 @@ Result<VgBuiltMesh> buildVgMesh(const VgSource& input) {
                 const int32_t gi = static_cast<int32_t>(groups.size());
                 const size_t firstNew = cl.size();
                 std::vector<uint32_t> outs = splitIntoClusters(simplified, positions, vertexCount, cl);
-                const float absErr = std::max(err, childError);
+                const float absErr = std::max({err, childError, relaxed ? 2.0f * sphere.r : 0.0f});
                 for (size_t k = 0; k < outs.size(); ++k) {
                     WorkCluster& o = cl[outs[k]];
                     o.group = gi;
@@ -402,13 +452,8 @@ VgSource simplifyForProxy(const VgSource& mesh, uint32_t targetTriangles, std::v
     size_t count = mesh.indices.size();
     if (mesh.indices.size() / 3 > targetTriangles) {
         float err = 0;
-        count = meshopt_simplify(simplified.data(), mesh.indices.data(), mesh.indices.size(), mesh.positions.data(), vertexCount, sizeof(float) * 3,
-                                 static_cast<size_t>(targetTriangles) * 3, FLT_MAX, meshopt_SimplifySparse, &err);
-        if (count < 3) {
-            // The simplifier gave up (isolated pieces): the sloppy one always reaches the target.
-            count = meshopt_simplifySloppy(simplified.data(), mesh.indices.data(), mesh.indices.size(), mesh.positions.data(), vertexCount,
-                                           sizeof(float) * 3, static_cast<size_t>(targetTriangles) * 3, FLT_MAX, &err);
-        }
+        const SurfaceMetric metric(mesh);
+        count = metric.reduce(simplified, mesh.indices, mesh, targetTriangles, meshopt_SimplifySparse, err);
         simplified.resize(count);
     } else {
         simplified = mesh.indices;

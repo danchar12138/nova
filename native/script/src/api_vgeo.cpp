@@ -1,10 +1,9 @@
 // Virtualized geometry natives declared in api/vgeo_api.h: baking, container tables and asynchronous page loading.
 
-#include "../api/vgeo_api.h"
-
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstring>
 #include <deque>
@@ -15,6 +14,7 @@
 #include <mutex>
 #include <thread>
 
+#include "../api/vgeo_api.h"
 #include "host_internal.h"
 #include "nova/asset/vgeo.h"
 #include "nova/gpu/gpu.h"
@@ -282,6 +282,7 @@ Result<VgBakeResult> vgBakeMeshStreams(const std::string& path, std::span<const 
     if (!normals.empty() && normals.size() != positions.size()) return makeError(err::ASSET_1, "vgBakeMeshes: normals need one float3 per vertex (or none)");
     if (!uvs.empty() && uvs.size() != totalVertices * 8) return makeError(err::ASSET_1, "vgBakeMeshes: uvs need one float2 per vertex (or none)");
     BakeKey key;
+    key.number(1);  // Cluster reduction revision.
     key.bytes(positions);
     key.bytes(normals);
     key.bytes(uvs);
@@ -292,7 +293,7 @@ Result<VgBakeResult> vgBakeMeshStreams(const std::string& path, std::span<const 
         key.number(indexCounts[i]);
     }
     if (!attributes.empty()) {
-        key.number(2);   // NVG1 format version for extended clusters
+        key.number(3);  // Extended-stream simplification revision, independent of file format.
         for (uint32_t mask : masks) key.number(mask);
         key.bytes(attributes);
     }
@@ -324,43 +325,37 @@ Result<VgBakeResult> vgBakeMeshStreams(const std::string& path, std::span<const 
     return bakeContainer(out, static_cast<uint32_t>(vertexCounts.size()), source, compress, threads);
 }
 
-namespace {
-Result<asset::VgSource> simplify(std::span<const uint8_t> positions, std::span<const uint8_t> normals, std::span<const uint8_t> indices,
-                                 uint32_t targetTriangles, std::vector<uint32_t>& sourceVertices) {
-    if (positions.empty() || indices.empty() || positions.size() % 12 != 0 || indices.size() % 12 != 0)
+Result<VgRayRemap> vgRayRemap(std::span<const uint8_t> positions, std::span<const uint8_t> indices,
+                              uint32_t targetTriangles, std::span<const uint8_t> normals, std::span<const uint8_t> uvs,
+                              uint32_t mask, std::span<const uint8_t> attributes) {
+    if (!targetTriangles)
+        return makeError(err::ASSET_1, "vgRayRemap needs a positive triangle target");
+    if (positions.empty() || indices.empty() || positions.size() % 12 || indices.size() % 12)
         return makeError(err::ASSET_1, "virtual ray mesh requires float3 positions and uint32 index triples");
+    const size_t vertices = positions.size() / 12;
+    if ((mask & ~(asset::kVgUv1 | asset::kVgColor | asset::kVgTangent)) ||
+        attributes.size() != vertices * asset::vgExtraFloats(mask) * sizeof(float) ||
+        (!normals.empty() && normals.size() != positions.size()) || (!uvs.empty() && uvs.size() != vertices * 8))
+        return makeError(err::ASSET_1, "vgRayRemap: invalid attribute layout");
     asset::VgSource src;
-    src.positions.resize(positions.size() / 4);
-    std::memcpy(src.positions.data(), positions.data(), positions.size());
-    if (normals.size() == positions.size()) { src.normals.resize(normals.size() / 4); std::memcpy(src.normals.data(), normals.data(), normals.size()); }
+    auto copy = [](std::vector<float>& dst, std::span<const uint8_t> bytes) {
+        dst.resize(bytes.size() / sizeof(float));
+        if (!bytes.empty())
+            std::memcpy(dst.data(), bytes.data(), bytes.size());
+        return std::all_of(dst.begin(), dst.end(), [](float v) { return std::isfinite(v); });
+    };
+    if (!copy(src.positions, positions) || !copy(src.normals, normals) || !copy(src.uvs, uvs) ||
+        !copy(src.attributes, attributes))
+        return makeError(err::ASSET_1, "vgRayRemap: non-finite vertex data");
+    src.attributeMask = mask;
     src.indices.resize(indices.size() / 4);
     std::memcpy(src.indices.data(), indices.data(), indices.size());
-    const size_t vertexCount = src.positions.size() / 3;
     for (uint32_t index : src.indices)
-        if (index >= vertexCount) return makeError(err::ASSET_1, "virtual ray mesh: an index is beyond the vertices");
-    return asset::simplifyForProxy(src, targetTriangles, &sourceVertices);
-}
-}  // namespace
-
-Result<VgRayRemap> vgRayRemap(std::span<const uint8_t> positions, std::span<const uint8_t> indices, uint32_t targetTriangles) {
-    if (targetTriangles == 0) return makeError(err::ASSET_1, "vgRayRemap needs a positive triangle target");
+        if (index >= vertices)
+            return makeError(err::ASSET_1, "virtual ray mesh: an index is beyond the vertices");
     std::vector<uint32_t> sourceVertices;
-    auto coarse = simplify(positions, {}, indices, targetTriangles, sourceVertices);
-    if (!coarse) return coarse.error();
-    return VgRayRemap{bytesOf(sourceVertices), bytesOf(coarse.value().indices)};
-}
-
-Result<std::vector<uint8_t>> vgSimplifyMesh(std::span<const uint8_t> positions, std::span<const uint8_t> normals, std::span<const uint8_t> indices,
-                                            uint32_t targetTriangles, const std::string& part) {
-    std::vector<uint32_t> sourceVertices;
-    auto result = simplify(positions, normals, indices, std::max(targetTriangles, 1u), sourceVertices);
-    if (!result) return result.error();
-    const auto& coarse = result.value();
-    if (part == "sourceVertices") return bytesOf(sourceVertices);
-    if (part == "positions") return bytesOf(coarse.positions);
-    if (part == "normals") return bytesOf(coarse.normals);
-    if (part == "indices") return bytesOf(coarse.indices);
-    return makeError(err::ASSET_1, "vgSimplifyMesh: part is positions, normals, indices or sourceVertices");
+    auto coarse = asset::simplifyForProxy(src, targetTriangles, &sourceVertices);
+    return VgRayRemap{bytesOf(sourceVertices), bytesOf(coarse.indices)};
 }
 
 Result<VgContainerInfo> vgOpen(const std::string& path) {

@@ -6,10 +6,10 @@
 // Ray tracing (hybrid and path tracing modes) sees the plants through ray proxies : per species a few simplified instanced meshes that hold
 // only the nearest `rayBudget` plants within `rayDistance`, refilled together with the raster lists, so reflections, global illumination and the shadows
 // of local lights see the foliage while the acceleration structure stays small. The raster meshes themselves stay out of the structures.
-import { native } from "nova-native";
+import { simplifyRayGeometry } from "../scene/virtualmesh";
 import { NovaError } from "../errors";
 import type { Color } from "../math";
-import { BufferAttribute, BufferGeometry } from "../scene/geometry";
+import { BufferGeometry } from "../scene/geometry";
 import type { MeshStandardMaterial } from "../scene/material";
 import { InstancedMesh } from "../scene/mesh";
 import { Object3D } from "../scene/object3d";
@@ -61,7 +61,7 @@ export class WindField {
 export interface VegetationPart {
     near: BufferGeometry;
     material: MeshStandardMaterial;
-    /** Geometry of this part in the ray tracing structures (the ray proxy). Default: `near` itself when it has at most `rayTriangles` triangles, else a simplified copy (parts with a texture: the species' `far` geometry). */
+    /** Geometry of this part in the ray tracing structures (the ray proxy). Default: `near` itself when it has at most `rayTriangles` triangles, else a reduced copy preserving authored attributes (textured parts use `far`). Varying alpha can exceed the target. */
     ray?: BufferGeometry;
 }
 
@@ -138,32 +138,6 @@ export interface VegetationPlant {
     scale?: number;
 }
 
-function packedFloats(attribute: BufferAttribute, items: number): Float32Array {
-    const out = new Float32Array(attribute.count * items);
-    for (let i = 0; i < attribute.count; i++) {
-        out[i * items] = attribute.getX(i);
-        out[i * items + 1] = attribute.getY(i);
-        if (items > 2) out[i * items + 2] = attribute.getZ(i);
-    }
-    return out;
-}
-
-/** A copy of `geometry` with about `maxTriangles` triangles (meshopt; position and normal only: parts with a texture are not simplified). */
-function simplified(geometry: BufferGeometry, maxTriangles: number): BufferGeometry {
-    const position = geometry.getAttribute("position")!;
-    const normal = geometry.getAttribute("normal");
-    const index = geometry.index ? Uint32Array.from(geometry.index.array as ArrayLike<number>) : Uint32Array.from({ length: position.count }, (_, i) => i);
-    const positions = packedFloats(position, 3), normals = normal ? packedFloats(normal, 3) : new Float32Array(0);
-    const part = (name: "positions" | "normals" | "indices") => native.vgSimplifyMesh(positions, normals, index, maxTriangles, name).slice(0);
-    const out = new BufferGeometry();
-    out.setAttribute("position", new BufferAttribute(new Float32Array(part("positions")), 3));
-    out.setIndex(new BufferAttribute(new Uint32Array(part("indices")), 1));
-    const n = part("normals");
-    if (n.byteLength > 0) out.setAttribute("normal", new BufferAttribute(new Float32Array(n), 3));
-    else out.computeVertexNormals();
-    return out;
-}
-
 function triangleCount(geometry: BufferGeometry): number {
     return (geometry.index ? geometry.index.count : geometry.getAttribute("position")!.count) / 3;
 }
@@ -174,7 +148,7 @@ function rayGeometry(part: VegetationPart, far: VegetationPart, limit: number): 
     const tris = triangleCount(part.near);
     if (tris <= limit) return part.near;
     if (part.material.map) return far.near;
-    return simplified(part.near, limit);
+    return simplifyRayGeometry(part.near, limit);
 }
 
 // ---- the vegetation system -----------------------------------------------------------------------------------------------------------------

@@ -1011,17 +1011,12 @@ export interface Native {
    */
   vgBakeMeshStreams(path: string, positions: ArrayBufferView | ArrayBuffer, normals: ArrayBufferView | ArrayBuffer, uvs: ArrayBufferView | ArrayBuffer, indices: ArrayBufferView | ArrayBuffer, vertexCounts: number[] | Uint32Array, indexCounts: number[] | Uint32Array, compress: boolean, threads: number, masks: number[] | Uint32Array, attributes: ArrayBufferView | ArrayBuffer): VgBakeResult;
   /**
-   * Simplifies one authored mesh once, returning the matching compacted vertex mapping and triangle indices.
-   * Positions are float3 in metres. Indices are uint32 triples. Use the map to preserve any project vertex attributes.
+   * Float3 positions, uint32 triangles, optional float3 normals and float2 UVs. Extended streams use the
+   * vgBakeMeshStreams layout. Varying vertex alpha can keep more triangles than requested. Returns compact indices and
+   * source vertices together.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  vgRayRemap(positions: ArrayBufferView | ArrayBuffer, indices: ArrayBufferView | ArrayBuffer, targetTriangles: number): VgRayRemap;
-  /**
-   * A coarse version of an authored mesh (about `targetTriangles` triangles) for the ray tracer. `part` is "positions", "normals", "indices"
-   * or "sourceVertices" (uint32 original vertex index per compacted vertex, for retaining arbitrary vertex attributes).
-   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
-   */
-  vgSimplifyMesh(positions: ArrayBufferView | ArrayBuffer, normals: ArrayBufferView | ArrayBuffer, indices: ArrayBufferView | ArrayBuffer, targetTriangles: number, part: string): ArrayBuffer;
+  vgRayRemap(positions: ArrayBufferView | ArrayBuffer, indices: ArrayBufferView | ArrayBuffer, targetTriangles: number, normals: ArrayBufferView | ArrayBuffer, uvs: ArrayBufferView | ArrayBuffer, mask: number, attributes: ArrayBufferView | ArrayBuffer): VgRayRemap;
   /**
    * Opens a container; the tables are read into memory.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
