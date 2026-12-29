@@ -795,6 +795,7 @@ export class GpuSceneResources extends GpuGeometryCache {
         this.normalDirectionBytes = 0;
         this.boundDirections.clear();
         this.materialImages.clear();
+        this.boundVersions.clear();
         this.hasVirtualSlots = this.hasAntiTile = false;
         list.forEach((m, i) => {
             this.packMaterial(m, data, words, i, m instanceof SlangMaterial && m.raySurface ? programs.tags.get(m.raySurface.entry) : 0);
@@ -956,14 +957,22 @@ export class GpuSceneResources extends GpuGeometryCache {
         return (entry.direction!.srvIndex + 1) << 8;
     }
 
-    private validateUvChannel(texture: Texture): void {
+    private readonly boundVersions = new Map<Texture, number>();
+    /** @internal True if any image packed into either material slot table changed independently. */
+    get materialTexturesChanged(): boolean {
+        for (const [image, version] of this.boundVersions) if (image.version !== version) return true;
+        return false;
+    }
+
+    private trackTextureSlot(texture: Texture): void {
+        this.boundVersions.set(texture, texture.version);
         if (texture.channel !== 0 && texture.channel !== 1)
             throw new NovaError("NV-RENDER-0001", `texture.channel must be 0 or 1, got ${texture.channel}`);
     }
 
     // One 32-byte bindless view per extra texture, shared across materials and layer uses.
     private textureView(texture: Texture, variance = false): number {
-        this.validateUvChannel(texture);
+        this.trackTextureSlot(texture);
         const virt = isVirtualTexture(texture) ? VirtualTextureSystem.of(texture).slotWord(texture) : null;
         const gpu = virt === null ? (variance ? this.uploadTexture(texture, true) : this.materialImage(texture)) : null;
         if (virt !== null) this.hasVirtualSlots = true;
@@ -1131,7 +1140,7 @@ export class GpuSceneResources extends GpuGeometryCache {
         for (let slot = 0; slot < TEX_SLOTS; slot++) {
             const texture = slots[slot];
             if (!texture) continue;
-            this.validateUvChannel(texture);
+            this.trackTextureSlot(texture);
             if (texture.channel === 1) flags |= 1 << (16 + slot);
         }
         out.set(base, f);
@@ -1199,6 +1208,7 @@ export class GpuSceneResources extends GpuGeometryCache {
         this.normalDirectionBytes = 0;
         this.boundDirections.clear();
         this.materialImages.clear();
+        this.boundVersions.clear();
         this.textures.clear(); this.samplers.clear(); this.materialIndex.clear();
     }
 }

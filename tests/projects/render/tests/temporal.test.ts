@@ -267,6 +267,11 @@ it("exact graphics > temporal input switches reject old layers and preserve stab
         draw(true);
         expect(r.graphicsSnapshot()!.temporalEffectsChanged).toBe(false);
         expect(r.graphicsSnapshot()!.fogCurrentWeight).toBe(Math.fround(fog.temporalWeight));
+        // Sky coverage changes compositing but leaves the froxel grid reusable.
+        fog.coverSky = !fog.coverSky; draw(false);
+        expect(r.graphicsSnapshot()!.fogCurrentWeight).toBe(Math.fround(fog.temporalWeight));
+        expect(r.graphicsSnapshot()!.taaStableInputs).toBe(false);
+        draw(true);
         r.resetTemporal(); expect(fog.currentWeight).toBe(null); draw(false);
         expect(r.graphicsSnapshot()!.fogCurrentWeight).toBe(1);
         fog.enabled = false; draw(false); draw(true);

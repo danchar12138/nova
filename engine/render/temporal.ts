@@ -58,6 +58,10 @@ export interface TemporalInputs {
      * Same render size as depth, sampled depth32float or r32float. Supply both with history.
      * Omit when projection depth ranges change or the previous guide is unavailable. */
     depthHistory?: { readonly depth: GpuTexture; readonly jitter: readonly [number, number] };
+    /** Set only when the unjittered camera, geometry, illumination and layer inputs are unchanged.
+     * Point samples then keep accumulating at stationary pixels without inferring independent motion
+     * from a color edge or clipping a missed subpixel feature. Depth rejection stays active. Default false. */
+    stableInputs?: boolean;
     /** Fixed exposure ratio (曝光校正), current divided by previous. Default 1. Omit history across blackouts. */
     historyScale?: number;
     /** Optional GPU automatic exposure, in addition to historyScale. Borrowed Storage float4 buffer from
@@ -116,12 +120,13 @@ export class TemporalResolve {
      * See {@link TemporalInputs}. Validates all supplied textures, even on a cut.
      * @example taa.dispatch({ current, output, jitter: [0, 0] });
      */
-    dispatch({ current, depth, motion, mirrorMotion, mirrorLayer, output, history, depthHistory, historyScale = 1, exposureState, jitter, blend = DEFAULT_TEMPORAL_BLEND }: TemporalInputs): void {
+    dispatch({ current, depth, motion, mirrorMotion, mirrorLayer, output, history, depthHistory, stableInputs = false, historyScale = 1, exposureState, jitter, blend = DEFAULT_TEMPORAL_BLEND }: TemporalInputs): void {
         const fail = (reason: string): never => { throw new NovaError("NV-RENDER-0001", `TemporalResolve: ${reason}`); };
         if (this.pipeline.disposed) fail("pass disposed");
         const offset = jitter === "integrated" ? [0, 0] as const : jitter;
         checkTemporalJitter(offset);
         checkTemporalBlend(blend);
+        if (typeof stableInputs !== "boolean" || (stableInputs && jitter === "integrated")) fail("stableInputs requires point jitter and a boolean");
         if (!Number.isFinite(historyScale) || !Number.isFinite(Math.fround(historyScale)) || Math.fround(historyScale) <= 0)
             fail("historyScale needs a finite positive float32 ratio of current to previous exposure");
         if (exposureState !== undefined) checkExposureState(exposureState);
@@ -164,7 +169,7 @@ export class TemporalResolve {
             output: output.uav, linearClamp: this.sampler,
             size: [width, height], renderSize: [current.width, current.height],
             jitter: offset,
-            guides: (reuse ? 32 | (depthHistory ? 1 : 0) | (mirrorMotion ? 2 : 0) | (exposureState ? 16 : 0) : 0) |
+            guides: (reuse ? 32 | (stableInputs ? 64 : 0) | (depthHistory ? 1 : 0) | (mirrorMotion ? 2 : 0) | (exposureState ? 16 : 0) : 0) |
                 (mirrorLayer ? 4 : 0) | (jitter === "integrated" ? 8 : 0),
             ...(mirrorLayer ? { mirrorLayer } : {}),
             ...(reuse && mirrorMotion ? { mirrorMotion } : {}),

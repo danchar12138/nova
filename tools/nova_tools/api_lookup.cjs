@@ -582,7 +582,11 @@ function applyPlan(phrase, plan, scored, base) {
 const actionWord = phrase => phrase.match(/生成|识别|翻译|转成|转换为|合成|提取|预测|\b(?:generat(?:e[ds]?|ing|ion)|recogni\w+|identif(?:y|ies|ied|ying)|translat\w+|convert\w+|predict\w+)\b/i)?.[0];
 const broad = new Set('自动 角色 背景 场景 声音 相机 文字 界面 音乐 动画 画面 物体 模型 输入 游戏 追踪 渲染 操作 资源'.split(' '));
 function unsupported(phrase, scored, base) {
-    if (base.intents || base.clarify || scored.some(hit => hit.via === 'identifier') || (scored.length && !base.partial)) return false;
+    // Recheck a single inferred route only when broad clues alone support it.
+    // A sentence-wide action must not veto stronger clues or separate clauses.
+    if (base.intents && (base.intents.length !== 1 || /[，、,]/.test(phrase) ||
+        !base.intents[0].matched.every(term => broad.has(term)) || !actionWord(phrase))) return false;
+    if (base.clarify || scored.some(hit => hit.via === 'identifier') || (scored.length && !base.partial)) return false;
     const weak = base.partial && !/移动|旋转|缩放|放大|平移|调整/.test(phrase) && scored.every(hit => hit.matched?.every(term => broad.has(term)));
     if (weak) scored.length = 0;
     const action = actionWord(phrase);
@@ -938,6 +942,8 @@ function query(text, index=0) {
     }
     if (joint && !direct.length && !base.unresolved && unsupported(phrase,scored,base)) {
         scored.length = 0;
+        // Rejected routes would otherwise still be emitted by task discovery.
+        delete base.intents;
         base.insufficient_evidence = true;
     }
     if (!scored.length) delete base.partial;
@@ -1024,7 +1030,11 @@ function query(text, index=0) {
                 else effects.push({row:related.row,span:related.span,effect:related.effect,alignment:related.alignment});
             }
         }
-        if (suggestion && !effects.length && !primary && !base.intents && !base.alternatives && !actionWord(phrase) && !matches.some(m=>m.via==='identifier')) {
+        // A weak effect can consume an object term before a distinct operation is considered.
+        // Keep one independently verified alternative with a literal anchor, without reordering.
+        const sparse = effects.length === 1 && effects[0].alignment.length <= 2 &&
+            suggestion?.alignment.some(([word,term])=>word===term);
+        if (suggestion && (!effects.length || sparse) && !primary && !base.intents && !base.alternatives && !actionWord(phrase) && !matches.some(m=>m.via==='identifier')) {
             base.alternatives = [{...card(suggestion.row), via:'effect', alignment:suggestion.alignment, effect:suggestion.effect}];
         }
         if (base.alternatives && base.match_type === 'no-match') base.match_type = 'approximate';

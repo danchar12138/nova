@@ -1,4 +1,4 @@
-import { Color, createTexture, Mesh, MeshBasicMaterial, PerspectiveCamera, PlaneGeometry,
+import { Color, createTexture, DataTexture, DirectionalLight, Mesh, MeshBasicMaterial, PerspectiveCamera, PlaneGeometry,
     Renderer, RenderSurface, Scene, SpatialResolve, TemporalResolve, TextureUsage } from "nova";
 import { expect, it } from "nova/test";
 
@@ -222,4 +222,100 @@ it("standalone stages > temporal motion > jitter distinguishes stationary slats 
             }
         }
     } finally { view.dispose(); set.dispose(); }
+});
+
+it("standalone stages > temporal motion > stable point inputs follow camera, material, illumination and independent layers", () => {
+    const r = new Renderer({width:64,height:48,present:false,upscaler:"taa"});
+    const scene = new Scene(), camera = new PerspectiveCamera(60,4/3,.01,100);
+    const surface = new Mesh(new PlaneGeometry(2,2),new MeshBasicMaterial());
+    const sun = new DirectionalLight(0xffffff,2);
+    surface.position.z = -2;
+    scene.add(surface,sun);
+    r.autoExposure = r.gi.enabled = r.caustics.enabled = r.ao.enabled = false;
+    const draw = () => { r.render(scene,camera); return r.graphicsSnapshot()!.taaStableInputs; };
+    try {
+        for (const mode of ["raster","hybrid"] as const) {
+            r.mode = mode;
+            r.antialiasing = "taa";
+            r.resetTemporal();
+            expect(draw()).toBe(false);
+            expect(draw()).toBe(true);
+            for (const edit of [() => { camera.position.x += .00001; }, () => { surface.position.y += .01; },
+                () => { sun.intensity += .5; }, () => { surface.material.needsUpdate = true; },
+                () => { camera.fov += .5; camera.updateProjectionMatrix(); }, () => r.resetTemporal()]) {
+                edit();
+                expect(draw()).toBe(false);
+                expect(draw()).toBe(true);
+            }
+            surface.material.transparent = true; surface.material.needsUpdate = true;
+            expect(draw()).toBe(false);
+            expect(draw()).toBe(false);
+            surface.material.transparent = false; surface.material.needsUpdate = true;
+            expect(draw()).toBe(false);
+            expect(draw()).toBe(true);
+            r.antialiasing = "none";
+            expect(draw()).toBe(false);
+        }
+    } finally { r.dispose(); }
+});
+
+it("standalone stages > temporal motion > stationary subpixel stripes retain energy across missed jitter phases", async () => {
+    const r = new Renderer({width:64,height:32,present:false,upscaler:"taa"});
+    const scene = new Scene(), camera = new PerspectiveCamera(90,2,.01,100);
+    const wall = new Mesh(new PlaneGeometry(120,60),new MeshBasicMaterial({color:0}));
+    const edge = new Mesh(new PlaneGeometry(60,.6),new MeshBasicMaterial({color:0xffffff}));
+    wall.position.z = -16.01;
+    scene.add(wall,edge);
+    r.mode = "raster";
+    r.gi.enabled = r.ao.enabled = r.caustics.enabled = r.autoExposure = false;
+    try {
+        for (const h of [.15,.4,.7]) {
+            edge.position.set(0,h,-16);
+            r.resetTemporal();
+            let energy = 0, variation = 0, previous = 0;
+            for (let i=0; i<64; i++) {
+                r.render(scene,camera);
+                if (i<32) continue;
+                const pixels = (await r.sceneColor.readFloats("rgb")).pixels;
+                for (let y=10; y<20; y++) energy += pixels[(y*64+32)*3]!;
+                const center = pixels[(15*64+32)*3]!;
+                if (i>32) variation += Math.abs(center-previous);
+                previous = center;
+            }
+            expect(Math.abs(energy/32-.6)).toBeLessThan(.1);
+            expect(variation/31).toBeLessThan(.06);
+            edge.visible = false;
+            r.render(scene,camera);
+            expect(r.graphicsSnapshot()!.taaStableInputs).toBe(false);
+            const rgb = (await r.sceneColor.readFloats("rgb")).pixels;
+            expect(rgb[(15*64+32)*3]!).toBeLessThan(.001);
+            edge.visible = true;
+        }
+    } finally { r.dispose(); }
+});
+
+it("standalone stages > temporal motion > sampled image revisions and AO settings invalidate static input", async () => {
+    const r = new Renderer({width:64,height:48,present:false,upscaler:"taa"});
+    const scene = new Scene(), camera = new PerspectiveCamera(60,4/3,.01,100);
+    const bytes = new Uint8Array([255,0,0,255]), map = new DataTexture(bytes,1,1);
+    const surface = new Mesh(new PlaneGeometry(4,4),new MeshBasicMaterial({map}));
+    surface.position.z = -2;
+    scene.add(surface);
+    r.mode = "raster"; r.antialiasing = "taa";
+    r.autoExposure = false; r.ao.enabled = true;
+    const draw = () => { r.render(scene,camera); return r.graphicsSnapshot()!.taaStableInputs; };
+    try {
+        draw(); expect(draw()).toBe(true);
+        const i = (24*64+32)*3;
+        expect((await r.sceneColor.readFloats("rgb")).pixels[i]!).toBeGreaterThan(.9);
+        bytes.set([0,255,0,255]); map.needsUpdate = true;
+        expect(draw()).toBe(false);
+        const rgb = (await r.sceneColor.readFloats("rgb")).pixels;
+        expect(rgb[i]!).toBeLessThan(.01);
+        expect(rgb[i+1]!).toBeGreaterThan(.9);
+        expect(draw()).toBe(true);
+        r.ao.intensity = .25; expect(draw()).toBe(false);
+        expect(draw()).toBe(true);
+        r.ao.enabled = false; expect(draw()).toBe(false);
+    } finally { r.dispose(); }
 });

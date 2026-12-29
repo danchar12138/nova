@@ -655,6 +655,15 @@ class TaskDiscoveryTests(unittest.TestCase):
                         self.assertTrue(hit['alignment'])
                         self.assertTrue(all(x in text.lower() and y in hit['effect'].lower() for x,y in hit['alignment']))
 
+    def test_sparse_effect_matches_keep_distinct_controls_and_reject_unsupported_actions(self):
+        from .api_discovery import discover_content
+        for text, symbol in [('斜面相交时让每条边的曲率半径都一样', 'EditableMesh.bevelEdges'),
+                             ('不丢失原来的音量暂时关闭整组音效', 'AudioBus.muted')]:
+            result = discover_content(text.encode(), '<inline>', cmd_api.typescript_lookup)
+            self.assertIn(symbol, result['next']['expand'])
+        result = discover_content('输入一组声音预测是谁在说话'.encode(), '<inline>', cmd_api.typescript_lookup)
+        self.assertFalse(result['next'].get('expand'))
+
     def test_partial_effect_requires_support_beyond_shared_terms(self):
         from .api_discovery import discover_content
         result = discover_content(b'bring a group of sound sources up gradually', '<inline>', cmd_api.typescript_lookup)

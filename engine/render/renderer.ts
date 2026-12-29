@@ -300,6 +300,8 @@ export class Renderer {
      * pixels (+right,+down, each axis in [-0.5,0.5]) to average linear RGBA before effects and UI.
      * For single-point TAA use {jitter: "halton"} or pass your own [x,y] each frame (自定义时域采样).
      * To isolate projection shimmer keep history and compare jitter [0,0] against {@link TemporalResolve.jitter}.
+     * With unchanged packed inputs, point TAA can ignore apparent layer motion from projection jitter.
+     * See {@link GraphicsSnapshot.taaStableInputs}. Independent layers keep their motion checks.
      * Check {@link GraphicsSnapshot.jitterXPx}, {@link GraphicsSnapshot.jitterYPx} and {@link GraphicsSnapshot.taaHistoryBound}.
      * Optional temporalBlend sets the current weight at rest (default 0.1). Lower weights can reduce static
      * shimmer but delay changes and dim sparse details. See {@link TemporalResolve}. Custom TAA needs the built-in
@@ -486,6 +488,10 @@ export class Renderer {
     private accelPreparedFrame = -1;
     private layoutChanges = 0;
     private referenceKey = 0;
+    private stableInputs = false;
+    private trackedFrame = -2;
+    private trackedAo = -1;
+    private staticPoint = false;
     private pathState = new Uint32Array(0);
     private referenceAtmosphere: ReferenceAtmosphereInputs | null = null;
     private referenceEnvironment: ReferenceEnvironmentInputs | null = null;
@@ -772,6 +778,7 @@ export class Renderer {
     private readonly previousSamples: PostEffect[] = [];
     private readonly previousEffects: PostEffect[] = [];
     private temporalEffectsChanged = false;
+    private previousFogSky = false;
     private temporalWeight?: number;
     private pointShift?: [number, number];
     private readonly spatial = new SpatialResolve();
@@ -1587,6 +1594,8 @@ export class Renderer {
             jitterYPx: this.jitter[1],
             /** Whether {@link TemporalResolve} received a previous frame, null for other paths. Pixels may reject history. */
             taaHistoryBound: this.history.bound,
+            /** Point samples used unchanged packed scene inputs to distinguish jitter from an untracked moving layer. */
+            taaStableInputs: this.staticPoint,
             /** Previous depth supplied to point TAA for disocclusion detection. */
             taaDepthBound: this.history.depthBound,
             /** Requested setting even when the active path cannot consume previous depth. */
@@ -1918,7 +1927,9 @@ export class Renderer {
         const drawables = this.prepare(scene, camera);
         // Observe the inputs before a one-shot effect can disable itself during apply().
         const sampleChange = this.changedStack(this.sampleEffects, this.previousSamples);
-        this.temporalEffectsChanged = this.changedStack(this.effects, this.previousEffects) || sampleChange;
+        const fogSky = !!this.fogState?.enabled && this.fogState.coverSky;
+        this.temporalEffectsChanged = this.changedStack(this.effects, this.previousEffects) || sampleChange || fogSky !== this.previousFogSky;
+        this.previousFogSky = fogSky;
         this.graph.execute();
         this.accumulatedModels = this.traceModels;
         this.resources.commitMotion();
@@ -2122,6 +2133,7 @@ export class Renderer {
         // Verify draw identities directly, even when the layout hash happens to match.
         this.cutouts.begin();
         const rayInputs = new Map<Mesh,GpuGeometry>();
+        let untrackedGeometry = false;
         let sameGeometryLayout = true;
         let layoutHash = (shadowsOn ? 17 : 13) + (reference ? 1000 : 0);
         for (const mesh of meshes) {
@@ -2140,6 +2152,7 @@ export class Renderer {
                 primary |= cameraFeatures(material, this.reflectionRequests.get(material.id) ?? this.reflectionSamples);
             }
             const g = mesh.geometry, slot = this.slots[drawables.length];
+            untrackedGeometry ||= "gpuGeometry" in g || "isBakedGeometry" in g;
             const rayGeo = proxyRays && !virtualRoles?.has(mesh) ? this.cutouts.get(mesh) : null;
             if (rayGeo) rayInputs.set(mesh, rayGeo);
             if (!slot || slot.rayGeo !== rayGeo || slot.forward !== forward || slot.meshId !== mesh.id || slot.geometryId !== g.id || slot.count !== (instanced?.count ?? 1) ||
@@ -2199,7 +2212,7 @@ export class Renderer {
             if (m.alphaTest > 0 && (m instanceof MeshStandardMaterial || m instanceof MeshBasicMaterial) && m.map)
                 signature += `cutout:${m.map.id}.${m.map.version}.${m.map.channel}.${m.map.rotation}.${m.map.offset}.${m.map.repeat},`;
         }
-        if (signature !== this.materialSignature || !this.materialBuffer) {
+        if (signature !== this.materialSignature || !this.materialBuffer || this.resources.materialTexturesChanged) {
             // Derive features at the same revision as the GPU table, including ray-only materials.
             this.hasLeaves = this.hasGlass = this.hasHair = this.hasEye = false;
             for (const m of materials) {
@@ -2707,8 +2720,21 @@ export class Renderer {
         if (this.upscalerName === "dlss" || this.upscalerName === "fsr" || renderConfig.frameGeneration > 1) this.packUpscalerConstants(camera, viewProj, cam);
         this.prevViewProj.copy(viewProj);
         this.hasPrev = true;
-        if (reference || this.modeName === "pt" || (this.fogState?.enabled && this.fogState.reference)) {
+        // Use the same packed-state comparison as path accumulation. User shaders, streamed
+        // geometry and independent layers can animate without revising those inputs.
+        const trackPoint = this.temporal && !this.pointShift && this.temporalWeight !== 1 && !this.shifts && !this.forwardList.length && !this.virtualGeometry.active &&
+            !this.sampleEffectsActive && !this.rayDefines.length && !this.reflectionMaskRequest && !decals.length &&
+            !this.atmosphereState?.enabled && !this.fogState?.fogVolumes.length && !this.traceModels && !this.reflectionBindings.size &&
+            !this.resources.hasVirtualSlots && !untrackedGeometry && !deformedNow && !lightClouds.length &&
+            this.upscalerName !== "dlss" && this.upscalerName !== "fsr";
+        this.stableInputs = false;
+        if (trackPoint || reference || this.modeName === "pt" || (this.fogState?.enabled && this.fogState.reference)) {
+            const revision = this.referenceKey;
             this.trackPathState(lightFloats, lightCount, camera.projectionMatrix.elements);
+            const ao = this.ao.enabled ? this.ao.intensity : -1;
+            this.stableInputs = trackPoint && revision === this.referenceKey && this.trackedFrame === this.frameIndex - 1 && ao === this.trackedAo;
+            this.trackedAo = ao;
+            this.trackedFrame = trackPoint ? this.frameIndex : -2;
         }
 
         this.info.drawCalls = this.instanceCount;
@@ -3478,6 +3504,7 @@ export class Renderer {
 
     private runTaa(): void {
         this.history.beginResolve();
+        this.staticPoint = false;
         if (this.lookData || this.modeName === "reference") return;
         if (this.temporalEffectsChanged) this.history.invalidate("effects");
         if (this.upscalerName === "dlss" || this.upscalerName === "fsr") {
@@ -3501,10 +3528,12 @@ export class Renderer {
             const fixed = this.frameFloats[107]!, auto = !!this.frameFloats[106];
             const { output, history, scale } = this.history.select(source, this.temporalWeight, fixed, auto, this.debugView, this.reducing);
             resolved = output;
+            this.staticPoint = !!history && this.stableInputs && this.previousEffects.every(effect =>
+                effect === this.fogState && (this.fogState.currentWeight ?? 1) < 1);
             (this.temporalResolve ??= new TemporalResolve()).dispatch({
                 current: this.hdr, history, depth: this.depth, motion: this.motion, mirrorMotion: this.mirrorGuide ?? undefined, mirrorLayer: this.mirrorLayer ?? undefined, output: resolved,
                 depthHistory: history ? this.history.depthHistory : undefined,
-                historyScale: scale ?? 1, exposureState: history && auto ? this.exposureState : undefined,
+                stableInputs: this.staticPoint, historyScale: scale ?? 1, exposureState: history && auto ? this.exposureState : undefined,
                 jitter: this.shifts ? "integrated" : this.jitter, blend: this.temporalWeight,
             });
             this.history.recordResolve(scale, fixed, auto, this.debugView);

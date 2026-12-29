@@ -14,7 +14,7 @@ struct Params
     float blend;     // weight of the current frame at rest, about 0.1
     float historyScale; // fixed current exposure / exposure used for history
     DescriptorHandle<StructuredBuffer<float4>> exposureState;
-    uint guides; // depth, mirror motion, mirror layer, integrated color, auto exposure, history
+    uint guides; // depth, mirror motion, mirror layer, integrated color, auto exposure, history, stable inputs
     DescriptorHandle<Texture2D<float>> historyDepth;
     float2 historyJitter;
     DescriptorHandle<Texture2D<float2>> mirrorMotion;
@@ -436,12 +436,18 @@ void main(uint3 id : SV_DispatchThreadID)
         float3 inv = select(abs(dir) > room, room / max(abs(dir), 1e-20), 1.0);
         float t = min(inv.x, min(inv.y, inv.z));
         float speed = length(motionPx);
+        // A stationary subpixel primitive may be absent from the entire neighbourhood
+        // at this jitter phase. Its previous coverage cannot be bounded by this sample.
+        bool stable = (p.guides & 64u) != 0 && speed < 1.0 / 32.0;
+        if (stable) t = 1.0;
         float alpha = saturate(p.blend + speed * 0.05);
         alpha = lerp(alpha, max(alpha, 0.5), 1.0 - t);   // history was far outside: trust the current frame
         // Preserve jittered coverage across silhouettes. Only test point samples on a
         // continuous guide, using the original 3x3 color statistics before axial widening.
         float rejection = 0.0;
-        if ((p.guides & 8u) != 0 || (continuous && t > 0.0))
+        // With unchanged packed inputs, the edge can move between point samples solely
+        // from projection jitter. Measured motion and depth disocclusions still take priority.
+        if (!stable && ((p.guides & 8u) != 0 || (continuous && t > 0.0)))
         {
             float2 center = (float2(base) + 0.5 - p.jitter) / float2(p.renderSize) + mv;
             // Missing jittered geometry can move the apparent layer even on a flat 3x3 patch.
