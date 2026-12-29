@@ -389,3 +389,11 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
     o.baseSample = base;
     return o;
 }
+
+// The visibility guide and its environment must describe the same projection in both DI passes.
+SurfaceSample rsReceiver(uint2 vis, uint2 id, FrameData f, StructuredBuffer<InstanceData> instances,
+                         StructuredBuffer<MaterialData> materials, EnvData env)
+{
+    float2 ndc = (float2(id) + 0.5) * f.screen.zw * float2(2, -2) + float2(-1, 1);
+    return evalSurface(vis, id, f, ndc, instances, materials, env.virtualGeometry, env.decals, residualPixelVariance(f));
+}

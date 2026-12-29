@@ -2134,3 +2134,44 @@ it("exact graphics > light grid rejects obsolete denoiser history at the previou
         }
     } finally { r.dispose(); }
 });
+
+it("exact graphics > light grid retains physical layers when a point source is split", async () => {
+    const r=view(), scene=new Scene(), camera=new PerspectiveCamera(60,1,.01,100);
+    r.mode="hybrid"; r.antialiasing="none";
+    r.rayTracedGi=r.rayTracedShadows=r.rayTracedReflections=r.ssr.enabled=false;
+    const wall=new Mesh(new PlaneGeometry(8,8),new MeshPhysicalMaterial());
+    wall.position.z=-3;
+    scene.add(wall);
+    const results:number[][]=[];
+    try {
+        for (const layer of [{}, {clearcoat:1,clearcoatRoughness:.4}, {ior:2.4}, {specularColor:new Color(0x00ffff)},
+            {sheen:1,sheenColor:new Color(0xff0000)}, {anisotropy:.9,metalness:1,color:0xffffff}]) {
+            wall.material=new MeshPhysicalMaterial({roughness:.65,color:0x202020,...layer});
+            const readings:number[]=[];
+            for (const count of [1,2,128]) {
+                const lights=new LightCloud(count,{range:4});
+                for (let i=0;i<count;i++) lights.set(i,.25,.1,-2,4/count,4/count,4/count);
+                scene.add(lights); r.resetTemporal(); r.render(scene,camera);
+                const rgb=await linearSceneRgb(r);
+                let energy=0;
+                for (let y=8;y<24;y++) for (let x=8;x<24;x++) energy+=rgb[3*(y*32+x)]!;
+                readings.push(energy/256);
+                scene.remove(lights);
+            }
+            results.push(readings);
+        }
+        // The single contributor bypasses spatial denoising. Compare integrated energy
+        // and layer contrast, allowing for the different reconstruction kernels.
+        for (const [one,two,many] of results) {
+            expect(one!).toBeGreaterThan(.001);
+            for (const value of [two!,many!]) expect(Math.abs(value/one!-1)).toBeLessThan(.2);
+        }
+        for (const i of [0,1,2]) {
+            const base=results[0]![i]!;
+            expect(results[1]![i]!).toBeGreaterThan(1.1*base);
+            expect(results[2]![i]!).toBeGreaterThan(2*base);
+            expect(results[3]![i]!).toBeLessThan(.75*base);
+            expect(results[4]![i]!).toBeGreaterThan(2*base);
+        }
+    } finally { r.dispose(); }
+});

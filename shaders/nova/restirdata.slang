@@ -28,7 +28,6 @@ static const uint kRsReservoirPrev = 6;
 static const uint kRsGeomPrev = 7;
 static const uint kRsReservoirA = 8;
 static const uint kRsGeomCur = 9;
-static const uint kRsGeomB = 10;
 
 static const uint kNoLight = 0xffffffffu;
 
@@ -173,12 +172,11 @@ float3 rsOctDecode(float2 f)
     return normalize(n);
 }
 
-/// Position, normal and roughness of a pixel in four words; bit 31 marks a reusable surface (0: empty, kRsDirect: resolved).
-uint4 rsPackGeom(float3 position, float3 normal, float roughness)
+/// Position and normal of a pixel in four words; bit 31 marks a reusable surface (0: empty, kRsDirect: resolved).
+uint4 rsPackGeom(float3 position, float3 normal)
 {
     uint2 o = uint2(saturate(rsOctEncode(normal)) * 4095.0 + 0.5);
-    uint r = uint(saturate(roughness) * 127.0 + 0.5);
-    return uint4(asuint(position.x), asuint(position.y), asuint(position.z), o.x | (o.y << 12) | (r << 24) | 0x80000000u);
+    return uint4(asuint(position.x), asuint(position.y), asuint(position.z), o.x | (o.y << 12) | 0x80000000u);
 }
 
 struct Geom
@@ -186,7 +184,6 @@ struct Geom
     bool valid;
     float3 position;
     float3 normal;
-    float roughness;
 };
 
 Geom rsUnpackGeom(uint4 g)
@@ -195,7 +192,6 @@ Geom rsUnpackGeom(uint4 g)
     o.valid = (g.w & 0x80000000u) != 0u;
     o.position = float3(asfloat(g.x), asfloat(g.y), asfloat(g.z));
     o.normal = rsOctDecode(float2(g.w & 4095u, (g.w >> 12) & 4095u) / 4095.0);
-    o.roughness = float((g.w >> 24) & 127u) / 127.0;
     return o;
 }
 

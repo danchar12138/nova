@@ -102,7 +102,6 @@ export class RestirDI {
     private reservoirA: GpuBuffer | null = null;
     private reservoirs: [GpuBuffer | null, GpuBuffer | null] = [null, null];
     private geom: [GpuTexture | null, GpuTexture | null] = [null, null];
-    private geomB: GpuTexture | null = null;
     private diffuse: GpuTexture | null = null;
     private specular: GpuTexture | null = null;
     private sizeKey = "";
@@ -283,7 +282,7 @@ export class RestirDI {
         const key = `${width}x${height}`;
         if (key !== this.sizeKey) {
             for (const r of [this.reservoirs[0], this.reservoirs[1], this.reservoirA]) r?.dispose();
-            for (const t of [this.geom[0], this.geom[1], this.geomB, this.diffuse, this.specular]) t?.dispose();
+            for (const t of [this.geom[0], this.geom[1], this.diffuse, this.specular]) t?.dispose();
             this.historyConfidence?.dispose();
             this.historyConfidence = undefined;
             const bytes = width * height * 32;
@@ -292,7 +291,6 @@ export class RestirDI {
             this.reservoirs = [make("nova restir reservoir 0"), make("nova restir reservoir 1")];
             const tex = (format: string, name: string): GpuTexture => createTexture({ width, height, format, usage: TextureUsage.Sampled | TextureUsage.Storage, name });
             this.geom = [tex("rgba32uint", "nova restir geometry 0"), tex("rgba32uint", "nova restir geometry 1")];
-            this.geomB = tex("rgba8unorm", "nova restir material");
             this.diffuse = tex("rgba16float", "nova restir diffuse");
             this.specular = tex("rgba16float", "nova restir specular");
             this.sizeKey = key;
@@ -323,7 +321,7 @@ export class RestirDI {
             clear: createComputePipeline({ file: "nova/restir_grid.slang", entry: "clearGrid", name: "nova restir clear" }),
             insert: createComputePipeline({ file: "nova/restir_grid.slang", entry: "insertLights", name: "nova restir insert" }),
             a: createComputePipeline({ file: "nova/restir_a.slang", defines: [...BUILTIN_MATERIAL_DEFINES], entry: "main", name: "nova restir A" }),
-            b: createComputePipeline({ file: "nova/restir_b.slang", entry: "main", name: "nova restir B" }),
+            b: createComputePipeline({ file: "nova/restir_b.slang", defines: [...BUILTIN_MATERIAL_DEFINES], entry: "main", name: "nova restir B" }),
             touch: createComputePipeline({ file: "nova/touch.slang", entry: "main", name: "nova touch" }),
         };
         const pl = this.pipelines;
@@ -353,7 +351,7 @@ export class RestirDI {
         t[0] = this.params!.srvIndex; t[1] = this.cloudPos!.srvIndex; t[2] = this.cloudCol!.srvIndex; t[3] = this.tris!.srvIndex;
         t[4] = this.cellCount!.srvIndex; t[5] = this.cellLights!.srvIndex;
         t[6] = this.reservoirs[prev]!.srvIndex; t[7] = this.geom[prev]!.srvIndex;
-        t[8] = this.reservoirA!.srvIndex; t[9] = this.geom[cur]!.srvIndex; t[10] = this.geomB!.srvIndex;
+        t[8] = this.reservoirA!.srvIndex; t[9] = this.geom[cur]!.srvIndex;
         this.table!.write(t);
 
         const touch = (r: GpuBuffer | GpuTexture): void => pl.touch.dispatch({ buffer: r }, [1]);
@@ -366,13 +364,13 @@ export class RestirDI {
         pl.a.dispatchThreads({
             frame: inputs.frame, instances: inputs.instances, materials: inputs.materials, lights: inputs.lights, env: inputs.env, visibility: inputs.visibility,
             dfg: inputs.dfg, linearClamp: inputs.linearClamp, tlas: inputs.tlas, table: this.table,
-            reservoirOut: this.reservoirA!.uav, geomOut: this.geom[cur]!.uav, geomB: this.geomB!.uav,
+            reservoirOut: this.reservoirA!.uav, geomOut: this.geom[cur]!.uav,
         }, [width, height]);
-        for (const r of [this.reservoirA!, this.geom[cur]!, this.geomB!]) touch(r);
+        for (const r of [this.reservoirA!, this.geom[cur]!]) touch(r);
         pl.b.dispatchThreads({
             frame: inputs.frame, instances: inputs.instances, materials: inputs.materials, lights: inputs.lights, env: inputs.env,
             dfg: inputs.dfg, linearClamp: inputs.linearClamp, tlas: inputs.tlas, table: this.table,
-            outDiffuse: this.diffuse!.uav, outSpecular: this.specular!.uav, reservoirOut: this.reservoirs[cur]!.uav,
+            visibility: inputs.visibility, outDiffuse: this.diffuse!.uav, outSpecular: this.specular!.uav, reservoirOut: this.reservoirs[cur]!.uav,
         }, [width, height]);
         // The resolve pass reads the results as shader resources.
         touch(this.diffuse!);
@@ -395,11 +393,11 @@ export class RestirDI {
         this.editBuffer = this.historyConfidence = this.confidencePass = undefined;
         this.editCount = 0;
         for (const b of [this.params, this.cloudPos, this.cloudCol, this.tris, this.cellCount, this.cellLights, this.table, this.reservoirA, this.reservoirs[0], this.reservoirs[1]]) b?.dispose();
-        for (const t of [this.geom[0], this.geom[1], this.geomB, this.diffuse, this.specular]) t?.dispose();
+        for (const t of [this.geom[0], this.geom[1], this.diffuse, this.specular]) t?.dispose();
         this.params = this.cloudPos = this.cloudCol = this.tris = this.cellCount = this.cellLights = this.table = this.reservoirA = null;
         this.reservoirs = [null, null];
         this.geom = [null, null];
-        this.geomB = this.diffuse = this.specular = null;
+        this.diffuse = this.specular = null;
         this.sizeKey = this.cellsKey = this.cloudVersions = this.triKey = this.lightLayout = "";
         this.positions = this.colors = new Float32Array(0);
         this.cloudCount = this.triCount = 0;

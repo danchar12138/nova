@@ -22,7 +22,6 @@ struct Params
     DescriptorHandle<StructuredBuffer<uint>> table;
     DescriptorHandle<RWStructuredBuffer<float4>> reservoirOut;
     DescriptorHandle<RWTexture2D<uint4>> geomOut;
-    DescriptorHandle<RWTexture2D<float4>> geomB;
 };
 ConstantBuffer<Params> p : register(b0);
 
@@ -37,15 +36,12 @@ void main(uint3 id : SV_DispatchThreadID)
     uint pixelIndex = id.y * size.x + id.x;
     uint2 vis = p.visibility.Load(int3(id.xy, 0));
     p.geomOut[id.xy] = uint4(0, 0, 0, 0);
-    p.geomB[id.xy] = float4(0, 0, 0, 0);
     if (vis.x == 0)
     {
         rsStore(p.reservoirOut, pixelIndex, rsEmpty());
         return;
     }
-    float2 pixelNdc = (float2(id.xy) + 0.5) * f.screen.zw * float2(2, -2) + float2(-1, 1);
-    EnvData env = p.env[0];
-    SurfaceSample ss = evalSurface(vis, id.xy, f, pixelNdc, p.instances, p.materials, env.virtualGeometry, env.decals);
+    SurfaceSample ss = rsReceiver(vis, id.xy, f, p.instances, p.materials, p.env[0]);
     if ((ss.materialFlags & 2u) != 0)
     {
         rsStore(p.reservoirOut, pixelIndex, rsEmpty());
@@ -53,8 +49,7 @@ void main(uint3 id : SV_DispatchThreadID)
     }
     float3 P = ss.position;
     float3 N = ss.s.normal;
-    p.geomOut[id.xy] = rsPackGeom(P, N, ss.s.roughness);
-    p.geomB[id.xy] = float4(ss.s.baseColor, ss.s.metalness);
+    p.geomOut[id.xy] = rsPackGeom(P, N);
 
     StructuredBuffer<uint> table = p.table;
     StructuredBuffer<RestirParams> paramBuffer = DescriptorHandle<StructuredBuffer<RestirParams>>(uint2(table[kRsParams], 0));

@@ -3,6 +3,7 @@
 import nova.common;
 import nova.pbr;
 import nova.envlight;
+import nova.surface;
 import nova.rtscene;
 import nova.restirdata;
 
@@ -13,6 +14,7 @@ struct Params
     DescriptorHandle<StructuredBuffer<MaterialData>> materials;
     DescriptorHandle<StructuredBuffer<LightData>> lights;
     DescriptorHandle<StructuredBuffer<EnvData>> env;
+    DescriptorHandle<Texture2D<uint2>> visibility;
     DescriptorHandle<Texture2D<float4>> dfg;
     DescriptorHandle<SamplerState> linearClamp;
     DescriptorHandle<RaytracingAccelerationStructure> tlas;
@@ -56,26 +58,11 @@ void main(uint3 id : SV_DispatchThreadID)
     StructuredBuffer<float4> cloudPos = DescriptorHandle<StructuredBuffer<float4>>(uint2(table[kRsCloudPos], 0));
     StructuredBuffer<float4> cloudCol = DescriptorHandle<StructuredBuffer<float4>>(uint2(table[kRsCloudCol], 0));
     StructuredBuffer<float4> tris = DescriptorHandle<StructuredBuffer<float4>>(uint2(table[kRsTris], 0));
-    Texture2D<float4> geomB = DescriptorHandle<Texture2D<float4>>(uint2(table[kRsGeomB], 0));
-
-    float3 P = g.position;
-    float4 mat = geomB.Load(int3(id.xy, 0));
-    Surface sf = surfaceDefaults();
-    sf.baseColor = mat.rgb;
-    sf.metalness = mat.a;
-    sf.roughness = g.roughness;
-    sf.normal = g.normal;
-    sf.geometricNormal = g.normal;
-    sf.occlusion = 1.0;
-    sf.emission = float3(0, 0, 0);
-    sf.coatWeight = 0.0;
-    sf.coatRoughness = 0.0;
-    sf.ior = 1.5;
-    sf.opacity = 1.0;
-    float3 viewDir = cameraViewDirection(f, P);
-    Texture2D<float4> dfgTable = p.dfg;
-    SamplerState dfgSampler = p.linearClamp;
-    BsdfInputs b = makeBsdf(sf, viewDir, dfgTable, dfgSampler);
+    // Re-evaluate the same layered BSDF used to select the initial sample. The compact
+    // geometry record only describes neighbour compatibility, never the shading model.
+    SurfaceSample ss = rsReceiver(p.visibility.Load(int3(id.xy, 0)), id.xy, f, p.instances, p.materials, p.env[0]);
+    float3 P = ss.position;
+    BsdfInputs b = makeBsdf(ss.s, ss.viewDir, p.dfg, p.linearClamp);
     Rng rng = makeRng(id.xy, f.frameIndex * 17u + 7u);
 
     Reservoir own = rsLoad(resA, pixelIndex);
@@ -109,7 +96,7 @@ void main(uint3 id : SV_DispatchThreadID)
         LightEval e = rsEvalLight(cloudPos, cloudCol, tris, rp.cloudCount, s.light, s.uv, P);
         RtScene sc;
         sc.instances = p.instances; sc.materials = p.materials; sc.lights = p.lights; sc.env = p.env; sc.tlas = p.tlas; sc.linearClamp = p.linearClamp;
-        if (occludedMask(sc, offsetOrigin(P, g.normal), e.L, e.dist - max(0.01, 0.004 * e.dist), 2u, rng))
+        if (dot(e.L, ss.s.geometricNormal) <= 0.0 || occludedMask(sc, offsetOrigin(P, ss.s.geometricNormal), e.L, e.dist - max(0.01, 0.004 * e.dist), 2u, rng))
             s.W = 0.0;
         else
         {
