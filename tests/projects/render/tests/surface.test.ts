@@ -1,5 +1,5 @@
 import { Decal, compressTexture, GpuSceneResources, DataTexture, PlaneGeometry, MeshPhysicalMaterial, DirectionalLight, Bloom, Mesh, SphereGeometry, MeshStandardMaterial, Renderer, Scene, createComputePipeline, TextureUsage, RenderSurface, SpatialResolve, display, viewRelative, Vector3, PerspectiveCamera, Group, WorldPages, MeshBasicMaterial, WorldPartition } from "nova";
-import { expect, it } from "nova/test";
+import { expect, it, nextFrame } from "nova/test";
 
 it("standalone stages > custom path > per-view spatial, temporal, resize, fit and invalid input", async () => {
     const view = new RenderSurface();
@@ -444,8 +444,10 @@ it("standalone stages > specular footprint retires unbound images independently 
         expect(first.views).toBe(1); expect(first.images).toBe(2);
         expect(first.uploadedBytes).toBe(packed.data!.byteLength+aux);
         expect(render().uploadedBytes).toBe(0);
+        await nextFrame();
         m.specularAA=false;
         expect(render(true).idleBytes).toBe(aux);
+        await nextFrame();
         expect(render().releasedBytes).toBe(aux);
         expect(render().images).toBe(1);
         m.specularAA=true;
@@ -455,8 +457,12 @@ it("standalone stages > specular footprint retires unbound images independently 
         m.normalMap=m.clearcoatNormalMap=packed;
         expect(render(true).uploadedBytes).toBe(0);
         m.normalMap=m.clearcoatNormalMap=null;
-        expect(render(true).views).toBe(0);
+        expect(render(true).views).toBe(2); // Both raw and filtered coat views were used this frame.
+        await nextFrame();
+        expect(render().releasedBytes).toBe(0);
+        await nextFrame();
         expect(render().releasedBytes).toBe(first.boundBytes);
+        expect(render().views).toBe(0);
         expect(render().images).toBe(0);
         m.normalMap=m.clearcoatNormalMap=packed;
         expect(render(true).uploadedBytes).toBe(first.boundBytes);
@@ -464,10 +470,26 @@ it("standalone stages > specular footprint retires unbound images independently 
         expect(first.idleBytes).toBe(0);
         const decal=new Decal({map:raw}); scene.add(decal);
         m.map=m.normalMap=raw; m.clearcoatNormalMap=null;
-        render(true); expect(render().images).toBe(3);
+        render(true);
+        await nextFrame(); render();
+        await nextFrame(); expect(render().images).toBe(3);
         m.map=m.normalMap=null;
-        render(true); expect(render().images).toBe(1);
+        await nextFrame(); render(true);
+        await nextFrame(); expect(render().images).toBe(1);
         expect(render().boundBytes).toBe(4*(256+64+16+4+1));
-        scene.remove(decal); render(); expect(render().images).toBe(0);
+        scene.remove(decal);
+        await nextFrame(); render();
+        await nextFrame(); expect(render().images).toBe(0);
+        const views = [packed, packed.clone(), packed.clone(), packed.clone()];
+        for (let frame=0;frame<3;++frame) {
+            await nextFrame();
+            for (const normal of views) {
+                m.normalMap=m.clearcoatNormalMap=normal;
+                const snap=render(true);
+                expect(snap.releasedBytes).toBe(0);
+                if (frame) expect(snap.uploadedBytes).toBe(0);
+            }
+        }
+        expect(render().views).toBe(4);
     } finally { r.dispose(); }
 });

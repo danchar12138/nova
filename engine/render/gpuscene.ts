@@ -3,6 +3,7 @@
 import {
     BufferUsage, ComputePipeline, createComputePipeline, GpuBuffer, GpuSampler, GpuTexture, TextureUsage, createBuffer, createSampler, createTexture, rayTracingSupported,
 } from "../gpu";
+import { time } from "../clock";
 import { renderConfig } from "../app";
 import type { BakedGeometry } from "../assets/gltf";
 import { bc5Footprint, buildMipChainRgba8, buildNormalFootprint, cutoutOptions } from "../assets/mips";
@@ -770,12 +771,15 @@ export class GpuSceneResources extends GpuGeometryCache {
     /** Unique direction and auxiliary variance payload in this table, excluding device alignment and cached unused images. */
     normalDirectionBytes = 0;
     private readonly boundDirections = new Set<number>();
-    private readonly textures = new Map<number, { gpu: GpuTexture; bytes: number; idle: boolean; direction?: GpuTexture; directionBytes: number; directionIdle: boolean; version: number }>();
+    private readonly textures = new Map<number, { gpu: GpuTexture; bytes: number; lastUse: number; direction?: GpuTexture; directionBytes: number; directionUse: number; version: number }>();
     private readonly samplers = new Map<string, GpuSampler>();
     private readonly materialIndex = new Map<number, number>();
-    private readonly textureViews = new Map<number, { gpu: GpuBuffer; words: Uint32Array; table: number }>();
+    private readonly textureViews = new Map<number, { gpu: GpuBuffer; words: Uint32Array; table: number; lastUse: number }>();
 
     private tableRevision = 0;
+    private lastFrame = -1;
+    private epoch = 0;
+    private allUsed = 0;
     private readonly tableKeys = new Set<number>();
     private readonly frameKeys = new Set<number>();
     private cacheDirty = false;
@@ -791,38 +795,53 @@ export class GpuSceneResources extends GpuGeometryCache {
 
     /** @internal Renderer only. Standalone borrowers retain images until replacement or disposal. */
     finishTextureFrame() {
-        if (!this.cacheDirty && !this.frameKeys.size) return this.cacheStats;
+        // A frame can contain any number of camera submissions. Only advance on the first
+        // successful submission in a new simulation frame, even after a pause or failed render.
+        if (this.lastFrame !== time.frame) {
+            this.lastFrame = time.frame;
+            ++this.epoch;
+        }
+        if (!this.cacheDirty && !this.frameKeys.size) {
+            // No idle resources. Advance the entire stable table without walking it.
+            this.allUsed = this.epoch;
+            return this.cacheStats;
+        }
+        const cutoff = this.epoch - 1;
+        const mayExpire = this.allUsed < cutoff;
         let boundBytes = 0, idleBytes = 0, directionBytes = 0, images = 0;
         for (const [key, entry] of this.textures) {
             const bound = this.tableKeys.has(key) || this.frameKeys.has(key);
-            // Keep one intervening frame for alternating views. BC5 can remain bound without its statistics.
-            if (!bound && entry.idle) {
+            if (bound) entry.lastUse = this.epoch;
+            else if (mayExpire && entry.lastUse < cutoff) {
                 entry.gpu.dispose(); entry.direction?.dispose();
                 this.textureReleases += entry.bytes + entry.directionBytes;
                 this.textures.delete(key);
                 continue;
             }
-            entry.idle = !bound;
             ++images;
             if (bound) boundBytes += entry.bytes; else idleBytes += entry.bytes;
             if (!entry.direction) continue;
             const filtered = this.boundDirections.has(key);
-            if (!filtered && entry.directionIdle) {
+            if (filtered) entry.directionUse = this.epoch;
+            else if (mayExpire && entry.directionUse < cutoff) {
                 entry.direction.dispose(); entry.direction = undefined;
                 this.textureReleases += entry.directionBytes;
                 entry.directionBytes = 0;
                 continue;
             }
-            entry.directionIdle = !filtered;
             ++images;
             directionBytes += entry.directionBytes;
             if (filtered) boundBytes += entry.directionBytes; else idleBytes += entry.directionBytes;
         }
-        for (const [key, view] of this.textureViews) if (view.table !== this.tableRevision) {
-            view.gpu.dispose(); this.textureViews.delete(key);
+        let idleViews = false;
+        for (const [key, view] of this.textureViews) {
+            if (view.table === this.tableRevision) view.lastUse = this.epoch;
+            else if (mayExpire && view.lastUse < cutoff) {
+                view.gpu.dispose(); this.textureViews.delete(key);
+            } else idleViews = true;
         }
         const uploadedBytes = this.textureUploads, releasedBytes = this.textureReleases;
-        this.cacheDirty = !!(idleBytes || uploadedBytes || releasedBytes || this.frameKeys.size);
+        this.cacheDirty = !!(idleViews || idleBytes || uploadedBytes || releasedBytes || this.frameKeys.size);
         return this.cacheStats = Object.freeze({ images, views: this.textureViews.size, boundBytes, idleBytes, directionBytes, uploadedBytes, releasedBytes });
     }
 
@@ -1010,7 +1029,7 @@ export class GpuSceneResources extends GpuGeometryCache {
         this.cacheDirty = true;
         this.textureUploads += (shared ? 0 : total) + directionBytes;
         if (existing) this.textureReleases += (shared ? 0 : existing.bytes) + existing.directionBytes;
-        this.textures.set(key, { gpu, bytes: total, idle: false, direction, directionBytes, directionIdle: false, version: t.version });
+        this.textures.set(key, { gpu, bytes: total, lastUse: this.epoch, direction, directionBytes, directionUse: this.epoch, version: t.version });
         return gpu;
     }
 
@@ -1051,7 +1070,7 @@ export class GpuSceneResources extends GpuGeometryCache {
         const key = variance ? ~texture.id : texture.id;
         let entry = this.textureViews.get(key);
         if (!entry) {
-            entry = { gpu: createBuffer({ size: 32, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: `material view ${texture.id}` }), words: new Uint32Array(0), table: this.tableRevision };
+            entry = { gpu: createBuffer({ size: 32, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: `material view ${texture.id}` }), words: new Uint32Array(0), table: this.tableRevision, lastUse: this.epoch };
             this.textureViews.set(key, entry);
         }
         entry.table = this.tableRevision;

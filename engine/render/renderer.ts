@@ -1546,7 +1546,7 @@ export class Renderer {
             normalVarianceMaterials: this.resources.normalVarianceMaterials,
             /** Unique bound normal statistics (bytes). RG8 for automatic RGBA8 mips, RGBA8 for trilinear BC5, both from mip 1. */
             normalDirectionBytes: this.resources.normalDirectionBytes,
-            /** Renderer-owned material and decal image payload. Idle images survive one intervening render.
+            /** Renderer-owned material and decal image payload. Cached across all views in the current and previous rendered simulation frames.
              * directionBytes is included in boundBytes + idleBytes. Uploads and releases cover this submission.
              * Excludes view buffers, borrowed/virtual images, alignment and deferred device destruction. */
             materialTextureCache: this.resources.finishTextureFrame(),
