@@ -56,7 +56,12 @@ struct RcView : IRcQuery
         uint bucket = (a.x >= a.y && a.x >= a.z) ? (geometricNormal.x < 0.0 ? 1u : 0u) : (a.y >= a.z) ? (geometricNormal.y < 0.0 ? 3u : 2u) : (geometricNormal.z < 0.0 ? 5u : 4u);
         // Pushed half a cell along the normal so that a surface lying on a cell boundary does not flicker between two voxels.
         int3 c = (int3)floor((position + geometricNormal * (0.5 * cell)) / cell);
-        uint h = rcMix(asuint(c.x) ^ rcMix(asuint(c.y) ^ rcMix(asuint(c.z) ^ rcMix(level * 8u + bucket + 0x9e3779b9u))));
+        // Quantize the tangent plane relative to this cell, not world zero. Sliding along a
+        // sloped plane keeps the same layer, while nearby parallel sheets can store separate light.
+        // Coarser levels keep the shared estimate: splitting distant samples destabilizes thin edges.
+        float3 local = (position - float3(c) * cell) / cell;
+        int layer = level == 0u ? int(floor(dot(local, geometricNormal) * 8.0 + 0.5)) : 0;
+        uint h = rcMix(asuint(layer) * 0x85ebca6bu ^ asuint(c.x) ^ rcMix(asuint(c.y) ^ rcMix(asuint(c.z) ^ rcMix(level * 8u + bucket + 0x9e3779b9u))));
         index = h & (capacity - 1u);
         key = rcMix(h ^ 0xb5297a4du) | 1u;
     }

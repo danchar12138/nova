@@ -51,6 +51,18 @@ void main(uint3 id : SV_DispatchThreadID)
         {
             rc.data = p.light;
             ok = rc.lookup(frame,pos,normal,value) && value.x > 0;
+            // A parallel receiver in the same cell must not borrow this light.
+            ok = ok && !rc.lookup(frame,pos + normal * 0.125,normal,value);
+            ok = ok && rc.lookup(frame,pos + float3(0.125,0.125,-1e-6),normal,value);
+            // Oblique coplanar hits must share an entry even across a large change in z.
+            float3 slope = float3(0.6,0,0.8);
+            float3 origin = float3(-1.5,0.5,0);
+            uint a, b, ka, kb;
+            rc.voxel(frame,origin,slope,a,ka);
+            rc.voxel(frame,origin + float3(0.16,0,-0.12),slope,b,kb);
+            ok = ok && a == b && ka == kb;
+            rc.voxel(frame,origin - slope * 0.125,slope,b,kb);
+            ok = ok && ka != kb;
             ok = ok && !rc.lookupSamples(frame,pos,normal,16,value);
         }
         p.output.Store(4 * id.x, ok ? key : 0);
