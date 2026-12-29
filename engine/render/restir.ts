@@ -15,6 +15,7 @@ import { InstancedMesh, type Mesh } from "../scene/mesh";
 export type EmissiveMaterial = { emissive: { r: number; g: number; b: number }; emissiveIntensity: number };
 
 const GRID_X = 64, GRID_Y = 32, GRID_Z = 64;
+const MAX_LOCAL_EDITS = 64;
 const MAX_TRIANGLES = 262144;
 
 // Test each tile against the sphere in homogeneous clip space. No division by w:
@@ -69,6 +70,7 @@ export class RestirSettings {
 }
 
 interface RestirInputs {
+    nrd: boolean;
     frame: GpuBuffer;
     instances: GpuBuffer;
     materials: GpuBuffer;
@@ -110,6 +112,12 @@ export class RestirDI {
     private cloudCount = 0;
     private triCount = 0;
     private cloudVersions = "";
+    private readonly edits = new Float32Array(MAX_LOCAL_EDITS * 16);
+    private editCount = 0;
+    private editBuffer?: GpuBuffer;
+    private historyConfidence?: GpuTexture;
+    private confidencePass?: ComputePipeline;
+    get confidence(): GpuTexture | undefined { return this.ran && this.editCount ? this.historyConfidence : undefined; }
     private positions = new Float32Array(0);
     private colors = new Float32Array(0);
     /** Defined only for point data edits with unchanged light layout and sampling. */
@@ -135,6 +143,7 @@ export class RestirDI {
     /** Gathers the lights of the frame: uploads the clouds (when they changed) and the emissive triangles. */
     update(clouds: LightCloud[], emissive: Mesh[], view?: Matrix4, width = 0, height = 0): void {
         this.changedTiles = undefined;
+        this.editCount = 0;
         const s = this.settings;
         this.cloudPos ??= this.ensureBuffer(null, 16, 16, "nova restir cloud positions");
         this.cloudCol ??= this.ensureBuffer(null, 16, 16, "nova restir cloud colors");
@@ -150,25 +159,30 @@ export class RestirDI {
             }
             const mask: [number, number] = [0, 0];
             // Bound CPU projection work. Dense edits revert to ordinary whole-frame rejection.
-            let remaining = !dirty && view && width && height ? 64 : 0;
+            let local = !!(!dirty && view && width && height);
             let offset = 0;
             for (const cloud of clouds) {
                 const p = cloud.positions, c = cloud.colors;
-                for (let i = 0; i < p.length && remaining; i += 4) {
+                for (let i = 0; i < p.length && local; i += 4) {
                     const j = offset+i;
                     if (p[i] === this.positions[j] && p[i+1] === this.positions[j+1] && p[i+2] === this.positions[j+2] && p[i+3] === this.positions[j+3] &&
                         c[i] === this.colors[j] && c[i+1] === this.colors[j+1] && c[i+2] === this.colors[j+2] && c[i+3] === this.colors[j+3]) continue;
                     dirty = true;
+                    if (this.editCount === MAX_LOCAL_EDITS) { local = false; break; }
                     lightTiles(mask, this.positions, j, view!.elements, width, height);
                     lightTiles(mask, p, i, view!.elements, width, height);
-                    remaining--;
+                    const at = this.editCount++ * 16;
+                    this.edits.set(this.positions.subarray(j,j+4), at);
+                    this.edits.set(this.colors.subarray(j,j+4), at+4);
+                    this.edits.set(p.subarray(i,i+4), at+8);
+                    this.edits.set(c.subarray(i,i+4), at+12);
                 }
                 this.positions.set(p, offset);
                 this.colors.set(c, offset);
                 offset += p.length;
             }
-            if (dirty || !remaining) {
-                if (remaining) this.changedTiles = mask;
+            if (dirty || !local) {
+                if (local) this.changedTiles = mask;
                 this.inputRevision++;
                 this.cloudPos = this.ensureBuffer(this.cloudPos, Math.max(1, total) * 16, 16, "nova restir cloud positions");
                 this.cloudCol = this.ensureBuffer(this.cloudCol, Math.max(1, total) * 16, 16, "nova restir cloud colors");
@@ -270,6 +284,8 @@ export class RestirDI {
         if (key !== this.sizeKey) {
             for (const r of [this.reservoirs[0], this.reservoirs[1], this.reservoirA]) r?.dispose();
             for (const t of [this.geom[0], this.geom[1], this.geomB, this.diffuse, this.specular]) t?.dispose();
+            this.historyConfidence?.dispose();
+            this.historyConfidence = undefined;
             const bytes = width * height * 32;
             const make = (name: string): GpuBuffer => createBuffer({ size: bytes, stride: 16, usage: BufferUsage.Storage | BufferUsage.CopyDst, name });
             this.reservoirA = make("nova restir reservoir A");
@@ -312,6 +328,15 @@ export class RestirDI {
         };
         const pl = this.pipelines;
         const cur = this.parity, prev = 1 - this.parity;
+        if (!inputs.nrd || this.fresh || !this.changedTiles) this.editCount = 0;
+        if (this.editCount) {
+            this.editBuffer ??= this.ensureBuffer(null, this.edits.byteLength, 16, "nova restir light edits");
+            this.editBuffer.write(this.edits.subarray(0, this.editCount * 16));
+            this.historyConfidence ??= createTexture({width, height, format:"r8unorm", usage: TextureUsage.Sampled | TextureUsage.Storage, name:"nova light confidence"});
+            this.confidencePass ??= createComputePipeline({file:"nova/restir_confidence.slang", entry:"main", name:"nova light confidence"});
+            this.confidencePass.dispatchThreads({previous: this.geom[prev]!, edits: this.editBuffer, count: this.editCount,
+                output: this.historyConfidence.uav, size:[width,height]}, [width,height]);
+        }
         // Grid: camera centered, snapped to whole cells.
         const cell = s.cellSize;
         const origin = [
@@ -366,6 +391,9 @@ export class RestirDI {
     dispose(): void {
         if (this.pipelines) for (const pipeline of Object.values(this.pipelines)) pipeline.dispose();
         this.pipelines = null;
+        this.editBuffer?.dispose(); this.historyConfidence?.dispose(); this.confidencePass?.dispose();
+        this.editBuffer = this.historyConfidence = this.confidencePass = undefined;
+        this.editCount = 0;
         for (const b of [this.params, this.cloudPos, this.cloudCol, this.tris, this.cellCount, this.cellLights, this.table, this.reservoirA, this.reservoirs[0], this.reservoirs[1]]) b?.dispose();
         for (const t of [this.geom[0], this.geom[1], this.geomB, this.diffuse, this.specular]) t?.dispose();
         this.params = this.cloudPos = this.cloudCol = this.tris = this.cellCount = this.cellLights = this.table = this.reservoirA = null;

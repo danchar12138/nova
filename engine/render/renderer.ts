@@ -1712,6 +1712,10 @@ export class Renderer {
             radianceCache: Object.freeze({ route: this.cacheRoute, submitted: this.cacheRan }),
             /** Direct lighting reuse only. For indirect bounce reuse see {@link GraphicsSnapshot.restirGi}. */
             restir: !reference && this.restirDI.ran,
+            /** NRD received an estimate of irradiance change at previous receivers before visibility.
+             * Same light layout, 1–64 changed cloud points and valid history. One R8 texel per render pixel,
+             * allocated on demand. Does not measure rejected weight or shadow motion. */
+            nrdLightConfidence: this.nrdReset === false && !!this.restirDI.confidence,
             /** Independent direct light sampling is bound for non-guide surfaces. Does not count actual edge hits. */
             coverageLightSampling: !reference && this.restirDI.ran && this.shareShading && this.shifts!.length > 1,
             ssr: !reference && this.ssrActive,
@@ -3152,11 +3156,18 @@ export class Renderer {
         }, this.hdr, [this.renderWidth, this.renderHeight], this.frameIndex, defines);
     }
 
+    // Reuse the same receiver history for sampling and denoising, even when integrated
+    // coverage does not request a separate temporal color resolve.
+    private get resetHybridLighting(): boolean {
+        return this.hybridReset || (this.shareShading ? this.history.resetLighting : this.history.reset);
+    }
+
     /** Hybrid mode: ReSTIR DI over the light cloud and the emissive meshes (before the resolve pass reads the result). */
     private runRestir(): void {
         if (!this.hybridLike || !this.hasGeometry || !this.traceActive || !this.restirDI.active) { this.restirDI.ran = false; this.restirDI.reset(); return; }
-        if (this.history.reset) this.restirDI.reset();
+        if (this.resetHybridLighting) this.restirDI.reset();
         this.restirDI.run({
+            nrd: !this.rayReconstruction && !this.ptShowing,
             frame: this.frameBuffer!, instances: this.instanceBuffer!, materials: this.materialBuffer!, lights: this.lightBuffer!, env: this.envBuffer!,
             visibility: this.visibility, dfg: this.dfg, linearClamp: this.linearClamp, tlas: this.accel.tlas,
         }, [this.renderWidth, this.renderHeight], this.camPos as [number, number, number]);
@@ -3164,7 +3175,8 @@ export class Renderer {
 
     /** ReSTIR DI (hybrid mode): candidate budget per receiver, light grid and emissive meshes.
      * @effect 多光源与自发光网格照亮场景，轮廓处按可见表面独立采样并检查遮挡。Light clouds and emissive meshes illuminate separate surfaces at silhouette edges.
-     * Check {@link GraphicsSnapshot.restir} and {@link GraphicsSnapshot.coverageLightSampling}. */
+     * Check {@link GraphicsSnapshot.restir}, {@link GraphicsSnapshot.coverageLightSampling} and
+     * {@link GraphicsSnapshot.nrdLightConfidence} for local lighting response after LightCloud.markDirty(). */
     get restir(): RestirSettings { return this.restirDI.settings; }
 
     /** Bins the local lights into the cluster grid the resolve and forward lighting read (see {@link lightCulling}). */
@@ -3418,11 +3430,11 @@ export class Renderer {
         if (this.ptShowing) { this.hybridReset = true; return; }   // the average of the accumulated frames needs no denoiser
         if (this.rayReconstruction) { this.hybridReset = false; return; }   // the upscale pass denoises
         const w = this.renderWidth, h = this.renderHeight;
-        this.nrdReset = this.hybridReset || (this.shareShading ? this.history.resetLighting : this.history.reset);
+        this.nrdReset = this.resetHybridLighting;
         this.hybridTargets.denoise(this.motion, {
             worldToView: this.hybridView, worldToViewPrev: this.hybridViewPrev, viewToClip: this.hybridProj, viewToClipPrev: this.hybridProjPrev,
             jitter: this.jitter, jitterPrev: this.prevJitter, frameIndex: this.frameIndex, reset: this.nrdReset, frameMs: Math.max(1, time.delta * 1000),
-        }, w, h);
+        }, w, h, this.nrdReset ? undefined : this.restirDI.confidence);
         this.hybridTargets.combine(this.hdr, w, h, { frame: this.frameBuffer!, state: this.exposureState },
             this.shareShading ? {table: this.layers?.table, count: this.shifts!.length, linearClamp: this.linearClamp,
                 haze: this.surfaceHaze ? this.haze!.tableIndex : undefined} : undefined);

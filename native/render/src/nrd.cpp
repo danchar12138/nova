@@ -236,6 +236,7 @@ Result<void> Nrd::denoise(nvrhi::ICommandList* cmd, const NrdFrame& in) {
     common.frameIndex = in.frameIndex;
     common.accumulationMode = reset ? nrd::AccumulationMode::CLEAR_AND_RESTART : nrd::AccumulationMode::CONTINUE;
     common.isMotionVectorInWorldSpace = false;
+    common.isHistoryConfidenceAvailable = in.confidence != nullptr;
     if (nrd::Result r = nrd::SetCommonSettings(*d.instance, common); r != nrd::Result::SUCCESS) {
         return makeError(err::RENDER_4, std::format("nrd::SetCommonSettings failed ({})", static_cast<int>(r)));
     }
@@ -275,6 +276,9 @@ Result<void> Nrd::denoise(nvrhi::ICommandList* cmd, const NrdFrame& in) {
                 return in.penumbra;
             case T::OUT_SHADOW_TRANSLUCENCY:
                 return in.shadow;
+            case T::IN_DIFF_CONFIDENCE:
+            case T::IN_SPEC_CONFIDENCE:
+                return in.confidence;
             case T::IN_MV: return in.motion;
             case T::IN_NORMAL_ROUGHNESS: return in.normalRoughness;
             case T::IN_VIEWZ: return in.viewZ;
@@ -285,6 +289,8 @@ Result<void> Nrd::denoise(nvrhi::ICommandList* cmd, const NrdFrame& in) {
             default: return nullptr;
         }
     };
+    if (in.confidence)
+        cmd->setTextureState(in.confidence, nvrhi::AllSubresources, nvrhi::ResourceStates::ShaderResource);
     for (nvrhi::ITexture* t : {in.motion, in.normalRoughness, in.viewZ, in.diffuseIn, in.specularIn}) cmd->setTextureState(t, nvrhi::AllSubresources, nvrhi::ResourceStates::ShaderResource);
     for (nvrhi::ITexture* t : {in.diffuseOut, in.specularOut}) cmd->setTextureState(t, nvrhi::AllSubresources, nvrhi::ResourceStates::UnorderedAccess);
     cmd->commitBarriers();

@@ -272,8 +272,11 @@ void Upscaling::registerWith(gpu::Gpu& gpu) {
         // textures: motion, normal+roughness, view z, diffuse in, specular in, diffuse out, specular out, optional
         // penumbra and shadow history. values: width, height, frame index, reset, frame ms, jitter (2), previous jitter
         // (2), world->view, previous world->view, view->clip, previous view->clip, optional world direction to the sun.
-        const bool sigma = call.textures.size() == 9;
-        if (!call.values || call.values->size() < (sigma ? 76u : 73u) || (!sigma && call.textures.size() != 7) ||
+        // Optional trailing confidence applies to both lobes in previous-frame coordinates.
+        const auto count = call.textures.size();
+        const bool confidence = count == 8 || count == 10;
+        const bool sigma = count == 9 || count == 10;
+        if (!call.values || call.values->size() < (sigma ? 76u : 73u) || (count < 7 || count > 10) ||
             std::any_of(call.textures.begin(), call.textures.end(), [](const auto& t) { return !t; })) {
             return report("nrd", call, makeError(err::RENDER_4, "incomplete denoiser inputs"));
         }
@@ -300,6 +303,8 @@ void Upscaling::registerWith(gpu::Gpu& gpu) {
         in.specularIn = call.textures[4];
         in.diffuseOut = call.textures[5];
         in.specularOut = call.textures[6];
+        if (confidence)
+            in.confidence = call.textures.back();
         if (sigma) {
             in.penumbra = call.textures[7];
             in.shadow = call.textures[8];

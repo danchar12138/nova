@@ -136,7 +136,7 @@ export class HybridTargets {
     }
 
     /** Runs NRD over the signals the resolve pass wrote. */
-    denoise(motion: GpuTexture, cam: HybridCamera, width: number, height: number): void {
+    denoise(motion: GpuTexture, cam: HybridCamera, width: number, height: number, confidence?: GpuTexture): void {
         const v = this.values;
         v[0] = width; v[1] = height; v[2] = cam.frameIndex; v[3] = cam.reset ? 1 : 0; v[4] = cam.frameMs;
         v[5] = cam.jitter[0]; v[6] = cam.jitter[1]; v[7] = cam.jitterPrev[0]; v[8] = cam.jitterPrev[1];
@@ -160,6 +160,7 @@ export class HybridTargets {
             textures.push(this.penumbra, this.shadow);
             for (let i = 0; i < 3; i++) v[73 + i] = this.sunDirection[i]!;
         }
+        if (confidence) textures.push(confidence);
         nativePass("nrd.denoise", textures, v);
     }
 

@@ -22,6 +22,7 @@ struct NrdFrame {
     nvrhi::ITexture* specularIn = nullptr;       // rgba16f: demodulated specular radiance, w normalised hit distance
     nvrhi::ITexture* diffuseOut = nullptr;       // same layout as the inputs
     nvrhi::ITexture* specularOut = nullptr;
+    nvrhi::ITexture* confidence = nullptr;
     nvrhi::ITexture* penumbra = nullptr;
     nvrhi::ITexture* shadow = nullptr;
     float toSun[3] = {};

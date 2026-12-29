@@ -2098,3 +2098,39 @@ it("exact graphics > light grid preserves point energy across candidate and mask
         }
     } finally { r.dispose(); }
 });
+
+it("exact graphics > light grid rejects obsolete denoiser history at the previous receiver", async () => {
+    const r=view(), scene=new Scene(), camera=new PerspectiveCamera(60,1,.01,100);
+    r.mode="hybrid"; r.antialiasing={coverage:SpatialResolve.rotated4()};
+    r.rayTracedGi=r.rayTracedShadows=r.rayTracedReflections=r.ssr.enabled=false;
+    const wall=new Mesh(new PlaneGeometry(8,8),new MeshStandardMaterial({roughness:1,color:0xffffff}));
+    wall.position.z=-3;
+    const lights=new LightCloud(3,{range:2});
+    lights.set(0,0,0,-2,4,0,0).set(1,.2,0,-2,0,.2,0).set(2,-.2,0,-2,0,.2,0);
+    scene.add(wall,lights);
+    const k=3*(15*32+16);
+    try {
+        for (let i=0;i<32;i++) r.render(scene,camera);
+        const before=(await linearSceneRgb(r))[k]!;
+        expect(before).toBeGreaterThan(.1);
+        expect(r.graphicsSnapshot()!.nrdLightConfidence).toBe(false);
+        lights.set(0,8,0,-2,4,0,0).markDirty();
+        r.render(scene,camera);
+        expect(r.graphicsSnapshot()!.nrdLightConfidence).toBe(true);
+        const after=(await linearSceneRgb(r))[k]!;
+        if (after > .65*before) throw new Error(JSON.stringify({before,after}));
+        lights.markDirty(); r.render(scene,camera);
+        expect(r.graphicsSnapshot()!.nrdLightConfidence).toBe(false);
+        lights.set(0,0,0,-2,4,0,0).markDirty();
+        r.resetTemporal(); r.render(scene,camera);
+        expect(r.graphicsSnapshot()!.nrdLightConfidence).toBe(false);
+        const batch=new LightCloud(65,{range:2});
+        scene.add(batch);
+        r.render(scene,camera);
+        for (const count of [64,65]) {
+            for (let i=0;i<count;i++) batch.set(i,0,0,-2,0,count*.0001,0);
+            batch.markDirty(); r.render(scene,camera);
+            expect(r.graphicsSnapshot()!.nrdLightConfidence).toBe(count===64);
+        }
+    } finally { r.dispose(); }
+});
