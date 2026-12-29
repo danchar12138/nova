@@ -1542,6 +1542,7 @@ export class Renderer {
             // Counts of material table entries, including culled/ray-only entries. No claim of pixel coverage.
             specularAAMaterials: this.resources.specularAAMaterials,
             normalVarianceMaterials: this.resources.normalVarianceMaterials,
+            /** Unique bound normal statistics (bytes). RG8 for automatic RGBA8 mips, RGBA8 for trilinear BC5, both from mip 1. */
             normalDirectionBytes: this.resources.normalDirectionBytes,
             /** GPU positions written for CPU mesh motion, including initialization. */
             positionHistoryVertices,

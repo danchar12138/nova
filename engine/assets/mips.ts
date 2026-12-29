@@ -65,3 +65,8 @@ export function buildNormalFootprint(source: Uint8Array, width: number, height: 
     const boundary = width * height * 4 + (bytes.length - width * height * 4) / 3 * 2;
     return { rgba: bytes.subarray(0,boundary), directions: bytes.subarray(boundary) };
 }
+
+/** @internal BC5 has no free alpha. Return direction RG and RMS B starting at mip one. */
+export function bc5Footprint(source: Uint8Array, width: number, height: number): Uint8Array {
+    return new Uint8Array(native.imageMipChain(source, width, height, "bc5-tensor"));
+}

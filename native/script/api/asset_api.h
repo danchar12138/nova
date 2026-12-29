@@ -64,7 +64,9 @@ Result<ImageData> imageDecode(const std::string& path);
 Result<CookedImage> imageCook(const std::string& path, const std::string& use, bool srgb, const std::string& format);
 
 // @fn
-/// Full uncompressed RGBA8 mip chain including the original level. Filter is linear, srgb or normal.
+/// RGBA8 level zero to a full linear, srgb or normal chain. Linear/normal -rms writes tangent RMS to alpha,
+/// -tensor also appends RG8 direction levels from mip one. bc5-tensor takes BC5 level zero instead and
+/// returns RGBA8 from mip one (direction RG, RMS B, reserved A), without replacing the source mips.
 Result<std::vector<uint8_t>> imageMipChain(std::span<const uint8_t> rgba, uint32_t width, uint32_t height, const std::string& filter);
 
 // @fn

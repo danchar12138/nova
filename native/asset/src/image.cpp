@@ -6,6 +6,8 @@
 #include <format>
 #include <fstream>
 
+#include "nova/asset/bcn.h"
+
 #define STB_IMAGE_STATIC
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_WINDOWS_UTF8
@@ -156,7 +158,8 @@ void reduceLevel(const uint8_t* src, uint32_t sw, uint32_t sh, uint8_t* dst, uin
 }
 
 std::vector<uint8_t> buildChain(const uint8_t* rgba, uint32_t width, uint32_t height, bool srgb, bool normal,
-                                uint32_t* levelCount, bool variance = false, bool directional = false) {
+                                uint32_t* levelCount, bool variance = false, bool directional = false,
+                                bool bc5 = false) {
     const uint32_t levels = mipLevelCount(width, height);
     if (levelCount) *levelCount = levels;
     size_t total = 0;
@@ -165,7 +168,12 @@ std::vector<uint8_t> buildChain(const uint8_t* rgba, uint32_t width, uint32_t he
     std::vector<uint8_t> out(total + extra);
     auto* directions = extra ? out.data() + total : nullptr;
     const uint8_t* previous = nullptr;
-    std::copy_n(rgba, size_t(width) * height * 4, out.begin());
+    if (bc5) {
+        // Only tangent XY enters the covariance. Decode directly into the chain's first level.
+        bcDecodeLevel(BcFormat::Bc5, rgba, width, height, out.data());
+    } else {
+        std::copy_n(rgba, size_t(width) * height * 4, out.begin());
+    }
     if (variance)
         for (size_t i = 3; i < size_t(width) * height * 4; i += 4) out[i] = 0;
     uint8_t* src = out.data();
@@ -324,6 +332,22 @@ std::vector<uint8_t> buildCutoutMipChainRgba8(const uint8_t* rgba, uint32_t widt
 
 std::vector<uint8_t> buildMipChainRgba8(const uint8_t* rgba, uint32_t width, uint32_t height, bool srgb, uint32_t* levelCount) {
     return buildChain(rgba, width, height, srgb, false, levelCount);
+}
+
+std::vector<uint8_t> buildBc5Footprint(const uint8_t* blocks, uint32_t width, uint32_t height) {
+    auto tensor = buildChain(blocks, width, height, false, false, nullptr, true, true, true);
+    const size_t base = size_t(width) * height * 4;
+    const size_t count = (tensor.size() - base) / 6;
+    const auto* directions = tensor.data() + base + count * 4;
+    // Compact over the discarded base level. All unread mip data lies ahead of the write cursor.
+    for (size_t i = 0; i < count; ++i) {
+        tensor[i * 4] = directions[i * 2];
+        tensor[i * 4 + 1] = directions[i * 2 + 1];
+        tensor[i * 4 + 2] = tensor[base + i * 4 + 3];
+        tensor[i * 4 + 3] = 0;
+    }
+    tensor.resize(count * 4);
+    return tensor;
 }
 
 std::vector<uint8_t> buildNormalFootprint(const uint8_t* rgba, uint32_t width, uint32_t height, bool normalize,

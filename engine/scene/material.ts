@@ -158,7 +158,9 @@ export class MeshStandardMaterial extends Material {
     /** Filter primary raster highlights (base and coat) using curvature and approximate normal variance by default.
      * Automatic linear RGBA8 normal mips use private RMS alpha and an RG8 direction sample from mip 1 for direct highlights. See {@link buildNormalFootprint}.
      * For aliasing of geometry visible inside a mirror, see {@link Renderer.reflectionSamples}.
-     * Sharing with color may allocate a second image. {@link GraphicsSnapshot.normalDirectionBytes} counts unique RG8 payload bytes in the material table.
+     * Trilinear BC5 normals keep their compressed mips. Direction and RMS from decoded level zero use a separate
+     * half-size RGBA8 chain (about 1.33 bytes per source pixel). Minification is estimated from the minor UV axis.
+     * {@link GraphicsSnapshot.normalDirectionBytes} counts bound auxiliary bytes, excluding cached unused images.
      * Other inputs get curvature only. Ray hits keep authored values. Set false for raw shading, then mark needsUpdate.
      * Check {@link Renderer.sceneSnapshot} or {@link ctl.scene.render} per mesh and {@link GraphicsSnapshot.normalVarianceMaterials} totals.
      * @effect 减少视角移动时曲面和法线贴图引起的高光闪烁，稳定金属表面与清漆层的反光。Reduce specular shimmer and aliasing from normal maps and curved surfaces as the camera moves, including clear coat highlights. */
@@ -323,7 +325,9 @@ export class OpenPBRMaterial extends Material {
     /** Filter primary raster highlights (base and coat) using curvature and approximate normal variance by default.
      * Automatic linear RGBA8 normal mips use private RMS alpha and an RG8 direction sample from mip 1 for direct highlights. See {@link buildNormalFootprint}.
      * For aliasing of geometry visible inside a mirror, see {@link Renderer.reflectionSamples}.
-     * Sharing with color may allocate a second image. {@link GraphicsSnapshot.normalDirectionBytes} counts unique RG8 payload bytes in the material table.
+     * Trilinear BC5 normals keep their compressed mips. Direction and RMS from decoded level zero use a separate
+     * half-size RGBA8 chain (about 1.33 bytes per source pixel). Minification is estimated from the minor UV axis.
+     * {@link GraphicsSnapshot.normalDirectionBytes} counts bound auxiliary bytes, excluding cached unused images.
      * Other inputs get curvature only. Ray hits keep authored values. Set false for raw shading, then mark needsUpdate.
      * Check {@link Renderer.sceneSnapshot} or {@link ctl.scene.render} per mesh and {@link GraphicsSnapshot.normalVarianceMaterials} totals.
      * @effect 减少视角移动时曲面和法线贴图引起的高光闪烁，稳定金属表面与清漆层的反光。Reduce specular shimmer and aliasing from normal maps and curved surfaces as the camera moves, including clear coat highlights. */

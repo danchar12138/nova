@@ -5,7 +5,7 @@ import {
 } from "../gpu";
 import { renderConfig } from "../app";
 import type { BakedGeometry } from "../assets/gltf";
-import { buildMipChainRgba8, buildNormalFootprint, cutoutOptions } from "../assets/mips";
+import { bc5Footprint, buildMipChainRgba8, buildNormalFootprint, cutoutOptions } from "../assets/mips";
 import { NovaError } from "../errors";
 import { packFiniteHalf } from "../math/half";
 import { Matrix4, type Sphere } from "../math";
@@ -742,10 +742,11 @@ export interface DepthDraws {
     visibleFirst?: number;
 }
 
-// Two bits per normal slot in extensionViews.w. Authored mips, GPU and compressed sources retain their own data.
+// Two bits per normal slot. Mode 3 keeps BC5 samples intact and reads RMS from the direction view.
 function normalFootprintMode(t: Texture | null | undefined): number {
-    if (!t?.data || t.gpuSource || isVirtualTexture(t) || t.format !== "rgba8" || t.colorSpace !== "linear" ||
-        !t.generateMipmaps || t.mipLevels !== 1 || Math.max(t.width, t.height) <= 1 || typeof t.mipContent !== "string") return 0;
+    if (!t?.data || t.gpuSource || isVirtualTexture(t) || t.colorSpace !== "linear") return 0;
+    if (t.format === "bc5" && t.mipLevels > 1 && t.minFilter === "linear" && t.magFilter === "linear" && t.mipFilter === "linear") return 3;
+    if (t.format !== "rgba8" || !t.generateMipmaps || t.mipLevels !== 1 || Math.max(t.width, t.height) <= 1 || typeof t.mipContent !== "string") return 0;
     return t.magFilter === "linear" ? 2 : 1;
 }
 
@@ -766,7 +767,7 @@ export class GpuSceneResources extends GpuGeometryCache {
     specularAAMaterials = 0;
     /** Entries binding a normal variance mip chain on the base or coat. */
     normalVarianceMaterials = 0;
-    /** Unique RG8 direction payload in this table, excluding device alignment and cached unused images. */
+    /** Unique direction and auxiliary variance payload in this table, excluding device alignment and cached unused images. */
     normalDirectionBytes = 0;
     private readonly boundDirections = new Set<number>();
     private readonly textures = new Map<number, { gpu: GpuTexture; direction?: GpuTexture; directionBytes: number; version: number }>();
@@ -885,9 +886,11 @@ export class GpuSceneResources extends GpuGeometryCache {
         }
         if (!t.data) return null;
         // Texture IDs are positive. Keep normal-only alpha private when other slots use this image.
-        const key = normalVariance ? ~t.id : t.id;
+        const key = normalVariance && t.format !== "bc5" ? ~t.id : t.id;
         const existing = this.textures.get(key);
-        if (existing && existing.version === t.version) return existing.gpu;
+        // Attaching statistics to an existing BC5 image must not retire its scene or project bindings.
+        const shared = existing?.version === t.version ? existing.gpu : undefined;
+        if (shared && (!normalVariance || existing?.direction)) return shared;
         const maxLevels = Math.floor(Math.log2(Math.max(t.width, t.height))) + 1;
         if (!Number.isInteger(t.width) || !Number.isInteger(t.height) || t.width < 1 || t.height < 1 ||
             !Number.isInteger(t.mipLevels) || t.mipLevels < 1 || t.mipLevels > maxLevels) {
@@ -905,7 +908,7 @@ export class GpuSceneResources extends GpuGeometryCache {
             throw new NovaError("NV-ASSET-0001", `texture ${t.name || t.source || t.id}: normal mip generation requires linear colorSpace`);
         }
         const filter = t.mipContent === "normal" ? "normal" : t.colorSpace;
-        const footprint = normalVariance ? buildNormalFootprint(source, t.width, t.height, filter === "normal") : undefined;
+        const footprint = normalVariance && t.format === "rgba8" ? buildNormalFootprint(source, t.width, t.height, filter === "normal") : undefined;
         const bytes = footprint?.rgba ?? (generate ? buildMipChainRgba8(source, t.width, t.height, filter, cutoutOptions(t)) : source);
         // Validate all levels before replacing a live texture, including partial 4x4 BC blocks.
         const offsets = [0];
@@ -917,39 +920,45 @@ export class GpuSceneResources extends GpuGeometryCache {
             w = Math.max(1, w >> 1);
             h = Math.max(1, h >> 1);
         }
-        const gpu = createTexture({
+        const packed = normalVariance && t.format === "bc5" ? bc5Footprint(source, t.width, t.height) : undefined;
+        const stats = packed ?? footprint?.directions;
+        const gpu = shared ?? createTexture({
             width: t.width, height: t.height, format, mipLevels: levels, usage: TextureUsage.Sampled | TextureUsage.CopyDst,
             name: t.name || t.source || `texture#${t.id}`,
         });
-        let direction: GpuTexture | undefined;
+        let direction: GpuTexture | undefined, directionBytes = 0;
         try {
-            for (let mip = 0; mip < levels; ++mip) gpu.write(bytes.subarray(offsets[mip], offsets[mip + 1]), { mip });
-            if (footprint) {
+            if (!shared) for (let mip = 0; mip < levels; ++mip) gpu.write(bytes.subarray(offsets[mip], offsets[mip + 1]), { mip });
+            if (stats) {
                 direction = createTexture({
                     width: Math.max(1, t.width >> 1), height: Math.max(1, t.height >> 1),
-                    format: "rg8unorm", mipLevels: levels - 1, usage: TextureUsage.Sampled | TextureUsage.CopyDst,
+                    format: packed ? "rgba8unorm" : "rg8unorm", mipLevels: levels - 1, usage: TextureUsage.Sampled | TextureUsage.CopyDst,
                     name: `normal directions #${t.id}`,
                 });
                 if (direction.srvIndex >= 0xffffff) throw new NovaError("NV-RENDER-0001", "normal direction view exceeds 24 bits");
+                let begin = 0, width = t.width, height = t.height;
                 for (let mip = 1; mip < levels; ++mip) {
-                    const begin = (offsets[mip]! - offsets[1]!) / 2, end = (offsets[mip + 1]! - offsets[1]!) / 2;
-                    direction.write(footprint.directions.subarray(begin, end), { mip: mip - 1 });
+                    width = Math.max(1, width >> 1); height = Math.max(1, height >> 1);
+                    const end = begin + width * height * (packed ? 4 : 2);
+                    direction.write(stats.subarray(begin, end), { mip: mip - 1 });
+                    begin = end;
                 }
+                directionBytes = begin;
             }
         } catch (error) {
             direction?.dispose();
-            gpu.dispose();
+            if (!shared) gpu.dispose();
             throw error;
         }
-        existing?.gpu.dispose();
+        if (!shared) existing?.gpu.dispose();
         existing?.direction?.dispose();
-        this.textures.set(key, { gpu, direction, directionBytes: footprint?.directions.byteLength ?? 0, version: t.version });
+        this.textures.set(key, { gpu, direction, directionBytes, version: t.version });
         return gpu;
     }
 
     // Upper 24 bits of both normal records hold a one-based direction SRV. Low byte is modes or UV channel.
     private directionWord(t: Texture): number {
-        const entry = this.textures.get(~t.id)!;
+        const entry = this.textures.get(t.format === "bc5" ? t.id : ~t.id)!;
         if (!this.boundDirections.has(t.id)) {
             this.boundDirections.add(t.id);
             this.normalDirectionBytes += entry.directionBytes;

@@ -963,7 +963,9 @@ export interface Native {
    */
   imageCook(path: string, use: string, srgb: boolean, format: string): CookedImage;
   /**
-   * Full uncompressed RGBA8 mip chain including the original level. Filter is linear, srgb or normal.
+   * RGBA8 level zero to a full linear, srgb or normal chain. Linear/normal -rms writes tangent RMS to alpha,
+   * -tensor also appends RG8 direction levels from mip one. bc5-tensor takes BC5 level zero instead and
+   * returns RGBA8 from mip one (direction RG, RMS B, reserved A), without replacing the source mips.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   imageMipChain(rgba: ArrayBufferView | ArrayBuffer, width: number, height: number, filter: string): ArrayBuffer;

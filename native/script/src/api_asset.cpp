@@ -8,6 +8,7 @@
 
 #include "../api/asset_api.h"
 #include "host_internal.h"
+#include "nova/asset/bcn.h"
 #include "nova/asset/cook.h"
 #include "nova/asset/image.h"
 #include "nova/asset/texture_cook.h"
@@ -345,6 +346,13 @@ Result<CookedImage> imageCook(const std::string& path, const std::string& use, b
 }
 
 Result<std::vector<uint8_t>> imageMipChain(std::span<const uint8_t> rgba, uint32_t width, uint32_t height, const std::string& filter) {
+    if (filter == "bc5-tensor") {
+        constexpr auto format = asset::BcFormat::Bc5;
+        if (!width || !height || width > 16384 || height > 16384 ||
+            asset::bcLevelBytes(format, width, height) > rgba.size())
+            return makeError(err::ASSET_1, "imageMipChain: expected one complete BC5 level within 16384 per axis");
+        return asset::buildBc5Footprint(rgba.data(), width, height);
+    }
     if (width == 0 || height == 0 || size_t(width) * height > rgba.size() / 4)
         return makeError(err::ASSET_1, "imageMipChain: expected one nonempty RGBA8 level");
     if (filter == "normal-tensor" || filter == "linear-tensor")
@@ -353,8 +361,9 @@ Result<std::vector<uint8_t>> imageMipChain(std::span<const uint8_t> rgba, uint32
         return asset::buildNormalFootprint(rgba.data(), width, height, filter == "normal-rms");
     if (filter == "normal") return asset::buildMipChainNormalRgba8(rgba.data(), width, height, nullptr);
     if (filter != "srgb" && filter != "linear")
-        return makeError(err::ASSET_1,
-                         "imageMipChain: expected linear, srgb, normal or a linear/normal RMS or tensor filter");
+        return makeError(
+            err::ASSET_1,
+            "imageMipChain: expected linear, srgb, normal, bc5-tensor or a linear/normal RMS or tensor filter");
     return asset::buildMipChainRgba8(rgba.data(), width, height, filter == "srgb", nullptr);
 }
 

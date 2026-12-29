@@ -91,12 +91,26 @@ float mapFootprint(MaterialData m, float4 uv, float4 dx, float4 dy, float3 t, fl
                    float2 scale, float rms, uint mode, out float4 axis)
 {
     axis = 0;
-    float variance = normalMapVariance(mode, rms);
     uint view = m.extensionViews.w >> 8u;
-    if (variance <= 0.0 || view == 0u) return 0;
-    float2 rg = texture2D(view - 1u).SampleGrad(samplerState(m.sampler[kTexNormal]),
-        matSlotUv(m, kTexNormal, uv), matSlotDuv(m, kTexNormal, dx), matSlotDuv(m, kTexNormal, dy)).rg;
-    float2 q = (rg * 255.0 - 128.0) / 127.0;
+    if (mode == 0u || view == 0u || (mode != 3u && rms <= 0.0)) return 0;
+    float2 gx = matSlotDuv(m, kTexNormal, dx), gy = matSlotDuv(m, kTexNormal, dy);
+    float4 stats = texture2D(view - 1u).SampleGrad(samplerState(m.sampler[kTexNormal]),
+        matSlotUv(m, kTexNormal, uv), gx, gy);
+    if (mode == 3u)
+    {
+        // BC5 stores only XY. The auxiliary view begins at mip one, so fade
+        // its RMS to zero across the transition to resolved texels. Use the
+        // minor footprint axis to avoid blurring oblique anisotropic samples.
+        uint w, h;
+        texture2D(m.tex[kTexNormal]).GetDimensions(w, h);
+        float2 x = gx * float2(w, h), y = gy * float2(w, h);
+        float a = dot(x, x), b = dot(y, y), c = dot(x, y);
+        float minor2 = 0.5 * (a + b - length(float2(a - b, 2.0 * c)));
+        rms = stats.b * saturate(0.5 * log2(max(1.0, minor2)));
+    }
+    float variance = normalMapVariance(mode == 3u ? 2u : mode, rms);
+    if (variance <= 0.0) return 0;
+    float2 q = (stats.rg * 255.0 - 128.0) / 127.0;
     // Suppress accidental orientation in small samples of isotropic noise.
     q *= smoothstep(0.25, 0.8, length(q)) / max(1.0, length(q));
     float xx = (1 + q.x) * scale.x * scale.x;

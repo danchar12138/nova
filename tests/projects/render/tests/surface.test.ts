@@ -1,4 +1,4 @@
-import { DataTexture, PlaneGeometry, MeshPhysicalMaterial, DirectionalLight, Bloom, Mesh, SphereGeometry, MeshStandardMaterial, Renderer, Scene, createComputePipeline, TextureUsage, RenderSurface, SpatialResolve, display, viewRelative, Vector3, PerspectiveCamera, Group, WorldPages, MeshBasicMaterial, WorldPartition } from "nova";
+import { compressTexture, GpuSceneResources, DataTexture, PlaneGeometry, MeshPhysicalMaterial, DirectionalLight, Bloom, Mesh, SphereGeometry, MeshStandardMaterial, Renderer, Scene, createComputePipeline, TextureUsage, RenderSurface, SpatialResolve, display, viewRelative, Vector3, PerspectiveCamera, Group, WorldPages, MeshBasicMaterial, WorldPartition } from "nova";
 import { expect, it } from "nova/test";
 
 it("standalone stages > custom path > per-view spatial, temporal, resize, fit and invalid input", async () => {
@@ -341,4 +341,84 @@ it("standalone stages > moving glossy curvature retains energy against an integr
         expect(error(forward.sums)).toBeLessThan(.25);
         expect(Math.abs(forward.peak/spatial.peak-1)).toBeLessThan(.05);
     } finally { r.dispose(); }
+});
+
+it("standalone stages > specular footprint preserves filtered highlights after BC5 compression", async () => {
+    const r = new Renderer({width:64,height:64,present:false,upscaler:"off"});
+    const scene = new Scene(), camera = new PerspectiveCamera(50,1,.1,50);
+    const pixels = new Uint8Array(128*128*4);
+    for (let i=0;i<pixels.length;i+=4) pixels.set([(i&4) ? 155 : 100,128,252,255],i);
+    const raw = new DataTexture(pixels,128,128);
+    raw.mipContent="normal";
+    const packed = compressTexture(new DataTexture(pixels.slice(),128,128),{format:"bc5"});
+    expect(packed.format).toBe("bc5");
+    const m = new MeshPhysicalMaterial({roughness:.06,normalMap:raw});
+    camera.position.z=6; scene.add(new Mesh(new PlaneGeometry(2,2),m));
+    r.mode="raster"; r.antialiasing="none"; r.debugView="roughness"; r.autoExposure=false;
+    async function sample() {
+        m.needsUpdate=true; r.render(scene,camera);
+        return (await r.sceneColor.readFloats("rgb")).pixels[3*(32*64+32)]!;
+    }
+    try {
+        const distant=await sample();
+        m.normalMap=packed;
+        const filtered=await sample();
+        console.log(JSON.stringify({bc5Footprint:[distant,filtered]}));
+        expect(distant).toBeGreaterThan(.2);
+        expect(filtered).toBeCloseTo(distant,2);
+        expect(r.graphicsSnapshot()!.normalVarianceMaterials).toBe(1);
+        expect(r.graphicsSnapshot()!.normalDirectionBytes).toBe(4*(128*128-1)/3);
+        m.clearcoatNormalMap=packed; m.clearcoat=1;
+        await sample();
+        expect(r.graphicsSnapshot()!.normalDirectionBytes).toBe(4*(128*128-1)/3);
+        m.specularAA=false; expect(await sample()).toBeCloseTo(.06,3);
+        expect(r.graphicsSnapshot()!.normalDirectionBytes).toBe(0);
+        m.specularAA=true; camera.position.z=.25;
+        expect(await sample()).toBeCloseTo(.06,3);
+        m.specularAA=true; camera.position.z=.25;
+        expect(await sample()).toBeCloseTo(.06,3);
+        camera.position.z=6; r.debugView="";
+        const sun = new DirectionalLight(0xffffff,.1); scene.add(sun);
+        m.metalness=1; m.clearcoatRoughness=.06;
+        for (const transparent of [false,true]) for (const coat of [false,true]) {
+            m.transparent=transparent; m.clearcoat=coat ? 1 : 0;
+            m.normalMap=coat ? null : packed; m.clearcoatNormalMap=coat ? packed : null;
+            if (coat) { m.metalness=0; m.roughness=.8; } else { m.metalness=1; m.roughness=.06; }
+            sun.position.set(0,0,1);
+            m.specularAA=false; const peak=await sample();
+            m.specularAA=true; const filteredPeak=await sample();
+            sun.position.set(.14,0,1); const along=await sample();
+            sun.position.set(0,.14,1); const across=await sample();
+            console.log(JSON.stringify({bc5Light:[transparent,coat,peak,filteredPeak,along,across]}));
+            expect(filteredPeak).toBeGreaterThan(0);
+            expect(peak).toBeGreaterThan(filteredPeak);
+            m.normalMap=coat ? null : raw; m.clearcoatNormalMap=coat ? raw : null;
+            sun.position.set(0,0,1); const reference=await sample();
+            console.log(JSON.stringify({bc5Reference:reference}));
+            expect(Math.abs(filteredPeak-reference)).toBeLessThan(.05*reference);
+            expect(along).toBeGreaterThan(across);
+        }
+    } finally { r.dispose(); }
+});
+
+it("standalone stages > specular footprint shares original BC5 images and updates auxiliary mips", () => {
+    const resources = new GpuSceneResources();
+    const tex = compressTexture(new DataTexture(new Uint8Array(12*8*4).fill(128),12,8),{format:"bc5"});
+    const material = new MeshPhysicalMaterial({normalMap:tex,clearcoatNormalMap:tex,clearcoat:1});
+    try {
+        const image = resources.getTexture(tex)!;
+        resources.uploadMaterials([material]);
+        expect(resources.getTexture(tex)===image).toBe(true);
+        expect(image.disposed).toBe(false);
+        expect(resources.normalDirectionBytes).toBe(4*(6*4+3*2+1));
+        material.specularAA=false; resources.uploadMaterials([material]);
+        expect(resources.normalDirectionBytes).toBe(0);
+        expect(resources.getTexture(tex)===image).toBe(true);
+        material.specularAA=true; tex.needsUpdate=true;
+        resources.uploadMaterials([material]);
+        expect(image.disposed).toBe(true);
+        expect(resources.normalDirectionBytes).toBe(4*(6*4+3*2+1));
+        tex.mipFilter="nearest"; tex.needsUpdate=true; resources.uploadMaterials([material]);
+        expect(resources.normalDirectionBytes).toBe(0);
+    } finally { resources.dispose(); }
 });

@@ -45,6 +45,9 @@ std::vector<uint8_t> buildMipChainNormalRgba8(const uint8_t* rgba, uint32_t widt
 std::vector<uint8_t> buildNormalFootprint(const uint8_t* rgba, uint32_t width, uint32_t height, bool normalize,
                                           bool directional = false);
 
+/// BC5 level zero to RGBA8 auxiliary levels starting at mip one. RG direction, B tangent RMS, A reserved.
+std::vector<uint8_t> buildBc5Footprint(const uint8_t* blocks, uint32_t width, uint32_t height);
+
 /// Number of levels of a full chain for the given size.
 uint32_t mipLevelCount(uint32_t width, uint32_t height);
 
