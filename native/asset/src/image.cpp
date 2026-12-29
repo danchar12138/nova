@@ -7,6 +7,7 @@
 #include <fstream>
 
 #include "nova/asset/bcn.h"
+#include "nova/core/tasks.h"
 
 #define STB_IMAGE_STATIC
 #define STB_IMAGE_IMPLEMENTATION
@@ -92,11 +93,11 @@ Footprint footprint(uint32_t n, uint32_t i) {
 
 template <bool Normal, bool Srgb, bool Variance = false>
 void reduceLevel(const uint8_t* src, uint32_t sw, uint32_t sh, uint8_t* dst, uint32_t dw, uint32_t dh,
-                 const uint8_t* previous = nullptr, uint8_t* directions = nullptr) {
+                 const uint8_t* previous = nullptr, uint8_t* directions = nullptr, uint32_t firstRow = 0) {
     const auto& table = srgbTable();
     const double total = double(sw % 2 ? sw : 2) * (sh % 2 ? sh : 2);
     for (uint32_t y = 0; y < dh; ++y) {
-        const auto fy = footprint(sh, y);
+        const auto fy = footprint(sh, firstRow + y);
         for (uint32_t x = 0; x < dw; ++x) {
             const auto fx = footprint(sw, x);
             double sum[6]{};
@@ -157,37 +158,61 @@ void reduceLevel(const uint8_t* src, uint32_t sw, uint32_t sh, uint8_t* dst, uin
     }
 }
 
+// Each job owns complete output rows. Wait between levels so the next reduction
+// sees all child moments, including the shared last row of an odd-sized box.
+template <class Work>
+void runRows(TaskSystem* tasks, uint32_t rows, uint32_t columns, const Work& work) {
+    const uint32_t grain = std::max(1u, 16384u / columns);
+    if (tasks && rows > grain)
+        tasks->parallelFor(rows, grain, work);
+    else
+        work(0, rows);
+}
+
+template <bool Normal, bool Srgb, bool Variance = false>
+void reduceRows(TaskSystem* tasks, const uint8_t* src, uint32_t width, uint32_t height, uint8_t* dst, uint32_t dw,
+                uint32_t dh, const uint8_t* previous = nullptr, uint8_t* directions = nullptr) {
+    runRows(tasks, dh, dw, [&](uint32_t begin, uint32_t end) {
+        const size_t from = size_t(begin) * 2 * width, to = size_t(begin) * dw;
+        reduceLevel<Normal, Srgb, Variance>(src + from * 4, width, height, dst + to * 4, dw, end - begin,
+                                            previous ? previous + from * 2 : nullptr,
+                                            directions ? directions + to * 2 : nullptr, begin);
+    });
+}
+
 std::vector<uint8_t> buildChain(const uint8_t* rgba, uint32_t width, uint32_t height, bool srgb, bool normal,
                                 uint32_t* levelCount, bool variance = false, bool directional = false,
-                                bool bc5 = false) {
+                                TaskSystem* tasks = nullptr) {
     const uint32_t levels = mipLevelCount(width, height);
-    if (levelCount) *levelCount = levels;
+    if (levelCount)
+        *levelCount = levels;
     size_t total = 0;
-    for (uint32_t w = width, h = height, i = 0; i < levels; ++i, w = std::max(1u, w >> 1), h = std::max(1u, h >> 1)) total += size_t(w) * h * 4;
+    for (uint32_t w = width, h = height, i = 0; i < levels; ++i, w = std::max(1u, w >> 1), h = std::max(1u, h >> 1))
+        total += size_t(w) * h * 4;
     const size_t extra = directional ? (total - size_t(width) * height * 4) / 2 : 0;
     std::vector<uint8_t> out(total + extra);
     auto* directions = extra ? out.data() + total : nullptr;
     const uint8_t* previous = nullptr;
-    if (bc5) {
-        // Only tangent XY enters the covariance. Decode directly into the chain's first level.
-        bcDecodeLevel(BcFormat::Bc5, rgba, width, height, out.data());
-    } else {
-        std::copy_n(rgba, size_t(width) * height * 4, out.begin());
-    }
-    if (variance)
-        for (size_t i = 3; i < size_t(width) * height * 4; i += 4) out[i] = 0;
+    runRows(tasks, height, width, [&](uint32_t begin, uint32_t end) {
+        const size_t start = size_t(begin) * width * 4, stop = size_t(end) * width * 4;
+        std::copy_n(rgba + start, stop - start, out.data() + start);
+        if (variance)
+            for (size_t i = start + 3; i < stop; i += 4) out[i] = 0;
+    });
     uint8_t* src = out.data();
     for (uint32_t level = 1; level < levels; ++level) {
         uint8_t* dst = src + size_t(width) * height * 4;
         const uint32_t dw = std::max(1u, width >> 1), dh = std::max(1u, height >> 1);
         if (variance && normal)
-            reduceLevel<true, false, true>(src, width, height, dst, dw, dh, previous, directions);
+            reduceRows<true, false, true>(tasks, src, width, height, dst, dw, dh, previous, directions);
         else if (variance)
-            reduceLevel<false, false, true>(src, width, height, dst, dw, dh, previous, directions);
+            reduceRows<false, false, true>(tasks, src, width, height, dst, dw, dh, previous, directions);
         else if (normal)
-            reduceLevel<true, false>(src, width, height, dst, dw, dh);
-        else if (srgb) reduceLevel<false, true>(src, width, height, dst, dw, dh);
-        else reduceLevel<false, false>(src, width, height, dst, dw, dh);
+            reduceRows<true, false>(tasks, src, width, height, dst, dw, dh);
+        else if (srgb)
+            reduceRows<false, true>(tasks, src, width, height, dst, dw, dh);
+        else
+            reduceRows<false, false>(tasks, src, width, height, dst, dw, dh);
         if (directions) {
             previous = directions;
             directions += size_t(dw) * dh * 2;
@@ -330,33 +355,71 @@ std::vector<uint8_t> buildCutoutMipChainRgba8(const uint8_t* rgba, uint32_t widt
     return chain;
 }
 
-std::vector<uint8_t> buildMipChainRgba8(const uint8_t* rgba, uint32_t width, uint32_t height, bool srgb, uint32_t* levelCount) {
-    return buildChain(rgba, width, height, srgb, false, levelCount);
+std::vector<uint8_t> buildMipChainRgba8(const uint8_t* rgba, uint32_t width, uint32_t height, bool srgb,
+                                        uint32_t* levelCount, TaskSystem* tasks) {
+    return buildChain(rgba, width, height, srgb, false, levelCount, false, false, tasks);
 }
 
-std::vector<uint8_t> buildBc5Footprint(const uint8_t* blocks, uint32_t width, uint32_t height) {
-    auto tensor = buildChain(blocks, width, height, false, false, nullptr, true, true, true);
-    const size_t base = size_t(width) * height * 4;
-    const size_t count = (tensor.size() - base) / 6;
-    const auto* directions = tensor.data() + base + count * 4;
-    // Compact over the discarded base level. All unread mip data lies ahead of the write cursor.
-    for (size_t i = 0; i < count; ++i) {
-        tensor[i * 4] = directions[i * 2];
-        tensor[i * 4 + 1] = directions[i * 2 + 1];
-        tensor[i * 4 + 2] = tensor[base + i * 4 + 3];
-        tensor[i * 4 + 3] = 0;
+std::vector<uint8_t> buildBc5Footprint(const uint8_t* blocks, uint32_t width, uint32_t height, TaskSystem* tasks) {
+    if (width == 1 && height == 1)
+        return {};
+    size_t count = 0;
+    for (uint32_t w = width, h = height; w > 1 || h > 1;) {
+        w = std::max(1u, w >> 1);
+        h = std::max(1u, h >> 1);
+        count += size_t(w) * h;
     }
+    // Keep only reduced XY/RMS and direction levels. Decode the base in four-row
+    // strips. An odd height needs a fifth row for the overlapping box at the seam.
+    std::vector<uint8_t> tensor(count * 6);
+    auto* dst = tensor.data();
+    auto* directions = dst + count * 4;
+    const auto pitch = bcLevelBytes(BcFormat::Bc5, width, 1);
+    uint32_t dw = std::max(1u, width >> 1), dh = std::max(1u, height >> 1);
+    runRows(tasks, (dh + 1) / 2, 2 * dw, [&](uint32_t begin, uint32_t end) {
+        std::vector<uint8_t> strip(size_t(width) * (4 + height % 2) * 4);
+        for (uint32_t i = begin; i < end; ++i) {
+            const uint32_t rows = std::min(4 + height % 2, height - 4 * i);
+            bcDecodeLevel(BcFormat::Bc5, blocks + pitch * i, width, rows, strip.data());
+            for (size_t k = 3; k < size_t(width) * rows * 4; k += 4) strip[k] = 0;
+            const size_t offset = size_t(2 * i) * dw;
+            reduceLevel<false, false, true>(strip.data(), width, height, dst + offset * 4, dw, std::min(2u, dh - 2 * i),
+                                            nullptr, directions + offset * 2, 2 * i);
+        }
+    });
+    while (dw > 1 || dh > 1) {
+        const auto* src = dst;
+        const auto* previous = directions;
+        width = dw;
+        height = dh;
+        dst += size_t(width) * height * 4;
+        directions += size_t(width) * height * 2;
+        dw = std::max(1u, width >> 1);
+        dh = std::max(1u, height >> 1);
+        reduceRows<false, false, true>(tasks, src, width, height, dst, dw, dh, previous, directions);
+    }
+    // Each output texel replaces its own mean only after all coarser levels are complete.
+    const auto* pairs = tensor.data() + count * 4;
+    runRows(tasks, static_cast<uint32_t>(count), 1, [&](uint32_t begin, uint32_t end) {
+        for (size_t i = begin; i < end; ++i) {
+            tensor[i * 4] = pairs[i * 2];
+            tensor[i * 4 + 1] = pairs[i * 2 + 1];
+            tensor[i * 4 + 2] = tensor[i * 4 + 3];
+            tensor[i * 4 + 3] = 0;
+        }
+    });
     tensor.resize(count * 4);
     return tensor;
 }
 
 std::vector<uint8_t> buildNormalFootprint(const uint8_t* rgba, uint32_t width, uint32_t height, bool normalize,
-                                          bool directional) {
-    return buildChain(rgba, width, height, false, normalize, nullptr, true, directional);
+                                          bool directional, TaskSystem* tasks) {
+    return buildChain(rgba, width, height, false, normalize, nullptr, true, directional, tasks);
 }
 
-std::vector<uint8_t> buildMipChainNormalRgba8(const uint8_t* rgba, uint32_t width, uint32_t height, uint32_t* levelCount) {
-    return buildChain(rgba, width, height, false, true, levelCount);
+std::vector<uint8_t> buildMipChainNormalRgba8(const uint8_t* rgba, uint32_t width, uint32_t height,
+                                              uint32_t* levelCount, TaskSystem* tasks) {
+    return buildChain(rgba, width, height, false, true, levelCount, false, false, tasks);
 }
 
 }  // namespace nova::asset

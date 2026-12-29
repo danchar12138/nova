@@ -7,14 +7,14 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <string>
-
 #include <nlohmann/json.hpp>
+#include <string>
 
 #include "nova/asset/bcn.h"
 #include "nova/asset/cook.h"
 #include "nova/asset/image.h"
 #include "nova/asset/texture_cook.h"
+#include "nova/core/tasks.h"
 
 using namespace nova;
 namespace fs = std::filesystem;
@@ -263,6 +263,48 @@ TEST_CASE("BC4 and BC5 reproduce flat blocks exactly and gradients closely") {
         asset::bcEncodeLevel(format, grad.data(), w, h, blocks.data());
         asset::bcDecodeLevel(format, blocks.data(), w, h, back.data());
         CHECK(psnr(grad, back, format == asset::BcFormat::Bc5 ? 2 : 1) > 48.0);
+    }
+}
+
+TEST_CASE("BC5 footprint strips match decoded covariance at every mip and thread count") {
+    TaskSystem workers;
+    workers.init(4);
+    constexpr auto format = asset::BcFormat::Bc5;
+    for (auto [w, h] : {std::pair<uint32_t, uint32_t>{1, 1},
+                        {1, 17},
+                        {19, 1},
+                        {3, 5},
+                        {7, 9},
+                        {32, 31},
+                        {12, 8},
+                        {33, 34},
+                        {1025, 777},
+                        {1024, 1024}}) {
+        CAPTURE(w);
+        CAPTURE(h);
+        std::vector<uint8_t> blocks(asset::bcLevelBytes(format, w, h));
+        for (size_t i = 0; i < blocks.size(); ++i) blocks[i] = static_cast<uint8_t>((i * 74563) ^ (i >> 7));
+        std::vector<uint8_t> decoded(size_t(w) * h * 4);
+        REQUIRE(asset::bcDecodeLevel(format, blocks.data(), w, h, decoded.data()));
+        const auto chain = asset::buildNormalFootprint(decoded.data(), w, h, false, true);
+        CHECK(asset::buildNormalFootprint(decoded.data(), w, h, false, true, &workers) == chain);
+        CHECK(asset::buildNormalFootprint(decoded.data(), w, h, true, true, &workers) ==
+              asset::buildNormalFootprint(decoded.data(), w, h, true, true));
+        for (bool srgb : {false, true})
+            CHECK(asset::buildMipChainRgba8(decoded.data(), w, h, srgb, nullptr, &workers) ==
+                  asset::buildMipChainRgba8(decoded.data(), w, h, srgb, nullptr));
+        CHECK(asset::buildMipChainNormalRgba8(decoded.data(), w, h, nullptr, &workers) ==
+              asset::buildMipChainNormalRgba8(decoded.data(), w, h, nullptr));
+        const auto count = (chain.size() - decoded.size()) / 6;
+        const auto* directions = chain.data() + decoded.size() + count * 4;
+        std::vector<uint8_t> expected(count * 4);
+        for (size_t i = 0; i < count; ++i) {
+            expected[4 * i] = directions[2 * i];
+            expected[4 * i + 1] = directions[2 * i + 1];
+            expected[4 * i + 2] = chain[decoded.size() + 4 * i + 3];
+        }
+        CHECK(asset::buildBc5Footprint(blocks.data(), w, h) == expected);
+        CHECK(asset::buildBc5Footprint(blocks.data(), w, h, &workers) == expected);
     }
 }
 
