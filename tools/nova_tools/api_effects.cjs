@@ -3,6 +3,7 @@
 // spend the remaining slots on new evidence instead of near-duplicates.
 const han = /\p{Script=Han}/u;
 const segmenter = new Intl.Segmenter('zh', {granularity:'word'});
+const singular = term => term.replace(/([^sui])s$/,'$1');
 function parts(text, wordsOf) {
     const found = new Set(wordsOf(text).filter(s => s.length >= 3));
     for (const [run] of text.matchAll(/\p{Script=Han}{2,}/gu)) {
@@ -13,23 +14,23 @@ function parts(text, wordsOf) {
 function create(rows, wordsOf, locationOf, linked) {
     const docs = [], seen = new Set(), frequency = new Map();
     for (const row of rows) {
-        const text = row.effect || (['command','option'].includes(row.kind) && !row.qualified_only && row.summary);
-        if (!text || row.name.endsWith('.constructor') || seen.has(locationOf(row))) continue;
+        const description = row.effect || (['command','option'].includes(row.kind) && !row.qualified_only && row.summary);
+        if (!description || row.name.endsWith('.constructor') || seen.has(locationOf(row))) continue;
         seen.add(locationOf(row));
-        // Example assignments illustrate syntax. Their values do not describe what the command does.
-        const terms = parts(row.effect || text.replace(/\S+=\S+/g,' '),wordsOf);
-        const descriptions = text.split(/(?<=。)(?=[a-zA-Z])/);
-        // Continuous effects can contain compounds spanning tokenizer boundaries.
-        // Only index these as exact spans, never as vector units.
-        for (const [run] of text.matchAll(/\p{Script=Han}{3,}/gu)) {
+        // Rank the operation as a whole, but retain the actual sentences behind
+        // each term. A shared API can expose several independent observations.
+        const terms = parts(row.effect || description.replace(/\S+=\S+/g,' '),wordsOf);
+        const sentences = description.split(/\n|(?<=。)(?=[a-zA-Z])/);
+        for (const [run] of description.matchAll(/\p{Script=Han}{3,}/gu)) {
             for (let k=0;k+3<=run.length;k++) frequency.set(run.slice(k,k+3), (frequency.get(run.slice(k,k+3)) || 0)+1);
         }
         for (const t of terms) frequency.set(t, (frequency.get(t) || 0)+1);
         for (const chinese of [true, false]) {
             const local = terms.filter(t=>han.test(t) === chinese);
             if (!local.length) continue;
-            const desc = descriptions.find(x=>han.test(x) === chinese) || text;
-            docs.push({row, desc, local, chinese});
+            const passages = sentences.filter(x=>han.test(x) === chinese);
+            const desc = passages.join(' ') || description;
+            docs.push({row, desc, local, chinese, text:description, passages});
         }
     }
     const rarity = t => Math.log((docs.length+1) / frequency.get(t)) / Math.log(docs.length+1);
@@ -37,7 +38,7 @@ function create(rows, wordsOf, locationOf, linked) {
         const results = [], spans = query.slice(0,512).split(/[，、,。;；!?！？\n]+/).map(s=>s.trim()).filter(Boolean).slice(0,16);
         const candidates = [];
         let member;
-        const alternatives = [];
+        const alternatives = [], combinations = [];
         // Alongside each clause, consider the containing sentence. This keeps
         // evidence split across punctuation available for one coherent effect.
         if (spans.length > 1 && spans.length <= 6 && query.length <= 256) spans.push(query);
@@ -45,9 +46,11 @@ function create(rows, wordsOf, locationOf, linked) {
             const tokens = parts(span,wordsOf).slice(0,48);
             if (!tokens.length && span.length < 3) continue;
             const chinese = han.test(span);
+            const forms = new Map();
+            if (!chinese) for (const token of tokens) forms.set(singular(token), token);
             const bigrams = [...span.matchAll(/(?=(\p{Script=Han}{2}))/gu)].map(hit=>hit[1]);
             const trigrams = [...span.matchAll(/(?=(\p{Script=Han}{3}))/gu)].map(hit=>hit[1]);
-            for (const {row,desc,local,chinese:language} of docs) {
+            for (const {row,desc,local,chinese:language,text,passages} of docs) {
                 if ((used.has(row.name) && row.name !== leader) || chinese !== language) continue;
                 const context = similarity?.(span,desc) || 0;
                 const pairs = [];
@@ -79,11 +82,31 @@ function create(rows, wordsOf, locationOf, linked) {
                     links.push(pair);
                     if (links.length === 4) break;
                 }
+                const excerpt = evidence => {
+                    if (passages.length < 2) return desc;
+                    return passages.filter(line=>evidence.some(l=>line.toLowerCase().includes(l.term))).join(' ') || desc;
+                };
+                // Several cards matching one word each should not crowd out a
+                // single operation supported by the whole request. Keep this
+                // separate from the main score and require independent anchors.
+                if (row.effect && !used.has(row.name)) {
+                    const exact = links.filter(l=>l.word===l.term);
+                    if (exact.length >= 2 && !chinese) for (const term of local) {
+                        if (exact.length >= 4) break;
+                        const word = forms.get(singular(term));
+                        if (word && term.length >= 4 && !exact.some(l=>l.word===word || l.term===term))
+                            exact.push({word,term,weight:rarity(term)});
+                    }
+                    if (exact.length >= 3 && exact.some(l=>!covered.includes(l.word) || l.term!==l.word)) {
+                        const score = context + exact.reduce((v,l)=>v+l.weight,0);
+                        combinations.push({row,span,desc:excerpt(exact),links:exact,score});
+                    }
+                }
                 // Rank declared outcomes independently of name matching. Keep both
                 // the language-specific description and its full bilingual context.
                 if (row.effect && similarity && spans.length === 1 && (chinese ? span.length >= 8 : tokens.length >= 4)) {
-                    const joint = similarity(span,row.effect);
-                    alternatives.push({row,span,desc,links,context:(joint + context) * 0.5});
+                    const joint = similarity(span,text);
+                    alternatives.push({row,span,desc:excerpt(links),text,links,context:(joint + context) * 0.5});
                 }
                 if (!links.length || (spans.length > 1 && span === query && links.length < 2)) continue;
                 // A field may be the actual control, input or output of a broader effect.
@@ -93,7 +116,7 @@ function create(rows, wordsOf, locationOf, linked) {
                     context >= 0.54 && (chinese ? span.length >= 8 : tokens.length >= 4) && (!member || context > member.context)) {
                     const literal = links.filter(l=>l.word === l.term);
                     if (literal.length >= 2 || (chinese && literal.some(l=>l.weight > 0.6) && linked(row)))
-                        member = {row,span,desc,links,context};
+                        member = {row,span,desc:excerpt(links),links,context};
                 }
                 // A short fragment needs two independent literal anchors. Keep weak noun-only
                 // searches on their normal declaration path.
@@ -103,11 +126,11 @@ function create(rows, wordsOf, locationOf, linked) {
                 if (!row.effect && links.length < 2 && row.kind !== 'option') continue;
                 if (links.length === 1 && !chinese && (context < 0.61 || tokens.length > 2)) continue;
                 if (links.length === 1 && /^[一二三四五六七八九十两这那的在有不个]/.test(links[0].word)) continue;
-                const support = links.reduce((s,l)=>s+l.weight,0);
-                const score = support + context*1.35 + (row.kind === 'ClassDeclaration' ? 0.14 : 0);
+                const strength = links.reduce((s,l)=>s+l.weight,0);
+                const score = strength + context*1.35 + (row.kind === 'ClassDeclaration' ? 0.14 : 0);
                 const single = links.length === 1 && links[0].word.length < 3;
-                if (score < 1.27 || (single && (context < 0.38 || support < 0.70))) continue;
-                candidates.push({row,span,desc,links,score});
+                if (score < 1.27 || (single && (context < 0.38 || strength < 0.70))) continue;
+                candidates.push({row,span,desc:excerpt(links),links,score});
             }
         }
         // The leading declaration already has a card. Compare its observable effect
@@ -118,7 +141,7 @@ function create(rows, wordsOf, locationOf, linked) {
         const primary = first && first.row.name === leader && first.links.length >= 2 ? evidence(first) : null;
         // A shared noun cannot distinguish opposite operations. Leave ties
         // to operation lookup instead of inventing a direction.
-        const tied = c => c.links.length === 1 && candidates.some(other => other !== c &&
+        const tied = c => c.links.length === 1 && candidates.some(other => other.row !== c.row &&
             other.span === c.span && other.links.length === 1 && other.links[0].word === c.links[0].word &&
             other.row.name.split('.')[0] === c.row.name.split('.')[0] && Math.abs(c.score-other.score)<0.12);
         const taken = new Set(covered);
@@ -132,6 +155,8 @@ function create(rows, wordsOf, locationOf, linked) {
             for (const l of c.links) taken.add(l.word);
             if (results.length === 3) break;
         }
+        const combined = combinations.sort((a,b)=>b.score-a.score).find(c=>!used.has(c.row.name));
+        const joint = combined && {row:combined.row,...evidence(combined)};
         const related = member && !used.has(member.row.name) && !tied(member)
             ? {row:member.row, ...evidence(member), context:member.context} : null;
         // Shared nouns can make an unrelated operation look convincing. Mask
@@ -146,12 +171,12 @@ function create(rows, wordsOf, locationOf, linked) {
             if (c.context < 0.56 || used.has(c.row.name) || !c.links.length || tied(c)) continue;
             const focus = parts(c.span,wordsOf).filter(t=>!c.links.some(l=>l.word.includes(t)));
             if (focus.length < 2) continue;
-            const residual = similarity(focus.join(' '),c.row.effect);
+            const residual = similarity(focus.join(' '),c.text);
             if (residual < 0.43) continue;
             const score = residual + c.context;
             if (!suggestion || score > suggestion.score) suggestion = {row:c.row,...evidence(c),score};
         }
-        return {results, primary, related, suggestion};
+        return {results, primary, related, suggestion, joint};
     };
 }
 module.exports = {create};

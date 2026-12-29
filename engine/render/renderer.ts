@@ -337,6 +337,7 @@ export class Renderer {
      * accumulated hair/skin or reference fog before transparency. For transparent surfaces, volumetric fog
      * and aerial perspective (体积雾、透明物体) share one volume per view and composite per projection.
      * Earlier effects must support {@link PostEffect.applyAdditionalSample}. See {@link CoverageSamples}.
+     * @effect 用历史帧累积静止轮廓的覆盖和光照，降低边缘噪声。Accumulate subpixel coverage and lighting across frames to stabilize stationary edges.
      * @effect 混合光追下对远景细线和遮挡轮廓多点采样。Use shared geometry coverage for thin silhouettes with hybrid ray tracing.
      * @example renderer.antialiasing = { jitter: [dx, dy], temporalBlend: weight };
      * @example renderer.mode = "hybrid"; renderer.antialiasing = {coverage: SpatialResolve.rotated4(), temporalBlend: 0.25};
@@ -420,7 +421,11 @@ export class Renderer {
     /** Settings of the real-time path tracer (`mode=pt`): bounces per path and the static accumulation. */
     readonly pt = new PtSettings();
     private readonly ptAccum = new PtAccumulator();
-    /** Hybrid and PT radiance cache. Check {@link GraphicsSnapshot.radianceCache} via {@link ctl.graphics.get}. Settings include voxel size and capacity. */
+    /** World-space radiance cache for hybrid and PT. Check {@link GraphicsSnapshot.radianceCache} via {@link ctl.graphics.get}.
+     * @effect 以世界空间体素复用间接光，关闭缓存后由射线求解。Reuse indirect lighting across world-space voxels or disable the radiance cache.
+     * @effect 缩小间接光缓存的体素可减少相邻表面漏光，但会降低命中率。Smaller voxels reduce indirect light leaking between surfaces at the cost of cache misses.
+     * @example renderer.radianceCache.cellSize = 0.1; // meters
+     */
     readonly radianceCache = new RadianceCache();
     /** The photon map of caustics : automatic, only for scenes that have a caster. */
     readonly caustics = new Caustics();
@@ -631,6 +636,7 @@ export class Renderer {
      * Changes apply on render without editing materials. Delete an entry to use the view default again.
      * No savings are guaranteed when one material dominates or neighboring pixels have different budgets.
      * The largest budget in a GPU wave can dominate. See {@link GraphicsSnapshot.reflectionSampleOverrides}.
+     * @effect 按材质分配反射光线数量，控制金属和清漆表面的噪声与成本。Set the reflection ray count per material without changing the sampling budget for other surfaces.
      * @example
      * renderer.reflectionSamplesByMaterial.set(mesh.material, 4);
      * renderer.render(scene, camera);
@@ -1308,6 +1314,8 @@ export class Renderer {
      * See {@link GraphicsSnapshot} for actual paths, sizes in pixels, timings in ms and logical storage.
      * 阴影闪烁或缺失时，先核对 {@link GraphicsSnapshot.shadowMaps} 与 {@link GraphicsSnapshot.rayTracedShadows}。
      * See {@link GraphicsSnapshot.materialTextureCache} for owned image payload.
+     * @effect 检查本帧实际执行的抗锯齿路径、时域重建的历史绑定与降噪重置。Inspect the active antialiasing path, temporal history and denoiser resets for the submitted frame.
+     * @effect 查看光照缓存和间接光复用的实际提交状态及未执行原因。Check whether the radiance cache and indirect lighting reuse ran and which settings prevented submission.
      * @effect Inspect materialTextureCache for texture uploads and idle bytes after unloading a scene. 查看换区后贴图绑定、闲置和释放量。
      * @example console.log(renderer.graphicsSnapshot()?.shadowMaps);
      */

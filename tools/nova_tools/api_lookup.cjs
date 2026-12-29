@@ -579,7 +579,7 @@ function applyPlan(phrase, plan, scored, base) {
 }
 // A domain noun alone does not establish the requested action. In particular,
 // require evidence for conversion/generation instead of returning a volume or layout control.
-const actionWord = phrase => phrase.match(/生成|识别|翻译|转成|转换为|合成|提取|预测|\b(?:generat(?:e[ds]?|ing|ion)|recogni\w+|identif(?:y|ies|ied|ying)|translat\w+|convert\w+|predict\w+)\b/i)?.[0];
+const actionWord = phrase => phrase.match(/生成|识别|翻译|转成|转换(?:为)?|合成|提取|预测|\b(?:generat(?:e[ds]?|ing|ion)|recogni\w+|identif(?:y|ies|ied|ying)|translat\w+|convert\w*|predict\w*)\b/i)?.[0];
 const broad = new Set('自动 角色 背景 场景 声音 相机 文字 界面 音乐 动画 画面 物体 模型 输入 游戏 追踪 渲染 操作 资源'.split(' '));
 function unsupported(phrase, scored, base) {
     // Recheck a single inferred route only when broad clues alone support it.
@@ -590,6 +590,19 @@ function unsupported(phrase, scored, base) {
     const weak = base.partial && !/移动|旋转|缩放|放大|平移|调整/.test(phrase) && scored.every(hit => hit.matched?.every(term => broad.has(term)));
     if (weak) scored.length = 0;
     const action = actionWord(phrase);
+    // An action on one type and the requested operands on another do not
+    // establish a conversion. Check the live operation signature and prose.
+    if (action && /^[a-z]+$/i.test(action) && base.partial && !base.intents && !/[,，、]/.test(phrase)) {
+        const verb = action.toLowerCase();
+        const actions = scored.filter(hit=>hit.matched?.includes(verb));
+        const operands = scored.filter(hit=>!hit.matched?.includes(verb) && hit.matched?.length >= 2);
+        if (actions.length && operands.length && actions.every(hit=>{
+            const {row} = hit;
+            const terms = normalized(splitName([row.name, row.signature, row.doc || row.summary, row.effect].join(' ')));
+            return !hit.matched.some(term=>term !== verb && terms.has(canonical(term))) &&
+                !operands.some(other=>other.matched.some(term=>terms.has(canonical(term))));
+        })) return true;
+    }
     // An unrecognised final word is not a veto on evidence elsewhere in the request.
     // Preserve a coherent group of terms even if the request also contains an unsupported verb.
     const strong = scored.some(hit => hit.matched?.length >= 3 || (operation(hit.row) &&
@@ -1016,7 +1029,7 @@ function query(text, index=0) {
         // matches cannot claim vocabulary and suppress a better supported effect.
         const visible = matches.filter(m => used.has(m.name));
         const leader = !base.intents && !base.insufficient_evidence && !matches.some(m=>m.via) ? matches[0] : null;
-        const {results, primary, related, suggestion} = matchEffects(phrase, vectors?.similarity, used, visible.flatMap(m=>m.matched || []), leader?.name);
+        const {results, primary, related, suggestion, joint: combined} = matchEffects(phrase, vectors?.similarity, used, visible.flatMap(m=>m.matched || []), leader?.name);
         const effects = results
             .filter(e=>!base.insufficient_evidence || e.alignment.filter(([x,y])=>x===y).length>=3);
         // Distinct declarations can describe adjacent stages using the same language.
@@ -1036,6 +1049,12 @@ function query(text, index=0) {
             suggestion?.alignment.some(([word,term])=>word===term);
         if (suggestion && (!effects.length || sparse) && !primary && !base.intents && !base.alternatives && !actionWord(phrase) && !matches.some(m=>m.via==='identifier')) {
             base.alternatives = [{...card(suggestion.row), via:'effect', alignment:suggestion.alignment, effect:suggestion.effect}];
+        }
+        if (combined && !base.insufficient_evidence && !base.intents && !actionWord(phrase) &&
+            !matches.some(m=>m.via==='identifier') && !base.alternatives?.some(a=>a.name===combined.row.name) &&
+            !effects.some(e=>e.row.name===combined.row.name) &&
+            (base.alternatives?.length || 0) < 3 && effects.length < 3) {
+            (base.alternatives ??= []).push({...card(combined.row), via:'effect', alignment:combined.alignment, effect:combined.effect});
         }
         if (base.alternatives && base.match_type === 'no-match') base.match_type = 'approximate';
         if (effects.length) {

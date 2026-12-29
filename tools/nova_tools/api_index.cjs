@@ -132,7 +132,7 @@ module.exports = function compile(ts, input, rootPath, references) {
         // Keep observable outcomes distinct from signature and literal documentation matches.
         const effects = [...record.doc.matchAll(/^@effect[ \t]+(.+)$/gm)];
         if (effects.length) {
-            record.effect = effects.map(m => m[1].trim()).join(" ");
+            record.effect = effects.map(m => m[1].trim()).join("\n");
             record.doc = record.doc.replace(/^@effect[ \t]+.+\n?/gm, "").trim();
         }
         if (source.isDeclarationFile && record.source === "engine/bindings/generated/nova-native.d.ts" && !roots.has(qualified.split(".")[0])) {

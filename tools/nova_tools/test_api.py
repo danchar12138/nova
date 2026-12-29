@@ -673,6 +673,18 @@ class TaskDiscoveryTests(unittest.TestCase):
                         self.assertTrue(hit['alignment'])
                         self.assertTrue(all(x in text.lower() and y in hit['effect'].lower() for x,y in hit['alignment']))
 
+    def test_combined_effect_can_recover_a_member_without_replacing_the_leader(self):
+        from .api_discovery import discover_content
+        result = discover_content(b'increase ray counts for reflections on one material only', '<inline>', cmd_api.typescript_lookup)
+        entries = result['next']['expand'][1:]
+        self.assertIn('Renderer.reflectionSamplesByMaterial', entries)
+        self.assertLessEqual(len(entries), 5)
+        motion = discover_content(b'predict future motion along a path', '<inline>', cmd_api.typescript_lookup)
+        self.assertIn('MotionMatcher.predict', motion['next']['expand'])
+        for text in ['predict future weather from clouds', 'convert music into architecture']:
+            result = discover_content(text.encode(), '<inline>', cmd_api.typescript_lookup)
+            self.assertFalse(result['next'].get('expand'), text)
+
     def test_sparse_effect_matches_keep_distinct_controls_and_reject_unsupported_actions(self):
         from .api_discovery import discover_content
         for text, symbol in [('斜面相交时让每条边的曲率半径都一样', 'EditableMesh.bevelEdges'),
@@ -1437,6 +1449,7 @@ it('together',()=>{ store(source()); });
         path.write_text("""export interface Payload { value:number }
 /** Measure.
  * @effect 采集独立测量结果。Collect independent measured values.
+ * @effect 导出逐通道曲线。Export channel curves.
  * @example const result = sample();
  */
 export function sample(): Payload { return {value:1}; }
@@ -1450,6 +1463,11 @@ export function accept(value: Partial<Payload>): void {}
         with patch.object(cmd_api,'discovery_rows',return_value=[]), patch.dict(os.environ,NOVA_API_MODEL='off'):
             result = cmd_api.typescript_lookup('采集独立测量结果', outcomes=True, search=True)
             self.assertEqual(result['effects'][0]['name'], 'sample')
+            for query, evidence in [('导出逐通道曲线', '导出逐通道曲线。'), ('export channel curves', 'Export channel curves.')]:
+                result = cmd_api.typescript_lookup(query, outcomes=True, search=True)
+                hit = (result.get('effects') or [result.get('primary_effect')])[0]
+                self.assertEqual(hit['effect'], evidence)
+                self.assertTrue(all(term in evidence.lower() for _, term in hit['alignment']))
             path.write_text('export const replacement = 1;', encoding='utf8')
             self.assertFalse(cmd_api.typescript_lookup('采集独立测量结果', outcomes=True, search=True).get('effects'))
 
