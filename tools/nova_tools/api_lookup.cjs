@@ -1057,8 +1057,10 @@ function query(text, index=0) {
             (base.alternatives ??= []).push({...card(combined.row), via:'effect', alignment:combined.alignment, effect:combined.effect});
         }
         if (base.alternatives && base.match_type === 'no-match') base.match_type = 'approximate';
+        // A corroborated leader has its own source evidence even when no other
+        // declaration covers an independent part of the request.
+        if (primary) base.primary_effect = primary;
         if (effects.length) {
-            if (primary) base.primary_effect = primary;
             base.effects = effects.map(({row,...support}) => ({...card(row),...support}));
             if (base.match_type === 'no-match') base.match_type = 'approximate';
         }

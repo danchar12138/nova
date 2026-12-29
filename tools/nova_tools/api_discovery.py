@@ -324,6 +324,9 @@ def append_items(result, merged, pieces, batch):
             fragments += [word for hit in inferred for word, _ in hit['alignment']]
             fragments += [word for hit in row.get('semantic', {}).get('suggestions', []) for word in hit.get('terms', [])]
             for clause in clauses:
+                primary = row.get('primary_effect')
+                if primary and clause in primary['span'] and any(word.lower() in clause.lower() for word, _ in primary['alignment']):
+                    continue
                 if not any(w.lower() in clause.lower() for w in fragments):
                     result.setdefault('unresolved_clauses', []).append(dict(line=line, text=clause))
         if routes:

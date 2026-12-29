@@ -1447,6 +1447,27 @@ it('together',()=>{ store(source()); });
         test.unlink()
         self.assertNotIn('test_site', lookup('read')['matches'][0])
 
+    def test_single_leader_keeps_aligned_effect_without_a_second_card(self):
+        from .api_discovery import append_items
+        (self.root / 'engine/index.ts').write_text("""/** Export channel curves.
+ * @effect Export channel curves.
+ */
+export function exportChannelCurves(): void {}
+""", encoding='utf8')
+        with patch.object(cmd_api, 'discovery_rows', return_value=[]), patch.dict(os.environ, NOVA_API_MODEL='off'):
+            row = cmd_api.typescript_lookup('export each channel curve', outcomes=True, search=True)
+        self.assertFalse(row.get('effects'))
+        self.assertEqual(row['primary_effect']['effect'], 'Export channel curves.')
+        self.assertIn(['channel', 'channel'], row['primary_effect']['alignment'])
+        # An aligned term inside one span must not claim a different clause.
+        row['matches'][0]['matched'] = ['curve']
+        result = dict(items=[])
+        append_items(result, {}, [(1, 'export, each channel curve, missing channel codec')], dict(targets={}, results=[row]))
+        item, = result['items']
+        self.assertEqual(item['implementation'][0]['name'], 'exportChannelCurves')
+        self.assertEqual(item['effect'], 'Export channel curves.')
+        self.assertEqual(result['unresolved_clauses'], [dict(line=1, text='missing channel codec')])
+
     def test_effects_and_signature_links_follow_live_symbols(self):
         path = self.root / 'engine/index.ts'
         path.write_text("""export interface Payload { value:number }
