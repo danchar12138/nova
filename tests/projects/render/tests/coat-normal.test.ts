@@ -39,6 +39,7 @@ it("coat normal > independent specular direction on primary surfaces and reflect
                 }
                 rows.push({ mode, label, values });
                 if (!values.every(v => Number.isFinite(v) && (lit ? v > 0.5 : v >= 0 && v < 0.05))) failures.push(`${mode}:${label}`);
+                return values;
             }
             await sample("flat", false);
             mat.clearcoatNormalMap = plus; await sample("tilted", true);
@@ -53,6 +54,28 @@ it("coat normal > independent specular direction on primary surfaces and reflect
                 mat.clearcoatNormalScale = 0; await sample("forward scale zero", false);
                 mat.clearcoatNormalScale = 1; mat.transparent = false;
             }
+            // A local X mirror preserves the V direction, both baked and on an instance.
+            mat.clearcoatNormalMap = new DataTexture(new Uint8Array([128,191,238,255]),1,1);
+            sun.position.set(0,Math.sqrt(3),1);
+            plane.geometry.computeTangents();
+            await sample("V baseline",true);
+            plane.scale.x = -1;
+            const instance = await sample("V instance",true);
+            if (mode === "raster") {
+                mat.transparent = true; await sample("V forward instance",true);
+                mat.transparent = false;
+            }
+            plane.scale.x = 1;
+            const original = plane.geometry;
+            const baked = original.clone().scale(-1,1,1);
+            const indices = baked.index!.array;
+            for (let i=0; i<indices.length; i+=3) [indices[i+1],indices[i+2]] = [indices[i+2]!,indices[i+1]!];
+            plane.geometry = baked;
+            const reflected = await sample("V baked",true);
+            for (const [i,value] of reflected.entries()) expect(Math.abs(value - instance[i]!)).toBeLessThan(0.01);
+            plane.geometry = original;
+            sun.position.set(-Math.sqrt(3),0,1);
+            mat.clearcoatNormalMap = minus;
             mat.clearcoat = 0; await sample("weight zero", false);
             mat.clearcoat = 1; mat.clearcoatNormalMap = null; await sample("removed", false);
             if (mode === "reference") {

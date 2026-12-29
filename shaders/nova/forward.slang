@@ -124,7 +124,8 @@ VsOut forwardVertex(ForwardParams fp, uint vertexId)
     o.position = mul(f.viewProj, world);
     o.world = world.xyz;
     o.normal = all(v.normal == 0.0) ? float3(0, 0, 0) : normalize(mul(normalMatrix, v.normal));
-    o.tangent = float4(normalize(mul((float3x3)inst.world, v.tangent.xyz)), v.tangent.w);
+    float handed = (inst.flags & kInstanceMirrored) != 0 ? -v.tangent.w : v.tangent.w;
+    o.tangent = float4(normalize(mul((float3x3)inst.world, v.tangent.xyz)), handed);
     o.uv0 = v.uv0;
     o.uv1 = v.uv1;
     o.tangent1 = float4(0);

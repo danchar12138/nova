@@ -1,5 +1,5 @@
 import { auditGeometry, BoxGeometry, BufferAttribute, BufferGeometry, CapsuleGeometry, CircleGeometry, ConeGeometry, CylinderGeometry,
-    fs, GLTFLoader, Mesh, PlaneGeometry, RingGeometry, SphereGeometry, TorusGeometry, TorusKnotGeometry } from "nova";
+    extrude, fs, GLTFLoader, Mesh, PlaneGeometry, RingGeometry, SphereGeometry, TorusGeometry, TorusKnotGeometry } from "nova";
 import { expect, it } from "nova/test";
 
 it("geometry audit > built-in shapes agree with their normals", () => {
@@ -61,4 +61,21 @@ it("geometry audit > glTF interleaved data is not split or rewritten", async () 
         seen++;
     });
     expect(seen).toBeGreaterThan(0);
+});
+
+it("geometry audit > reflected extrusions retain the UV frame and authored tangent signs", () => {
+    for (const [x,y,z] of [[1,1,1],[-1,1,1],[-1,-1,1],[-1,-1,-1]] as const) {
+        const g = extrude([[0,0],[1,0],[0,1]],1).computeTangents();
+        const before = g.attributes.tangent.array.slice();
+        g.scale(x,y,z);
+        const transformed = g.attributes.tangent.array.slice();
+        g.computeTangents();
+        expect(Array.from(transformed)).toEqual(Array.from(g.attributes.tangent.array));
+        g.scale(x,y,z);
+        expect(Array.from(g.attributes.tangent.array)).toEqual(Array.from(before));
+    }
+    const plane = new PlaneGeometry().computeTangents();
+    plane.attributes.tangent.array[3] = -1;
+    plane.scale(-2,3,1);
+    expect(plane.attributes.tangent.array[3]).toBe(1);
 });

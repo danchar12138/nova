@@ -709,7 +709,7 @@ export class BufferGeometry {
         return this;
     }
     /**
-     * Multiplies the vertex positions by (x, y, z), in place. Normals are corrected for non-uniform scale.
+     * Multiplies the vertex positions by (x, y, z), in place. Normals are corrected for non-uniform scale. Mirroring updates tangent handedness and preserves index order.
      *
      * @example
      * new SphereGeometry(1).scale(2, 1, 1);   // an ellipsoid
@@ -725,7 +725,7 @@ export class BufferGeometry {
     }
     /**
      * Transforms the geometry in place: positions as points, normals with the inverse transpose (renormalized), tangent directions as directions.
-     * Triangle winding is not changed (a mirroring matrix flips the faces; flip the index yourself if you need that).
+     * A reflection flips tangent handedness. Reverse triangle winding separately to keep the original facing.
      *
      * @param matrix Any affine matrix.
      * @example
@@ -748,11 +748,13 @@ export class BufferGeometry {
         const t = this.attributes.tangent;
         if (t) {
             const e = matrix.elements;
+            const mirrored = t.itemSize === 4 && matrix.determinant() < 0;
             for (let i = 0; i < t.count; i++) {
                 const x = t.getX(i), y = t.getY(i), z = t.getZ(i);
                 const nx = e[0]! * x + e[4]! * y + e[8]! * z, ny = e[1]! * x + e[5]! * y + e[9]! * z, nz = e[2]! * x + e[6]! * y + e[10]! * z;
                 const l = Math.hypot(nx, ny, nz) || 1;
                 t.setXYZ(i, nx / l, ny / l, nz / l);
+                if (mirrored) t.array[4 * i + 3] = -t.array[4 * i + 3]!;
             }
         }
         if (p) p.needsUpdate = true;
