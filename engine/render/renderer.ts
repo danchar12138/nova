@@ -307,6 +307,7 @@ export class Renderer {
      * shimmer but delay changes and dim sparse details. See {@link TemporalResolve}. Custom TAA needs the built-in
      * resolve, without reference mode, look data, vendor upscaling or frame generation.
      * See {@link Renderer.taaDepthRejection} for moving silhouettes. Hybrid NRD accepts {coverage}.
+     * With temporalBlend, fixed hybrid coverage can retain noisy edges at rest. Check taaStableInputs.
      * Coverage keeps denoising history without temporalBlend. The last projection owns motion, denoising and GI reservoirs. Other surfaces use their own noisy light samples.
      * Fog uses each surface depth after shading. Multiple projections cannot share ReSTIR DI light clouds or sampled emitters.
      * See {@link GraphicsSnapshot.hybridCoverageGuide} and {@link GraphicsSnapshot.spatialScratchBytes}.
@@ -499,7 +500,8 @@ export class Renderer {
     private stableInputs = false;
     private trackedFrame = -2;
     private trackedAo = -1;
-    private staticPoint = false;
+    private trackedCoverage: [number, number][] | null = null;
+    private stableHistory = false;
     private pathState = new Uint32Array(0);
     private referenceAtmosphere: ReferenceAtmosphereInputs | null = null;
     private referenceEnvironment: ReferenceEnvironmentInputs | null = null;
@@ -1618,8 +1620,8 @@ export class Renderer {
             jitterYPx: this.jitter[1],
             /** Whether {@link TemporalResolve} received a previous frame, null for other paths. Pixels may reject history. */
             taaHistoryBound: this.history.bound,
-            /** Point samples used unchanged packed scene inputs to distinguish jitter from an untracked moving layer. */
-            taaStableInputs: this.staticPoint,
+            /** Point TAA or fixed hybrid coverage used unchanged packed inputs to retain stationary detail. */
+            taaStableInputs: this.stableHistory,
             /** Previous depth supplied to point TAA for disocclusion detection. */
             taaDepthBound: this.history.depthBound,
             /** Requested setting even when the active path cannot consume previous depth. */
@@ -2750,19 +2752,27 @@ export class Renderer {
         this.hasPrev = true;
         // Use the same packed-state comparison as path accumulation. User shaders, streamed
         // geometry and independent layers can animate without revising those inputs.
-        const trackPoint = this.temporal && !this.pointShift && this.temporalWeight !== 1 && !this.shifts && !this.forwardList.length && !this.virtualGeometry.active &&
+        const trackTemporal = this.temporal && !this.pointShift && this.temporalWeight !== 1 &&
+            (!this.shifts || (this.shareShading && this.modeName === "hybrid" && !this.sampleMaterialIds.size && !this.hazeMotion)) &&
+            !this.forwardList.length && !this.virtualGeometry.active &&
             !this.sampleEffectsActive && !this.rayDefines.length && !this.reflectionMaskRequest && !decals.length &&
             !this.atmosphereState?.enabled && !this.fogState?.fogVolumes.length && !this.traceModels && !this.reflectionBindings.size &&
             !this.resources.hasVirtualSlots && !untrackedGeometry && !deformedNow && !lightClouds.length &&
             this.upscalerName !== "dlss" && this.upscalerName !== "fsr";
         this.stableInputs = false;
-        if (trackPoint || reference || this.modeName === "pt" || (this.fogState?.enabled && this.fogState.reference)) {
+        if (trackTemporal || reference || this.modeName === "pt" || (this.fogState?.enabled && this.fogState.reference)) {
             const revision = this.referenceKey;
             this.trackPathState(lightFloats, lightCount, camera.projectionMatrix.elements);
             const ao = this.ao.enabled ? this.ao.intensity : -1;
-            this.stableInputs = trackPoint && revision === this.referenceKey && this.trackedFrame === this.frameIndex - 1 && ao === this.trackedAo;
+            // A changed coverage pattern can move the silhouette without changing the camera or variance.
+            // Shifts are copied at frame entry, so in-place edits to a project array are visible here.
+            const previous = this.trackedCoverage;
+            const samePattern = this.shifts ? previous?.length === this.shifts.length &&
+                this.shifts.every(([x,y],i) => x === previous[i]![0] && y === previous[i]![1]) : !previous;
+            this.trackedCoverage = this.shifts;
+            this.stableInputs = trackTemporal && samePattern && revision === this.referenceKey && this.trackedFrame === this.frameIndex - 1 && ao === this.trackedAo;
             this.trackedAo = ao;
-            this.trackedFrame = trackPoint ? this.frameIndex : -2;
+            this.trackedFrame = trackTemporal ? this.frameIndex : -2;
         }
 
         this.info.drawCalls = this.instanceCount;
@@ -3533,7 +3543,7 @@ export class Renderer {
 
     private runTaa(): void {
         this.history.beginResolve();
-        this.staticPoint = false;
+        this.stableHistory = false;
         if (this.lookData || this.modeName === "reference") return;
         if (this.temporalEffectsChanged) this.history.invalidate("effects");
         if (this.upscalerName === "dlss" || this.upscalerName === "fsr") {
@@ -3557,12 +3567,12 @@ export class Renderer {
             const fixed = this.frameFloats[107]!, auto = !!this.frameFloats[106];
             const { output, history, scale } = this.history.select(source, this.temporalWeight, fixed, auto, this.debugView, this.reducing);
             resolved = output;
-            this.staticPoint = !!history && this.stableInputs && this.previousEffects.every(effect =>
+            this.stableHistory = !!history && this.stableInputs && this.previousEffects.every(effect =>
                 effect === this.fogState && (this.fogState.currentWeight ?? 1) < 1);
             (this.temporalResolve ??= new TemporalResolve()).dispatch({
                 current: this.hdr, history, depth: this.depth, motion: this.motion, mirrorMotion: this.mirrorGuide ?? undefined, mirrorLayer: this.mirrorLayer ?? undefined, output: resolved,
                 depthHistory: history ? this.history.depthHistory : undefined,
-                stableInputs: this.staticPoint, historyScale: scale ?? 1, exposureState: history && auto ? this.exposureState : undefined,
+                stableInputs: this.stableHistory, historyScale: scale ?? 1, exposureState: history && auto ? this.exposureState : undefined,
                 jitter: this.shifts ? "integrated" : this.jitter, blend: this.temporalWeight,
             });
             this.history.recordResolve(scale, fixed, auto, this.debugView);

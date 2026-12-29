@@ -259,6 +259,44 @@ it("standalone stages > temporal motion > stable point inputs follow camera, mat
     } finally { r.dispose(); }
 });
 
+it("standalone stages > temporal motion > fixed hybrid coverage accumulates only across identical inputs", async () => {
+    const r = new Renderer({width:64,height:48,present:false,upscaler:"taa"});
+    const scene = new Scene(), camera = new PerspectiveCamera(60,4/3,.01,100);
+    const material = new MeshBasicMaterial(), surface = new Mesh(new PlaneGeometry(2,2),material);
+    const sun = new DirectionalLight(0xffffff,2), shifts = SpatialResolve.rotated4();
+    surface.position.z = -2;
+    scene.add(surface,sun);
+    r.mode = "hybrid";
+    r.autoExposure = r.gi.enabled = r.caustics.enabled = r.ao.enabled = false;
+    r.antialiasing = {coverage:shifts,temporalBlend:.1};
+    const draw = () => { r.render(scene,camera); return r.graphicsSnapshot()!.taaStableInputs; };
+    try {
+        expect(draw()).toBe(false);
+        expect(draw()).toBe(true);
+        for (const edit of [() => { shifts.reverse(); }, () => { camera.position.x += .00001; },
+            () => { surface.position.y += .01; }, () => { sun.intensity += .5; }, () => r.resetTemporal()]) {
+            edit();
+            expect(draw()).toBe(false);
+            expect(draw()).toBe(true);
+        }
+        material.color.setRGB(0,1,0); material.needsUpdate = true;
+        expect(draw()).toBe(false);
+        const {pixels} = await r.sceneColor.readFloats("rgb"), k = (24*64+32)*3;
+        expect(pixels[k]!).toBeLessThan(.001);
+        expect(pixels[k+1]!).toBeGreaterThan(.99);
+        expect(draw()).toBe(true);
+        r.antialiasing = {coverage:shifts,temporalBlend:.1,perSample:[surface.material]};
+        expect(draw()).toBe(false);
+        expect(draw()).toBe(false);
+        r.antialiasing = {coverage:shifts,temporalBlend:.1};
+        expect(draw()).toBe(false);
+        expect(draw()).toBe(true);
+        surface.visible = false;
+        expect(draw()).toBe(false);
+        expect((await r.sceneColor.readFloats("rgb")).pixels[k+1]!).toBeLessThan(.001);
+    } finally { r.dispose(); }
+});
+
 it("standalone stages > temporal motion > stationary subpixel stripes retain energy across missed jitter phases", async () => {
     const r = new Renderer({width:64,height:32,present:false,upscaler:"taa"});
     const scene = new Scene(), camera = new PerspectiveCamera(90,2,.01,100);

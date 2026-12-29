@@ -59,7 +59,7 @@ export interface TemporalInputs {
      * Omit when projection depth ranges change or the previous guide is unavailable. */
     depthHistory?: { readonly depth: GpuTexture; readonly jitter: readonly [number, number] };
     /** Set only when the unjittered camera, geometry, illumination and layer inputs are unchanged.
-     * Point samples then keep accumulating at stationary pixels without inferring independent motion
+     * Point samples and repeated integrated patterns then keep accumulating at stationary pixels without inferring independent motion
      * from a color edge or clipping a missed subpixel feature. Depth rejection stays active. Default false. */
     stableInputs?: boolean;
     /** Fixed exposure ratio (曝光校正), current divided by previous. Default 1. Omit history across blackouts. */
@@ -126,7 +126,7 @@ export class TemporalResolve {
         const offset = jitter === "integrated" ? [0, 0] as const : jitter;
         checkTemporalJitter(offset);
         checkTemporalBlend(blend);
-        if (typeof stableInputs !== "boolean" || (stableInputs && jitter === "integrated")) fail("stableInputs requires point jitter and a boolean");
+        if (typeof stableInputs !== "boolean") fail("stableInputs must be a boolean");
         if (!Number.isFinite(historyScale) || !Number.isFinite(Math.fround(historyScale)) || Math.fround(historyScale) <= 0)
             fail("historyScale needs a finite positive float32 ratio of current to previous exposure");
         if (exposureState !== undefined) checkExposureState(exposureState);
