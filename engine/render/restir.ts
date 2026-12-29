@@ -61,7 +61,8 @@ export class RestirSettings {
     maxHistory = 96;
     /** Sample mesh emission on the side selected by the material, including mirrored instances and double-sided faces.
      * Each submitted triangle per instance occupies 64 bytes of packed data on both CPU and GPU before allocation slack.
-     * Inspect GraphicsSnapshot.restirEmissiveTriangles for the submitted count, not visible contribution. */
+     * Inspect GraphicsSnapshot.restirEmissiveTriangles for submitted count and GraphicsSnapshot.restirEmissiveUploadBytes
+     * for changed records. Stable instance slots reuse InstancedMesh.addUpdateRange and setMatrixAt edits. */
     emissiveMeshes = true;
     /** Range in meters of an emissive triangle's light. */
     emissiveRange = 8;
@@ -127,7 +128,9 @@ export class RestirDI {
     private sampling = "";
     /** Changes with uploaded light data and sampling settings, independent of camera jitter. */
     inputRevision = 0;
-    private triKey = "";
+    private emitterState: {key: string; version: number; start: number; count: number}[] = [];
+    /** Bytes submitted by actual triangle buffer writes during the latest update. */
+    emitterUploadBytes = 0;
     private triData = new Float32Array(0);
     private pipelines: { clear: ComputePipeline; insert: ComputePipeline; a: ComputePipeline; b: ComputePipeline; touch: ComputePipeline } | null = null;
 
@@ -146,6 +149,7 @@ export class RestirDI {
     /** Gathers the lights of the frame: uploads the clouds (when they changed) and the emissive triangles. */
     update(clouds: LightCloud[], emissive: Mesh[], view?: Matrix4, width = 0, height = 0): void {
         this.changedTiles = undefined;
+        this.emitterUploadBytes = 0;
         this.editCount = 0;
         const s = this.settings;
         this.cloudPos ??= this.ensureBuffer(null, 16, 16, "nova restir cloud positions");
@@ -203,46 +207,64 @@ export class RestirDI {
         const layout = clouds.map(c => `${c.id}:${c.count}`).join(",") + "|" +
             list.map(m => `${m.id}:${m.geometry.id}:${m.geometry.version}:${m instanceof InstancedMesh ? m.count : 1}`).join(",");
         if (layout !== this.lightLayout) { this.changedTiles = undefined; this.inputRevision++; this.fresh = true; this.lightLayout = layout; }
-        const key = `${s.emissiveRange}|` + list.map(m => [m.id, m.worldVersion, m.geometry.id, m.geometry.version,
-            m.material.id, m.material.version, m.material.side, m instanceof InstancedMesh ? `${m.instanceVersion}/${m.count}` : 0].join(":")).join(",");
-        if (key !== this.triKey) {
-            this.changedTiles = undefined;
-            this.inputRevision++;
-            this.triKey = "";
-            const count = this.gatherTriangles(list);
-            this.tris = this.ensureBuffer(this.tris, Math.max(1, count) * 64, 16, "nova restir triangles");
-            if (count > 0) this.tris.write(this.triData.subarray(0, count * 16));
-            // Never mark an unsuccessful allocation/upload as current. The same input must be retryable.
-            this.triCount = count;
-            this.triKey = key;
-        }
+        this.updateEmitters(list);
     }
 
-    private gatherTriangles(meshes: Mesh[]): number {
+    private updateEmitters(meshes: Mesh[]): void {
         const range = this.settings.emissiveRange;
-        // Size once, then fill in stable mesh/instance order. No per-batch truncation or
-        // transient doubling when a large mesh exceeds the previous allocation by one face.
+        if (!meshes.length && !this.triCount) return;
         let total = 0;
+        const previous = this.emitterState;
         const batches = meshes.flatMap(mesh => {
             const g = mesh.geometry, pos = g.getAttribute("position");
             if (!pos) return [];
-            const idx = g.index;
-            const triangles = Math.floor((idx ? idx.count : pos.count) / 3);
+            const idx = g.index, triangles = Math.floor((idx ? idx.count : pos.count) / 3);
             const instanced = mesh instanceof InstancedMesh ? mesh : null;
             const copies = instanced ? instanced.count : 1;
-            total += triangles * copies;
-            return [{mesh, pos, idx, triangles, instanced, copies}];
-        });
-        const out = total * 16 > this.triData.length ? new Float32Array(total * 16) : this.triData;
-        let n = 0;
-        for (const {mesh, pos, idx, triangles, instanced, copies} of batches) {
             const m = mesh.material as unknown as EmissiveMaterial;
             const er = m.emissive.r * m.emissiveIntensity, eg = m.emissive.g * m.emissiveIntensity, eb = m.emissive.b * m.emissiveIntensity;
+            const key = [mesh.id, mesh.worldVersion, g.id, g.version, triangles, mesh.material.side, er, eg, eb, range].join(":");
+            const state = {key, version: instanced?.instanceVersion ?? 0, start: total, count: triangles * copies};
+            total += state.count;
+            return [{mesh, pos, idx, triangles, instanced, copies, er, eg, eb, state}];
+        });
+        const full = !this.tris || this.tris.disposed || this.tris.size < total * 64 || total * 16 > this.triData.length;
+        if (!full && total === this.triCount && previous.length === batches.length && batches.every(({state}, i) => {
+            const old = previous[i]!;
+            return old.key === state.key && old.version === state.version && old.count === state.count;
+        })) return;
+        this.changedTiles = undefined;
+        this.inputRevision++;
+        // If packing or any upload fails, no partial layout may be reused on retry.
+        this.emitterState = [];
+        if (total * 16 > this.triData.length) this.triData = new Float32Array(total * 16);
+        const out = this.triData;
+        this.tris = this.ensureBuffer(this.tris, Math.max(1, total) * 64, 16, "nova restir triangles");
+        let start = 0, end = 0;
+        const flush = (): void => {
+            if (start === end) return;
+            const data = out.subarray(start * 16, end * 16);
+            this.tris!.write(data, start * 64);
+            this.emitterUploadBytes += data.byteLength;
+        };
+        for (const [index, {mesh, pos, idx, triangles, instanced, copies, er, eg, eb, state}] of batches.entries()) {
+            const old = previous[index];
+            let changed: number[] | undefined;
+            if (!full && old && old.key === state.key && old.start === state.start && old.count === state.count) {
+                if (old.version === state.version) continue;
+                const edits = instanced?.changesSince(old.version);
+                if (edits) changed = edits.filter(i => i < copies).sort((a,b) => a-b);
+            }
             const pa = pos.array, stride = pos.itemSize;
             const base = mesh.matrixWorld.elements;
             const transform = new Matrix4(), e = transform.elements;
             const a = [0, 0, 0], b = [0, 0, 0], c = [0, 0, 0];
-            for (let k = 0; k < copies; k++) {
+            for (let i = 0; i < (changed?.length ?? copies); i++) {
+                const k = changed ? changed[i]! : i;
+                let n = state.start + k * triangles;
+                // Coalesce adjacent writes, including contiguous runs spanning mesh boundaries.
+                if (end !== n) { flush(); start = n; }
+                end = n + triangles;
                 if (instanced) {
                     // world * instance (column-major)
                     const im = instanced.instanceMatrix, o = k * 16;
@@ -273,8 +295,9 @@ export class RestirDI {
                 }
             }
         }
-        this.triData = out;
-        return n;
+        flush();
+        this.triCount = total;
+        this.emitterState = batches.map(batch => batch.state);
     }
 
     private ensureBuffer(buf: GpuBuffer | null, bytes: number, stride: number, name: string): GpuBuffer {
@@ -407,8 +430,11 @@ export class RestirDI {
         this.reservoirs = [null, null];
         this.geom = [null, null];
         this.diffuse = this.specular = null;
-        this.sizeKey = this.cellsKey = this.cloudVersions = this.triKey = this.lightLayout = "";
+        this.sizeKey = this.cellsKey = this.cloudVersions = this.lightLayout = "";
         this.positions = this.colors = new Float32Array(0);
+        this.emitterState = [];
+        this.triData = new Float32Array(0);
+        this.emitterUploadBytes = 0;
         this.cloudCount = this.triCount = 0;
         this.ran = false;
         this.reset();

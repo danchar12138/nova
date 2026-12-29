@@ -2277,3 +2277,45 @@ it("exact graphics > light grid retains emission when subdividing a large source
         }
     } finally { r.dispose(); }
 });
+
+it("exact graphics > light grid uploads only changed emitter slots and refreshes moved ranges", async () => {
+    const r=view(), other=view(), scene=new Scene(), camera=new PerspectiveCamera(60,1,.01,100);
+    for(const v of [r,other]) {
+        v.mode="hybrid"; v.antialiasing="none"; v.restir.emissiveRange=2;
+        v.rayTracedGi=v.rayTracedShadows=v.rayTracedReflections=v.ssr.enabled=false;
+    }
+    const wall=new Mesh(new PlaneGeometry(8,8),new MeshStandardMaterial({roughness:1}));
+    wall.position.z=-3;
+    const material=new MeshStandardMaterial({emissive:new Color(0,40,0),side:BackSide});
+    const lamps=new InstancedMesh(new PlaneGeometry(.4,.4),material,5);
+    const move=(slot:number,x:number)=>lamps.setMatrixAt(slot,new Matrix4().makeTranslation(x,0,-2));
+    for(let i=0;i<5;i++) move(i,10+i);
+    const fixed=new Mesh(new PlaneGeometry(.4,.4,32,32),new MeshStandardMaterial({emissive:new Color(2,0,0),side:BackSide}));
+    fixed.position.set(-40,0,-2);
+    scene.add(wall,fixed,lamps);
+    const draw=async (v:Renderer,count:number,lit:boolean)=>{
+        v.resetTemporal(); v.render(scene,camera);
+        expect(v.graphicsSnapshot()!.restirEmissiveUploadBytes).toBe(count*64);
+        const rgb=await linearSceneRgb(v), green=rgb[3*(15*32+16)+1]!;
+        if (lit) expect(green).toBeGreaterThan(.02);
+        else expect(green).toBeLessThan(.001);
+    };
+    try {
+        await draw(r,2058,false); await draw(other,2058,false);
+        await draw(r,0,false);
+        move(3,.7); await draw(r,2,true); await draw(other,2,true);
+        move(3,13); move(1,11.5); await draw(r,4,false);
+        move(4,.7); await draw(r,2,true);
+        // A view that missed an entire edit batch must refresh this mesh, not the static neighbour.
+        await draw(other,10,true);
+        lamps.position.x=5; await draw(r,10,false);
+        lamps.position.x=0; await draw(r,10,true);
+        material.side=FrontSide; material.needsUpdate=true; await draw(r,10,false);
+        material.side=BackSide; material.needsUpdate=true; await draw(r,10,true);
+        scene.remove(fixed); await draw(r,10,true);
+        lamps.count=4; await draw(r,8,false);
+        lamps.count=5; await draw(r,10,true);
+        r.restir.emissiveMeshes=false; await draw(r,0,false);
+        r.restir.emissiveMeshes=true; await draw(r,10,true);
+    } finally {r.dispose(); other.dispose();}
+});

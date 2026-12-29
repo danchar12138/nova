@@ -1714,6 +1714,8 @@ export class Renderer {
             restir: !reference && this.restirDI.ran,
             /** 发光网格提交三角形数，含实例。Area samples submitted to the light grid, before visibility and candidate selection. */
             restirEmissiveTriangles: !reference && this.restirDI.ran ? this.restirDI.emissiveTriangles : 0,
+            /** 本帧发光三角形缓冲上传字节数。Queued emitter record bytes, independent of visibility and GPU execution. */
+            restirEmissiveUploadBytes: this.restirDI.emitterUploadBytes,
             /** NRD received an estimate of irradiance change at previous receivers before visibility.
              * Same light layout, 1–64 changed cloud points and valid history. One R8 texel per render pixel,
              * allocated on demand. Does not measure rejected weight or shadow motion. */
