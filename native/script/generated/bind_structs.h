@@ -50,6 +50,8 @@ bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::ImageData& out, const s
 v8::Local<v8::Value> toJs(Ctx& c, const script::api::ImageData& v);
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::CookedImage& out, const std::string& what);
 v8::Local<v8::Value> toJs(Ctx& c, const script::api::CookedImage& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::AssetResult& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const script::api::AssetResult& v);
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::VgContainerInfo& out, const std::string& what);
 v8::Local<v8::Value> toJs(Ctx& c, const script::api::VgContainerInfo& v);
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::VgBakeResult& out, const std::string& what);

@@ -5,10 +5,24 @@
 #include <atomic>
 #include <cerrno>
 #include <cstdio>
+#include <fstream>
 #include <string>
 #include <system_error>
 
 namespace nova {
+
+Result<std::vector<uint8_t>> readWholeFile(const std::filesystem::path& path) {
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    if (!in)
+        return makeError(err::IO_1, "cannot open " + path.string());
+    const std::streamoff length = in.tellg();
+    if (length < 0 || !in.seekg(0))
+        return makeError(err::IO_1, "cannot size " + path.string());
+    std::vector<uint8_t> bytes(static_cast<size_t>(length));
+    if (length && !in.read(reinterpret_cast<char*>(bytes.data()), length))
+        return makeError(err::IO_1, "short read: " + path.string());
+    return bytes;
+}
 
 Result<void> publishBytes(const std::filesystem::path& path, std::span<const uint8_t> data, bool overwrite) {
     // Live consumers may open the final name immediately. Only expose a complete, closed file.

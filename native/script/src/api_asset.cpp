@@ -1,10 +1,15 @@
 // Native file-system and asset functions declared in api/asset_api.h. Every path is checked against the sandbox.
 
+#include <algorithm>
+#include <condition_variable>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <mutex>
+#include <thread>
 
 #include "../api/asset_api.h"
 #include "host_internal.h"
@@ -86,6 +91,15 @@ Error denied(const std::string& path, const char* what) {
 
 // ---- cooked standalone textures (imageCook) ---------------------------------------------------------------------------------
 
+void recordBake(const std::string& key, const fs::path& path) {
+    if (const char* file = std::getenv("NOVA_RECORD_BAKES"); file && *file) {
+        static std::mutex mutex;
+        std::lock_guard lock(mutex);
+        std::ofstream list(file, std::ios::app);
+        list << key << "\t" << path.generic_string() << "\n";
+    }
+}
+
 bool parseUse(const std::string& use, asset::TextureUse& out) {
     if (use == "color") out = asset::TextureUse::Color;
     else if (use == "data") out = asset::TextureUse::Data;
@@ -161,9 +175,7 @@ Result<std::vector<uint8_t>> fsRead(const std::string& path) {
     const fs::path p = resolve(path);
     if (!canRead(p)) return denied(path, "reading");
     if (const std::string name = pakName(p); !name.empty() && pak::mounted()->exists(name)) return pak::mounted()->read(name);
-    std::ifstream in(p, std::ios::binary);
-    if (!in) return makeError(err::IO_1, "cannot open " + p.string());
-    return std::vector<uint8_t>((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    return readWholeFile(p);
 }
 
 bool fsExists(const std::string& path) {
@@ -253,10 +265,7 @@ Result<std::string> assetCook(const std::string& path, double scale, bool compre
     if (!result) return result.error();
     const auto& out = result.value().path;
     // Record only validated hits and successful cooks. GLTFLoader reports findings from the same baked header.
-    if (const char* file = std::getenv("NOVA_RECORD_BAKES"); file && *file) {
-        std::ofstream list(file, std::ios::app);
-        list << bakeKey(p, options.scale, compress) << "\t" << out.generic_string() << "\n";
-    }
+    recordBake(bakeKey(p, options.scale, compress), out);
     return out.generic_string();
 }
 
@@ -291,9 +300,10 @@ Result<CookedImage> imageCook(const std::string& path, const std::string& use, b
         if (!r) return r.error();
         bytes = std::move(r.value());
     } else {
-        std::ifstream in(p, std::ios::binary);
-        if (!in) return makeError(err::IO_1, "cannot open " + p.string());
-        bytes.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        auto file = readWholeFile(p);
+        if (!file)
+            return file.error();
+        bytes = file.takeValue();
     }
     uint64_t h = 1469598103934665603ull;
     auto mix = [&](const void* data, size_t n) {
@@ -308,19 +318,12 @@ Result<CookedImage> imageCook(const std::string& path, const std::string& use, b
     mix(&version, sizeof(version));
     const fs::path cacheDir = (s->userDir.empty() ? s->projectDir / ".nova" : s->userDir) / "cache";
     const fs::path out = cacheDir / (p.stem().string() + "-" + std::format("{:016x}", h) + ".nbtex");
-    auto record = [&] {
-        if (const char* file = std::getenv("NOVA_RECORD_BAKES"); file && *file) {
-            std::ofstream list(file, std::ios::app);
-            list << key << "\t" << out.generic_string() << "\n";
-        }
-    };
     std::error_code ec;
     if (fs::exists(out, ec)) {
-        std::ifstream in(out, std::ios::binary);
-        const std::vector<uint8_t> cachedBytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        auto cached = readWholeFile(out);
         CookedImage c;
-        if (parseCooked(cachedBytes, c)) {
-            record();
+        if (cached && parseCooked(cached.value(), c)) {
+            recordBake(key, out);
             return c;
         }
     }
@@ -338,11 +341,10 @@ Result<CookedImage> imageCook(const std::string& path, const std::string& use, b
     CookedImage result = toCookedImage(cooked.takeValue());
     fs::create_directories(cacheDir, ec);
     const std::vector<uint8_t> file = serializeCooked(result);
-    {
-        std::ofstream o(out, std::ios::binary);
-        if (o) o.write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
-    }
-    record();
+    if (auto saved = publishBytes(out, file, true); saved)
+        recordBake(key, out);
+    else if (std::getenv("NOVA_RECORD_BAKES"))
+        return saved.error();
     return result;
 }
 
@@ -406,6 +408,144 @@ Result<CookedImage> imageCutout(std::span<const uint8_t> rgba, uint32_t width, u
     request.format = format;
     request.cutout = asset::CutoutFilter{alphaTest, linear, repeatU, repeatV};
     return cookPixels(rgba, width, height, request);
+}
+
+namespace {
+struct Load {
+    uint32_t ticket;
+    std::string path, mode;
+    double scale;
+    bool compress, srgb;
+    std::string format;
+};
+
+// The host owns immutable paths and the mounted archive until stopAssetLoads joins.
+// Never use V8, GPU objects or the main thread's synchronous task scheduler here.
+Result<AssetResult> loadAsset(const Load& job, TaskSystem& tasks) {
+    AssetResult out;
+    out.ticket = job.ticket;
+    if (job.mode == "model") {
+        auto baked = assetCook(job.path, job.scale, job.compress);
+        if (!baked)
+            return baked.error();
+        auto bytes = fsRead(baked.value());
+        if (!bytes)
+            return bytes.error();
+        out.data = bytes.takeValue();
+        return out;
+    }
+    if (job.mode == "image") {
+        const auto use = job.format == "bc5" ? "normal" : job.format == "bc4" ? "mask" : job.srgb ? "color" : "data";
+        auto cooked = imageCook(job.path, use, job.srgb, job.format);
+        if (!cooked)
+            return cooked.error();
+        auto& image = cooked.value();
+        if (image.format != "rgba8") {
+            out.width = image.width;
+            out.height = image.height;
+            out.levels = image.levels;
+            out.format = image.format;
+            out.data = std::move(image.data);
+            if (out.format == "bc5" && out.levels > 1) {
+                if (!out.width || !out.height || out.width > 16384 || out.height > 16384 ||
+                    asset::bcLevelBytes(asset::BcFormat::Bc5, out.width, out.height) > out.data.size())
+                    return makeError(err::ASSET_1, "invalid BC5 image: " + job.path);
+                if (!tasks.threadCount())
+                    tasks.init(std::clamp(std::thread::hardware_concurrency() / 4, 1u, 4u));
+                out.directions = asset::buildBc5Footprint(out.data.data(), out.width, out.height, &tasks);
+            }
+            return out;
+        }
+    } else if (job.mode != "decode")
+        return makeError(err::ASSET_1, "unknown asset load mode");
+    auto decoded = imageDecode(job.path);
+    if (!decoded)
+        return decoded.error();
+    out.width = decoded.value().width;
+    out.height = decoded.value().height;
+    out.format = decoded.value().hdr ? "rgba32f" : "rgba8";
+    out.data = std::move(decoded.value().data);
+    return out;
+}
+
+struct AssetQueue {
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::deque<Load> pending;
+    std::deque<std::pair<uint32_t, Result<AssetResult>>> ready;
+    bool stopping = false;
+    uint32_t serial = 0, consumed = 0;
+    std::thread worker;
+
+    ~AssetQueue() {
+        {
+            std::lock_guard lock(mutex);
+            stopping = true;
+        }
+        changed.notify_one();
+        if (worker.joinable())
+            worker.join();
+    }
+
+    void run() {
+        TaskSystem tasks;
+        std::unique_lock lock(mutex);
+        for (;;) {
+            changed.wait(lock, [this] { return stopping || (!pending.empty() && ready.size() < 2); });
+            if (stopping)
+                return;
+            Load job = std::move(pending.front());
+            pending.pop_front();
+            lock.unlock();
+            auto result = [&]() -> Result<AssetResult> {
+                try {
+                    return loadAsset(job, tasks);
+                } catch (const std::exception& e) {
+                    return makeError(err::ASSET_1, job.path + ": " + e.what());
+                }
+            }();
+            lock.lock();
+            ready.emplace_back(job.ticket, std::move(result));
+            changed.notify_all();
+        }
+    }
+};
+std::unique_ptr<AssetQueue> loads;
+}  // namespace
+
+void stopAssetLoads() {
+    loads.reset();
+}
+
+uint32_t assetSubmit(const std::string& path, const std::string& mode, double scale, bool compress, bool srgb,
+                     const std::string& format) {
+    if (!loads) {
+        loads = std::make_unique<AssetQueue>();
+        loads->worker = std::thread(&AssetQueue::run, loads.get());
+    }
+    std::lock_guard lock(loads->mutex);
+    if (++loads->serial == 0)
+        ++loads->serial;
+    loads->pending.push_back({loads->serial, path, mode, scale, compress, srgb, format});
+    loads->changed.notify_one();
+    return loads->serial;
+}
+
+Result<AssetResult> assetPoll(uint32_t ticket, bool wait) {
+    if (!loads)
+        return makeError(err::ASSET_1, "no active asset queue");
+    std::unique_lock lock(loads->mutex);
+    if (wait && ticket && ticket <= loads->serial && ticket > loads->consumed)
+        loads->changed.wait(lock, [] { return !loads->ready.empty(); });
+    if (loads->ready.empty())
+        return AssetResult{};
+    if (loads->ready.front().first != ticket)
+        return makeError(err::ASSET_1, "poll assets in submission order");
+    auto result = std::move(loads->ready.front().second);
+    loads->ready.pop_front();
+    loads->consumed = ticket;
+    loads->changed.notify_one();
+    return result;
 }
 
 }  // namespace nova::script::api

@@ -6,7 +6,7 @@ import {
 import { time } from "../clock";
 import { renderConfig } from "../app";
 import type { BakedGeometry } from "../assets/gltf";
-import { bc5Footprint, buildMipChainRgba8, buildNormalFootprint, cutoutOptions } from "../assets/mips";
+import { takeDirections, bc5Footprint, buildMipChainRgba8, buildNormalFootprint, cutoutOptions } from "../assets/mips";
 import { NovaError } from "../errors";
 import { packFiniteHalf } from "../math/half";
 import { Matrix4, type Sphere } from "../math";
@@ -994,7 +994,7 @@ export class GpuSceneResources extends GpuGeometryCache {
             w = Math.max(1, w >> 1);
             h = Math.max(1, h >> 1);
         }
-        const packed = normalVariance && t.format === "bc5" ? bc5Footprint(source, t.width, t.height) : undefined;
+        const packed = normalVariance && t.format === "bc5" ? takeDirections(t) ?? bc5Footprint(source, t.width, t.height) : undefined;
         const stats = packed ?? footprint?.directions;
         const gpu = shared ?? createTexture({
             width: t.width, height: t.height, format, mipLevels: levels, usage: TextureUsage.Sampled | TextureUsage.CopyDst,

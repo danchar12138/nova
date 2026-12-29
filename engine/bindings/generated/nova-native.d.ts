@@ -220,6 +220,16 @@ export interface CookedImage {
   data?: ArrayBuffer;
 }
 
+export interface AssetResult {
+  ticket?: number;
+  width?: number;
+  height?: number;
+  levels?: number;
+  format?: string;
+  data?: ArrayBuffer;
+  directions?: ArrayBuffer;
+}
+
 export interface VgContainerInfo {
   id?: number;
   meshCount?: number;
@@ -927,6 +937,14 @@ export interface Native {
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   gpuService(name: string, requestJson: string): string;
+  /** Queue file IO and cooking. Modes: model, decode or image. Capture options before returning. */
+  assetSubmit(path: string, mode: string, scale: number, compress: boolean, srgb: boolean, format: string): number;
+  /**
+   * Ordered completion. Wait only for deterministic frames. Zero ticket while pending. Failures consume the matching
+   * request.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  assetPoll(ticket: number, wait: boolean): AssetResult;
   /**
    * Reads a whole file.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.

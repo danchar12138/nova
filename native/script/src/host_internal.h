@@ -39,6 +39,7 @@ struct ScriptAllocation {
 
 /// Packaged games keep `<project>/.nova/...` and `<project>/saves/...` in the user data directory; returns `p` unchanged otherwise.
 namespace api {
+void stopAssetLoads();
 std::filesystem::path mapUserPath(const std::filesystem::path& p);
 }
 

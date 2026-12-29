@@ -70,3 +70,19 @@ export function buildNormalFootprint(source: Uint8Array, width: number, height: 
 export function bc5Footprint(source: Uint8Array, width: number, height: number): Uint8Array {
     return new Uint8Array(native.imageMipChain(source, width, height, "bc5-tensor"));
 }
+
+// Consume the CPU copy after upload. Reject results invalidated by edits or hot replacement.
+const prepared = new WeakMap<Texture, { version: number; data: WeakRef<NonNullable<Texture["data"]>>; width: number; height: number; bytes: Uint8Array }>();
+
+/** @internal Retain only until the first normal binding or source collection. */
+export function prepareDirections(t: Texture, bytes: Uint8Array): void {
+    if (t.data) prepared.set(t, {version:t.version, data:new WeakRef(t.data), width:t.width, height:t.height, bytes});
+}
+
+/** @internal */
+export function takeDirections(t: Texture): Uint8Array | undefined {
+    const entry = prepared.get(t);
+    if (!entry) return;
+    prepared.delete(t);
+    if (entry.version === t.version && entry.data.deref() === t.data && entry.width === t.width && entry.height === t.height) return entry.bytes;
+}

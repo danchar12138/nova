@@ -7,6 +7,7 @@
 #include <fstream>
 
 #include "nova/asset/bcn.h"
+#include "nova/core/file_io.h"
 #include "nova/core/tasks.h"
 
 #define STB_IMAGE_STATIC
@@ -41,10 +42,10 @@ Result<DecodedImage> decodeImageMemory(std::span<const uint8_t> bytes, const std
 }
 
 Result<DecodedImage> decodeImageFile(const std::filesystem::path& path) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) return makeError(err::IO_1, "cannot open image file " + path.string());
-    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    return decodeImageMemory(bytes, path.string());
+    auto bytes = readWholeFile(path);
+    if (!bytes)
+        return bytes.error();
+    return decodeImageMemory(bytes.value(), path.string());
 }
 
 uint32_t mipLevelCount(uint32_t width, uint32_t height) {

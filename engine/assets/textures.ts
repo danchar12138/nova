@@ -1,7 +1,8 @@
 // Image loaders: TextureLoader (PNG, JPG, TGA, BMP) and HDRLoader (Radiance .hdr environment maps).
-import { native } from "nova-native";
+import { requestAsset } from "./pending";
+import { native, type AssetResult } from "nova-native";
 import { Texture } from "../scene/texture";
-import { cutoutLevels, cutoutOptions } from "./mips";
+import { prepareDirections, cutoutLevels, cutoutOptions } from "./mips";
 import { NovaError } from "../errors";
 import { touchMaterialsUsing, trackAsset } from "./hot";
 
@@ -10,38 +11,48 @@ export type CompressOption = boolean | "bc7" | "bc5" | "bc4";
 
 type ImageRequest = "hdr" | { srgb: boolean; compress: CompressOption };
 
-// Fills `t` from the image file `url`: the cooked block-compressed mip chain when the policy (or the forced format) compresses it, otherwise the decoded pixels.
-function fillTexture(t: Texture, url: string, request: ImageRequest): void {
-    if (request !== "hdr" && request.compress !== false && !/\.hdr$/i.test(url)) {
-        const { srgb, compress } = request;
-        const format = compress === true ? "auto" : compress;
-        const use = compress === "bc5" ? "normal" : compress === "bc4" ? "mask" : srgb ? "color" : "data";
+function imageOptions(url: string, request: ImageRequest) {
+    const srgb = request !== "hdr" && request.srgb;
+    const compress = request !== "hdr" && request.compress && !/\.hdr$/i.test(url);
+    const format = request !== "hdr" && typeof request.compress === "string" ? request.compress : "auto";
+    return {srgb, compress, format};
+}
+
+function readImage(url: string, request: ImageRequest): AssetResult {
+    const {srgb, compress, format} = imageOptions(url, request);
+    if (compress) {
+        const use = format === "bc5" ? "normal" : format === "bc4" ? "mask" : srgb ? "color" : "data";
         const cooked = native.imageCook(url, use, srgb, format);
-        if (cooked.format !== "rgba8" && cooked.data && cooked.width && cooked.height) {
-            t.data = new Uint8Array(cooked.data);
-            t.width = cooked.width;
-            t.height = cooked.height;
-            t.format = cooked.format as "bc7" | "bc5" | "bc4";
-            t.mipLevels = cooked.levels ?? 1;
-            t.needsUpdate = true;
-            return;
-        }
+        if (cooked.format !== "rgba8") return cooked;
     }
     const image = native.imageDecode(url);
-    if (!image.width || !image.height) throw new Error(`could not decode ${url}`);
-    if (request === "hdr" && !image.hdr) throw new NovaError("NV-ASSET-0001", `HDRLoader: '${url}' is not an HDR image`);
-    t.data = image.hdr ? new Float32Array(image.data!) : new Uint8Array(image.data!);
+    return {...image, format: image.hdr ? "rgba32f" : "rgba8"};
+}
+
+function fillTexture(t: Texture, url: string, request: ImageRequest, image = readImage(url, request)): void {
+    if (!image.width || !image.height || !image.data) throw new Error(`could not decode ${url}`);
+    const hdr = image.format === "rgba32f";
+    if (request === "hdr" && !hdr) throw new NovaError("NV-ASSET-0001", `HDRLoader: '${url}' is not an HDR image`);
+    t.data = hdr ? new Float32Array(image.data) : new Uint8Array(image.data);
     t.width = image.width;
     t.height = image.height;
-    t.format = image.hdr ? "rgba32f" : "rgba8";
-    t.mipLevels = 1;
+    t.format = image.format as Texture["format"];
+    t.mipLevels = image.levels ?? 1;
     t.needsUpdate = true;
 }
 
+async function backgroundTexture(url: string, request: ImageRequest): Promise<Texture> {
+    const {srgb, compress, format} = imageOptions(url, request);
+    const image = await requestAsset(url, compress ? "image" : "decode", 1, compress, srgb, format);
+    const t = loadTexture(url, request, undefined, image);
+    if (image.directions?.byteLength) prepareDirections(t, new Uint8Array(image.directions));
+    return t;
+}
+
 // Capture the file contract at load time. Validate a replacement before touching the live texture.
-function loadTexture(url: string, request: ImageRequest, onLoad?: (t: Texture) => void): Texture {
+function loadTexture(url: string, request: ImageRequest, onLoad?: (t: Texture) => void, image?: AssetResult): Texture {
     const t = new Texture();
-    fillTexture(t, url, request);
+    fillTexture(t, url, request, image);
     t.name = t.source = url;
     t.colorSpace = request !== "hdr" && request.srgb ? "srgb" : "linear";
     if (request === "hdr") {
@@ -75,12 +86,18 @@ export class TextureLoader {
     /** Block compression: `true` by policy (default), `false` never, `"bc7"` / `"bc5"` (normal maps, material `normalMap` only) / `"bc4"` (one channel, red) to force a format. */
     compress: CompressOption = true;
 
-    load(url: string, onLoad?: (t: Texture) => void): Texture {
-        const compress = this.compress, srgb = compress === "bc5" ? false : this.srgb;
-        return loadTexture(url, {srgb, compress}, onLoad);
+    private options() {
+        return {srgb: this.compress === "bc5" ? false : this.srgb, compress: this.compress};
     }
-    async loadAsync(url: string): Promise<Texture> {
-        return this.load(url);
+    load(url: string, onLoad?: (t: Texture) => void): Texture {
+        return loadTexture(url, this.options(), onLoad);
+    }
+    /** Read, decode, compress and prepare BC5 normal statistics off the game thread. Upload on first use.
+     * Resolves during frame processing in request order. Deterministic frames wait for one queued asset per frame.
+     * @effect 运行中后台加载贴图，避免读取和压缩阻塞游戏主线程。Stream texture files while the scene keeps rendering.
+     */
+    loadAsync(url: string): Promise<Texture> {
+        return backgroundTexture(url, this.options());
     }
 }
 
@@ -147,7 +164,8 @@ export class HDRLoader {
     load(url: string, onLoad?: (t: Texture) => void): Texture {
         return loadTexture(url, "hdr", onLoad);
     }
-    async loadAsync(url: string): Promise<Texture> {
-        return this.load(url);
+    /** Decode HDR off the game thread. Resolves in request order as frames advance. Deterministic frames wait for the next result. */
+    loadAsync(url: string): Promise<Texture> {
+        return backgroundTexture(url, "hdr");
     }
 }

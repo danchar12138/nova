@@ -71,8 +71,9 @@ describe("glTF assembly", () => {
             if (reject && p.primitiveIndex === 1) throw new Error("rejected by project");
             return {material};
         };
-        const model = await loader.loadAsync(url), mesh = model.meshes[0], initial = mesh.geometry;
+        const pending = loader.loadAsync(url);
         loader.mapPrimitive = undefined;
+        const model = await pending, mesh = model.meshes[0], initial = mesh.geometry;
         const next = input("mapped","replacement");
         material = after;
         reject = true;

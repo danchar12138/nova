@@ -13,6 +13,7 @@ import { display } from "./display";
 import "./debug";
 import { beginInputFrame } from "./input";
 import { deterministic } from "./random";
+import { pollAssets } from "./assets/pending";
 import { pollReadbacks } from "./gpu";
 
 export { time, display };
@@ -123,6 +124,7 @@ Object.assign(hooks, {
         time.elapsed += dt;
         time.frame = frame;
         pollReadbacks();
+        pollAssets();
         beginInputFrame(inputJson);
 
         if (!started) {

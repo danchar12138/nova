@@ -1,9 +1,11 @@
 // glTF 2.0 importer and baker. See include/nova/asset/cook.h for the output format.
 
 #include <meshoptimizer.h>
+#include <process.h>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <format>
@@ -21,6 +23,7 @@
 #include "nova/asset/cook.h"
 #include "nova/asset/image.h"
 #include "nova/asset/texture_cook.h"
+#include "nova/core/file_io.h"
 #include "nova/core/log.h"
 #include "vertex_half.h"
 
@@ -37,9 +40,10 @@ constexpr uint32_t kVertexFloats = 16;  // position 3, normal 3, uv0 2, tangent 
 // ---- file helpers ---------------------------------------------------------------------------------------------------
 
 bool readFileBytes(const fs::path& path, std::vector<uint8_t>& out) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) return false;
-    out.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    auto bytes = readWholeFile(path);
+    if (!bytes)
+        return false;
+    out = bytes.takeValue();
     return true;
 }
 
@@ -1371,7 +1375,8 @@ Result<CookReport> cookGltf(const fs::path& source, const fs::path& output, cons
 
         std::error_code ec;
         fs::create_directories(output.parent_path(), ec);
-        const fs::path temp = output.string() + ".tmp";
+        static std::atomic_uint64_t sequence{0};
+        const fs::path temp = output.string() + std::format(".{}.{}.tmp", _getpid(), sequence.fetch_add(1));
         {
             std::ofstream out(temp, std::ios::binary);
             if (!out) return makeError(err::IO_1, "cannot write " + temp.string());
@@ -1384,9 +1389,9 @@ Result<CookReport> cookGltf(const fs::path& source, const fs::path& output, cons
         }
         fs::rename(temp, output, ec);
         if (ec) {
-            fs::remove(output, ec);
-            fs::rename(temp, output, ec);
-            if (ec) return makeError(err::IO_1, "cannot move the baked file into place: " + ec.message());
+            std::error_code ignored;
+            fs::remove(temp, ignored);
+            return makeError(err::IO_1, "cannot move the baked file into place: " + ec.message());
         }
     } catch (const std::exception& e) {
         return makeError(err::ASSET_1, std::format("{}: {}", source.string(), e.what()));

@@ -1,6 +1,6 @@
 // Block-compressed textures: images of at least 256 x 256 texels are cooked to BC7 (BC5 / BC4 on request) with their whole mip chain, by
 // TextureLoader, GLTFLoader and compressTexture; `compress = false` keeps rgba8.
-import { DataTexture, GLTFLoader, MaterialXLoader, Mesh, MeshStandardMaterial, TextureLoader, compressTexture, fs } from "nova";
+import { time, reloadAsset, DataTexture, GLTFLoader, MaterialXLoader, Mesh, MeshStandardMaterial, TextureLoader, compressTexture, fs } from "nova";
 import { describe, expect, it } from "nova/test";
 
 const DIR = ".nova/test/bc";
@@ -164,4 +164,25 @@ describe("block-compressed textures", () => {
         loader.compress = false;
         expect(mapOf(await loader.loadAsync(`${DIR}/m/tri.gltf`))?.format).toBe("rgba8");
     });
+});
+
+it("background assets > captures options, isolates failures and reuses the live texture on reload", async () => {
+    const path=`${DIR}/queued.bmp`, loader=new TextureLoader();
+    fs.writeFile(path,bmp(64));
+    const frame=time.frame;
+    loader.compress="bc5";
+    const normal=loader.loadAsync(path);
+    const failure=loader.loadAsync("../outside.bmp").then(()=>"unexpected", e=>e.code);
+    loader.compress=false;
+    const raw=loader.loadAsync(path);
+    loader.compress="bc4";
+    const [a,code,b]=await Promise.all([normal,failure,raw]);
+    expect(time.frame).toBeGreaterThan(frame);
+    expect(code).toBe("NV-ASSET-0002");
+    expect([a.format,a.colorSpace,a.mipLevels,b.format,b.colorSpace,b.mipLevels]).toEqual(["bc5","linear",7,"rgba8","srgb",1]);
+    loader.compress="bc5";
+    expect(a.data).toEqual(loader.load(path).data);
+    fs.writeFile(path,bmp(32));
+    expect(reloadAsset(path).every(event=>event.ok)).toBe(true);
+    expect([a.width,b.width,a.format,b.format]).toEqual([32,32,"bc5","rgba8"]);
 });

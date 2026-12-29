@@ -1,5 +1,6 @@
 // GLTFLoader: loads a .gltf/.glb through the asset cooker (the model is baked once into .nova/cache and cached by
 // content hash), then builds Three.js-style objects whose vertex and texture data point straight into the baked file.
+import { requestAsset } from "./pending";
 import { native } from "nova-native";
 import { Box3, Matrix4, Quaternion, Sphere, Vector3 } from "../math";
 import { auditGeometry } from "../scene/geometry-audit";
@@ -200,9 +201,27 @@ export class GLTFLoader {
      */
     mapPrimitive?: GLTFPrimitiveMap;
 
-    /** Promise form of load. Cooking and assembly still run synchronously. */
+    /** Cook and read the file in the background. Assemble nodes and call mapPrimitive on the game thread.
+     * Options are captured on submission. At most one model is delivered per running frame. Deterministic frames wait for the next result.
+     * @effect 后台导入模型和烘焙依赖，场景保持运行。Load glTF without blocking the game thread on file IO or baking.
+     */
     async loadAsync(url: string): Promise<GLTF> {
-        return this.load(url);
+        const {scale, compress, mapPrimitive} = this;
+        const result = await requestAsset(url, "model", scale, compress, false, "");
+        return this.instantiate(url, this.fromBytes(url, result.data!), scale, compress, mapPrimitive);
+    }
+
+    private instantiate(url: string, source: PreparedGLTF, scale: number, compress: boolean, mapPrimitive?: GLTFPrimitiveMap) {
+        const gltf = source.assemble(mapPrimitive);
+        const updateFiles = trackAsset("model", url, [...source.dependencies], gltf, (owner) => {
+            const loader = new GLTFLoader();
+            loader.scale = scale;
+            loader.compress = compress;
+            const next = loader.prepare(url);
+            reloadModel(owner, next.assemble(mapPrimitive), !!mapPrimitive);
+            updateFiles(next.dependencies);
+        });
+        return gltf;
     }
     /** Load synchronously and track changes, retaining the optional completion and error callbacks. */
     load(url: string, onLoad?: (gltf: GLTF) => void, onProgress?: unknown): GLTF;
@@ -210,16 +229,7 @@ export class GLTFLoader {
     load(url: string, onLoad?: (gltf: GLTF) => void, _onProgress?: unknown, onError?: (error: unknown) => void): GLTF | undefined {
         try {
             const { scale, compress, mapPrimitive } = this;
-            const source = this.prepare(url);
-            const gltf = source.assemble(mapPrimitive);
-            const updateFiles = trackAsset("model", url, [...source.dependencies], gltf, (owner) => {
-                const loader = new GLTFLoader();
-                loader.scale = scale;
-                loader.compress = compress;
-                const next = loader.prepare(url);
-                reloadModel(owner, next.assemble(mapPrimitive), !!mapPrimitive);
-                updateFiles(next.dependencies);
-            });
+            const gltf = this.instantiate(url, this.prepare(url), scale, compress, mapPrimitive);
             onLoad?.(gltf);
             return gltf;
         } catch (e) {
@@ -235,7 +245,11 @@ export class GLTFLoader {
      */
     prepare(url: string): PreparedGLTF {
         const bakedPath = native.assetCook(url, this.scale, this.compress);
-        const baked = readBaked(native.fsRead(bakedPath));
+        return this.fromBytes(url, native.fsRead(bakedPath));
+    }
+
+    private fromBytes(url: string, bytes: ArrayBuffer): PreparedGLTF {
+        const baked = readBaked(bytes);
         const { header, blob, blobOffset } = baked;
 
         const textures = header.textures.map((t) => {

@@ -31,6 +31,27 @@ struct CookedImage {
     std::vector<uint8_t> data;  // the whole mip chain, level 0 first (BC blocks or RGBA8)
 };
 
+// @struct
+struct AssetResult {
+    uint32_t ticket = 0;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t levels = 1;
+    std::string format;
+    std::vector<uint8_t> data;
+    std::vector<uint8_t> directions;
+};
+
+// @fn
+/// Queue file IO and cooking. Modes: model, decode or image. Capture options before returning.
+uint32_t assetSubmit(const std::string& path, const std::string& mode, double scale, bool compress, bool srgb,
+                     const std::string& format);
+
+// @fn
+/// Ordered completion. Wait only for deterministic frames. Zero ticket while pending. Failures consume the matching
+/// request.
+Result<AssetResult> assetPoll(uint32_t ticket, bool wait);
+
 // @fn
 /// Reads a whole file.
 Result<std::vector<uint8_t>> fsRead(const std::string& path);

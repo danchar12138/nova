@@ -568,6 +568,42 @@ v8::Local<v8::Value> toJs(Ctx& c, const script::api::CookedImage& v) {
     return obj;
 }
 
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::AssetResult& out, const std::string& what) {
+    if (v->IsUndefined()) return true;
+    if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
+    v8::Local<v8::Object> obj = v.As<v8::Object>();
+    static const char* const known[] = {"ticket", "width", "height", "levels", "format", "data", "directions"};
+    if (!checkKnownFields(c, obj, known, what)) return false;
+    v8::Local<v8::Value> f;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "ticket")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.ticket, what + ".ticket")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "width")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.width, what + ".width")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "height")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.height, what + ".height")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "levels")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.levels, what + ".levels")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "format")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.format, what + ".format")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "data")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.data, what + ".data")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "directions")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.directions, what + ".directions")) return false;
+    return true;
+}
+
+v8::Local<v8::Value> toJs(Ctx& c, const script::api::AssetResult& v) {
+    v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
+    setField(c, obj, "ticket", toJs(c, v.ticket));
+    setField(c, obj, "width", toJs(c, v.width));
+    setField(c, obj, "height", toJs(c, v.height));
+    setField(c, obj, "levels", toJs(c, v.levels));
+    setField(c, obj, "format", toJs(c, v.format));
+    setField(c, obj, "data", toJs(c, v.data));
+    setField(c, obj, "directions", toJs(c, v.directions));
+    return obj;
+}
+
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::VgContainerInfo& out, const std::string& what) {
     if (v->IsUndefined()) return true;
     if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
@@ -2559,6 +2595,45 @@ void fn_gpuService(const v8::FunctionCallbackInfo<v8::Value>& args) {
     std::string a1{};
     if (!fromJs(c, args[1], a1, "gpuService(requestJson)")) return;
     auto r = api::gpuService(a0, a1);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_assetSubmit(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 6) {
+        typeError(c, "assetSubmit(path, mode, scale, compress, srgb, format) needs 6 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    std::string a0{};
+    if (!fromJs(c, args[0], a0, "assetSubmit(path)")) return;
+    std::string a1{};
+    if (!fromJs(c, args[1], a1, "assetSubmit(mode)")) return;
+    double a2{};
+    if (!fromJs(c, args[2], a2, "assetSubmit(scale)")) return;
+    bool a3{};
+    if (!fromJs(c, args[3], a3, "assetSubmit(compress)")) return;
+    bool a4{};
+    if (!fromJs(c, args[4], a4, "assetSubmit(srgb)")) return;
+    std::string a5{};
+    if (!fromJs(c, args[5], a5, "assetSubmit(format)")) return;
+    args.GetReturnValue().Set(toJs(c, api::assetSubmit(a0, a1, a2, a3, a4, a5)));
+}
+
+void fn_assetPoll(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 2) {
+        typeError(c, "assetPoll(ticket, wait) needs 2 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "assetPoll(ticket)")) return;
+    bool a1{};
+    if (!fromJs(c, args[1], a1, "assetPoll(wait)")) return;
+    auto r = api::assetPoll(a0, a1);
     if (!r) {
         throwResultError(c, r.error());
         return;
@@ -5689,6 +5764,8 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "gpuPassBeginTagged"), v8::Function::New(context, fn_gpuPassBeginTagged).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuNative"), v8::Function::New(context, fn_gpuNative).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuService"), v8::Function::New(context, fn_gpuService).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "assetSubmit"), v8::Function::New(context, fn_assetSubmit).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "assetPoll"), v8::Function::New(context, fn_assetPoll).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "fsRead"), v8::Function::New(context, fn_fsRead).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "fsExists"), v8::Function::New(context, fn_fsExists).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "fsWrite"), v8::Function::New(context, fn_fsWrite).ToLocalChecked()).Check();

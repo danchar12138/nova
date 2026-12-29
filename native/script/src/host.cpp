@@ -701,6 +701,7 @@ void reloadScripts(Host::Impl& impl) {
         }
     }
     if (impl.inspector && !impl.context.IsEmpty()) impl.inspector->contextDestroyed(impl.context.Get(impl.isolate));
+    api::stopAssetLoads();
     api::uiShutdown();
     impl.rejected.clear();
     impl.context.Reset();
@@ -735,6 +736,7 @@ Host::Host() = default;
 
 Host::~Host() {
     api::physicsDestroy();   // Jolt objects must not outlive the script that created them
+    api::stopAssetLoads();
     api::uiShutdown();
     api::audioShutdown();
     api::simReset();
