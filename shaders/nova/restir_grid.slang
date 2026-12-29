@@ -8,6 +8,7 @@ struct Params
     DescriptorHandle<StructuredBuffer<float4>> tris;
     DescriptorHandle<RWStructuredBuffer<uint>> cellCount;
     DescriptorHandle<RWStructuredBuffer<uint>> cellLights;
+    uint row;
 };
 ConstantBuffer<Params> p : register(b0);
 
@@ -27,22 +28,23 @@ void insertLights(uint3 id : SV_DispatchThreadID)
 {
     RestirParams rp = p.params[0];
     uint total = rp.cloudCount + rp.triCount;
-    if (id.x >= total)
+    uint light = id.x + id.y * p.row;
+    if (light >= total)
         return;
     float3 lower, upper, center = 0;
     float radius = 0;
     bool unlimited;
     float3 facing = 0;
-    if (id.x < rp.cloudCount)
+    if (light < rp.cloudCount)
     {
-        float4 pr = p.cloudPos[id.x];
+        float4 pr = p.cloudPos[light];
         center = pr.xyz; radius = pr.w; unlimited = pr.w <= 0;
         lower = pr.xyz - pr.w;
         upper = pr.xyz + pr.w;
     }
     else
     {
-        uint t = (id.x - rp.cloudCount) * 4;
+        uint t = (light - rp.cloudCount) * 4;
         float4 a = p.tris[t];
         float3 b = a.xyz + p.tris[t + 2].xyz, c = a.xyz + p.tris[t + 3].xyz;
         center = a.xyz; unlimited = a.w <= 0;
@@ -56,7 +58,7 @@ void insertLights(uint3 id : SV_DispatchThreadID)
         uint sharedCell = rp.gridDims.x * rp.gridDims.y * rp.gridDims.z;
         uint slot;
         InterlockedAdd(p.cellCount[sharedCell], 1u, slot);
-        if (slot < rp.gridDims.w) p.cellLights[sharedCell * rp.gridDims.w + slot] = id.x;
+        if (slot < rp.gridDims.w) p.cellLights[sharedCell * rp.gridDims.w + slot] = light;
         return;
     }
     // Clip against the grid itself. A fixed span starting at the negative corner
@@ -86,6 +88,6 @@ void insertLights(uint3 id : SV_DispatchThreadID)
                 uint slot;
                 InterlockedAdd(p.cellCount[cell], 1u, slot);
                 if (slot < rp.gridDims.w)
-                    p.cellLights[cell * rp.gridDims.w + slot] = id.x;
+                    p.cellLights[cell * rp.gridDims.w + slot] = light;
             }
 }

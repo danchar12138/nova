@@ -16,7 +16,6 @@ export type EmissiveMaterial = { emissive: { r: number; g: number; b: number }; 
 
 const GRID_X = 64, GRID_Y = 32, GRID_Z = 64;
 const MAX_LOCAL_EDITS = 64;
-const MAX_TRIANGLES = 262144;
 
 // Test each tile against the sphere in homogeneous clip space. No division by w:
 // the same bounds work across the eye plane and for parallel cameras.
@@ -60,7 +59,9 @@ export class RestirSettings {
     spatialRadius = 14;
     /** The temporal history counts at most this many samples. */
     maxHistory = 96;
-    /** Sample mesh emission on the side selected by the material, including mirrored instances and double-sided faces. */
+    /** Sample mesh emission on the side selected by the material, including mirrored instances and double-sided faces.
+     * Each submitted triangle per instance occupies 64 bytes of packed data on both CPU and GPU before allocation slack.
+     * Inspect GraphicsSnapshot.restirEmissiveTriangles for the submitted count, not visible contribution. */
     emissiveMeshes = true;
     /** Range in meters of an emissive triangle's light. */
     emissiveRange = 8;
@@ -130,7 +131,9 @@ export class RestirDI {
     private triData = new Float32Array(0);
     private pipelines: { clear: ComputePipeline; insert: ComputePipeline; a: ComputePipeline; b: ComputePipeline; touch: ComputePipeline } | null = null;
 
-    /** Number of lights (cloud points and emissive triangles) in the current frame. */
+    /** Packed area emitters, including instance copies. */
+    get emissiveTriangles(): number { return this.triCount; }
+    /** Total current point and area emitters. */
     get lightCount(): number { return this.cloudCount + this.triCount; }
     /** True when this frame has lights for ReSTIR to sample. */
     get active(): boolean { return this.settings.enabled && this.lightCount > 0; }
@@ -205,33 +208,36 @@ export class RestirDI {
         if (key !== this.triKey) {
             this.changedTiles = undefined;
             this.inputRevision++;
+            this.triKey = "";
+            const count = this.gatherTriangles(list);
+            this.tris = this.ensureBuffer(this.tris, Math.max(1, count) * 64, 16, "nova restir triangles");
+            if (count > 0) this.tris.write(this.triData.subarray(0, count * 16));
+            // Never mark an unsuccessful allocation/upload as current. The same input must be retryable.
+            this.triCount = count;
             this.triKey = key;
-            this.triCount = this.gatherTriangles(list);
-            this.tris = this.ensureBuffer(this.tris, Math.max(1, this.triCount) * 64, 16, "nova restir triangles");
-            if (this.triCount > 0) this.tris.write(this.triData.subarray(0, this.triCount * 16));
         }
     }
 
     private gatherTriangles(meshes: Mesh[]): number {
         const range = this.settings.emissiveRange;
-        let out = this.triData;
-        let n = 0;
-        for (const mesh of meshes) {
+        // Size once, then fill in stable mesh/instance order. No per-batch truncation or
+        // transient doubling when a large mesh exceeds the previous allocation by one face.
+        let total = 0;
+        const batches = meshes.flatMap(mesh => {
             const g = mesh.geometry, pos = g.getAttribute("position");
-            if (!pos) continue;
-            const m = mesh.material as unknown as EmissiveMaterial;
-            const er = m.emissive.r * m.emissiveIntensity, eg = m.emissive.g * m.emissiveIntensity, eb = m.emissive.b * m.emissiveIntensity;
+            if (!pos) return [];
             const idx = g.index;
-            const count = idx ? idx.count : pos.count;
-            const triangles = Math.floor(count / 3);
+            const triangles = Math.floor((idx ? idx.count : pos.count) / 3);
             const instanced = mesh instanceof InstancedMesh ? mesh : null;
             const copies = instanced ? instanced.count : 1;
-            if (n + triangles * copies > MAX_TRIANGLES) continue;
-            if ((n + triangles * copies) * 16 > out.length) {
-                const bigger = new Float32Array(Math.max((n + triangles * copies) * 16, out.length * 2));
-                bigger.set(out);
-                out = bigger;
-            }
+            total += triangles * copies;
+            return [{mesh, pos, idx, triangles, instanced, copies}];
+        });
+        const out = total * 16 > this.triData.length ? new Float32Array(total * 16) : this.triData;
+        let n = 0;
+        for (const {mesh, pos, idx, triangles, instanced, copies} of batches) {
+            const m = mesh.material as unknown as EmissiveMaterial;
+            const er = m.emissive.r * m.emissiveIntensity, eg = m.emissive.g * m.emissiveIntensity, eb = m.emissive.b * m.emissiveIntensity;
             const pa = pos.array, stride = pos.itemSize;
             const base = mesh.matrixWorld.elements;
             const transform = new Matrix4(), e = transform.elements;
@@ -272,8 +278,8 @@ export class RestirDI {
     }
 
     private ensureBuffer(buf: GpuBuffer | null, bytes: number, stride: number, name: string): GpuBuffer {
-        if (buf && buf.size >= bytes) return buf;
-        buf?.dispose();
+        if (buf && !buf.disposed && buf.size >= bytes) return buf;
+        if (buf && !buf.disposed) buf.dispose();
         const elements = Math.max(4, Math.ceil((bytes * 1.25) / stride));
         return createBuffer({ size: elements * stride, stride, usage: BufferUsage.Storage | BufferUsage.CopyDst, name });
     }
@@ -360,7 +366,9 @@ export class RestirDI {
         const cells = GRID_X * GRID_Y * GRID_Z + 1; // final list holds unbounded emitters
         const gridParams = { params: this.params, cloudPos: this.cloudPos, tris: this.tris, cellCount: this.cellCount!.uav, cellLights: this.cellLights!.uav };
         pl.clear.dispatchThreads(gridParams, [cells]);
-        pl.insert.dispatchThreads(gridParams, [this.lightCount]);
+        // Keep each row within the GPU dispatch limit. Full rows divide evenly into thread groups.
+        const row = Math.min(65536, this.lightCount);
+        pl.insert.dispatchThreads({...gridParams, row}, [row, Math.ceil(this.lightCount / row)]);
         for (const r of [this.cellCount!, this.cellLights!, this.reservoirs[prev]!, this.geom[prev]!]) touch(r);
         pl.a.dispatchThreads({
             frame: inputs.frame, instances: inputs.instances, materials: inputs.materials, lights: inputs.lights, env: inputs.env, visibility: inputs.visibility,

@@ -2033,6 +2033,13 @@ it("exact graphics > light grid preserves point energy across candidate and mask
             }
             scene.remove(lights);
         }
+        // Only the first source in the second dispatch row can reach the wall.
+        const rows=new LightCloud(65537,{range:1});
+        for(let i=0;i<65536;i++) rows.set(i,400,0,0,0,0,0);
+        rows.set(65536,.1,.1,-2.5,1,0,0);
+        scene.add(rows); r.resetTemporal(); r.render(scene,camera);
+        expect((await linearSceneRgb(r))[k]).toBeCloseTo(reference,3);
+        scene.remove(rows);
         // One local slot cannot exclude the only reachable point. The grid boundary
         // and nonpositive range must not create a second distance cutoff.
         const sparse=new LightCloud(2,{range:1}).set(0,3,.1,-2.5,1,0,0).set(1,.1,.1,-2.5,1,0,0);
@@ -2240,6 +2247,33 @@ it("exact graphics > light grid tests the full segment up to a point lamp", asyn
                 }
                 scene.remove(lights);
             }
+        }
+    } finally { r.dispose(); }
+});
+
+it("exact graphics > light grid retains emission when subdividing a large source", async () => {
+    const r=view(), scene=new Scene(), camera=new PerspectiveCamera(60,1,.01,100);
+    r.mode="hybrid"; r.antialiasing="none";
+    r.rayTracedGi=r.rayTracedShadows=r.rayTracedReflections=r.ssr.enabled=false;
+    r.restir.emissiveMeshes=true; r.restir.emissiveRange=2;
+    const wall=new Mesh(new PlaneGeometry(8,8),new MeshStandardMaterial({roughness:1}));
+    wall.position.z=-3;
+    scene.add(wall);
+    const material=new MeshStandardMaterial({emissive:new Color(0,40,0),side:BackSide});
+    try {
+        let reference=0;
+        for (const n of [1,512,513]) {
+            const geo=new PlaneGeometry(.4,.4,n,Math.min(n,256));
+            const lamp=new Mesh(geo,material);
+            lamp.position.set(.7,0,-2); scene.add(lamp);
+            r.resetTemporal(); r.render(scene,camera);
+            const rgb=await linearSceneRgb(r);
+            expect(r.graphicsSnapshot()!.restirEmissiveTriangles).toBe(2*n*Math.min(n,256));
+            let green=0;
+            for(let y=12;y<20;y++) for(let x=12;x<18;x++) green+=rgb[3*(y*32+x)+1]!/48;
+            if (!reference) reference=green;
+            if (!(green>.03 && Math.abs(green/reference-1)<.25)) throw new Error(JSON.stringify({n,green,reference}));
+            scene.remove(lamp);
         }
     } finally { r.dispose(); }
 });

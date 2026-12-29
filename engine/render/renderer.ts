@@ -1712,6 +1712,8 @@ export class Renderer {
             radianceCache: Object.freeze({ route: this.cacheRoute, submitted: this.cacheRan }),
             /** Direct lighting reuse only. For indirect bounce reuse see {@link GraphicsSnapshot.restirGi}. */
             restir: !reference && this.restirDI.ran,
+            /** 发光网格提交三角形数，含实例。Area samples submitted to the light grid, before visibility and candidate selection. */
+            restirEmissiveTriangles: !reference && this.restirDI.ran ? this.restirDI.emissiveTriangles : 0,
             /** NRD received an estimate of irradiance change at previous receivers before visibility.
              * Same light layout, 1–64 changed cloud points and valid history. One R8 texel per render pixel,
              * allocated on demand. Does not measure rejected weight or shadow motion. */
