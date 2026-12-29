@@ -167,7 +167,7 @@ float3 rsOctDecode(float2 f)
     return normalize(n);
 }
 
-/// Position, normal and roughness of a pixel in four words; the last word is non-zero for every real surface (0: no surface).
+/// Position, normal and roughness of a pixel in four words; bit 31 marks a reusable surface (0: empty, kRsDirect: resolved).
 uint4 rsPackGeom(float3 position, float3 normal, float roughness)
 {
     uint2 o = uint2(saturate(rsOctEncode(normal)) * 4095.0 + 0.5);
@@ -186,51 +186,89 @@ struct Geom
 Geom rsUnpackGeom(uint4 g)
 {
     Geom o;
-    o.valid = g.w != 0u;
+    o.valid = (g.w & 0x80000000u) != 0u;
     o.position = float3(asfloat(g.x), asfloat(g.y), asfloat(g.z));
     o.normal = rsOctDecode(float2(g.w & 4095u, (g.w >> 12) & 4095u) / 4095.0);
     o.roughness = float((g.w >> 24) & 127u) / 127.0;
     return o;
 }
 
+// No temporal/spatial reuse for a fully determined point sample. The first pass can use
+// its two float4 reservoir records for the full material response. Neighbours see invalid geometry.
+static const uint kRsDirect = 1u;
+
 // Shared by the guide's temporal pass and additional receivers without a matching history.
 Reservoir rsInitial(StructuredBuffer<uint> table, RestirParams rp, StructuredBuffer<float4> cloudPos,
                     StructuredBuffer<float4> cloudCol, StructuredBuffer<float4> tris, RtScene sc,
-                    BsdfInputs b, float3 P, float3 geometricNormal, inout Rng rng)
+                    BsdfInputs b, float3 P, float3 geometricNormal, inout Rng rng, out bool direct)
 {
     StructuredBuffer<uint> cellCount = DescriptorHandle<StructuredBuffer<uint>>(uint2(table[kRsCellCount], 0));
     StructuredBuffer<uint> cellLights = DescriptorHandle<StructuredBuffer<uint>>(uint2(table[kRsCellLights], 0));
     // Initial candidates: uniform over the lights listed in this point's cell.
     Reservoir r = rsEmpty();
     int3 cellCoord = rsCellOf(rp, P);
-    uint n = 0, cell = 0;
-    if (rsCellValid(rp, cellCoord))
+    if (!rsCellValid(rp, cellCoord)) { direct = true; return r; }
+    uint cell = rsCellIndex(rp, cellCoord);
+    uint population = cellCount[cell];
+    uint n = min(population, rp.gridDims.w);
+    // Filter bounded point lists before sampling. The mask records eligible slots,
+    // so the BSDF budget and inverse PDF only count lights that can reach P.
+    uint2 mask = 0;
+    bool compact = rp.triCount == 0u && n <= 64u && (n + 7u) / 8u <= rp.candidates;
+    direct = compact && population == n;
+    if (compact)
     {
-        cell = rsCellIndex(rp, cellCoord);
-        n = min(cellCount[cell], rp.gridDims.w);
+        for (uint j = 0; j < n; ++j)
+        {
+            uint candidate = cellLights[cell * rp.gridDims.w + j];
+            float4 pr = cloudPos[candidate];
+            float3 delta = pr.xyz - P;
+            if (pr.w <= 0 || dot(delta, delta) < pr.w * pr.w)
+                mask[j >> 5] |= 1u << (j & 31u);
+        }
+        n = countbits(mask.x) + countbits(mask.y);
+        direct = direct && n <= rp.candidates;
     }
     if (n > 0)
     {
-        // A random phase keeps the whole cell unbiased. Stratification visits every entry
-        // once when the budget matches the cell population, without a separate index list.
         float phase = nextFloat(rng);
-        for (uint m = 0; m < rp.candidates; m++)
+        uint count = compact ? min(n, rp.candidates) : rp.candidates;
+        uint rank = 0;
+        for (uint m = 0; m < count; m++)
         {
-            uint slot = min(uint((float(m) + phase) * float(n) / float(rp.candidates)), n - 1);
+            // The selected ranks increase strictly, so each set bit is visited at most once.
+            uint slot = n == count ? m : min(uint((float(m) + phase) * float(n) / float(count)), n - 1);
+            if (compact)
+            {
+                while (rank < slot)
+                {
+                    uint skip = mask.x != 0u ? 0u : 1u;
+                    mask[skip] &= mask[skip] - 1u;
+                    ++rank;
+                }
+                uint word = mask.x != 0u ? 0u : 1u;
+                slot = word * 32u + firstbitlow(mask[word]);
+                mask[word] &= mask[word] - 1u;
+                ++rank;
+            }
             uint light = cellLights[cell * rp.gridDims.w + slot];
             float2 uv = float2(nextFloat(rng), nextFloat(rng));
             LightEval e = rsEvalLight(cloudPos, cloudCol, tris, rp.cloudCount, light, uv, P);
             float pHat = rsTarget(b, e);
+            if (pHat > 0.0 && r.light != kNoLight) direct = false;
             rsUpdate(r, light, uv, pHat * e.jacobian * float(n), pHat, nextFloat(rng));
         }
-        r.M = float(rp.candidates);
+        r.M = float(count);
         r.W = r.pHat > 0.0 ? r.wSum / (r.M * r.pHat) : 0.0;
     }
     if (r.W > 0.0)
     {
         LightEval e = rsEvalLight(cloudPos, cloudCol, tris, rp.cloudCount, r.light, r.uv, P);
+        uint state = rng.state;
         if (dot(e.L, geometricNormal) <= 0.0 || occludedMask(sc, offsetOrigin(P, geometricNormal), e.L, e.dist - max(0.01, 0.004 * e.dist), 2u, rng))
             r.W = 0.0;
+        // Alpha blending can consume a random draw during visibility, even on a miss.
+        direct = direct && state == rng.state;
     }
 
     return r;
@@ -246,7 +284,8 @@ void rsIndependent(uint grid, RtScene sc, BsdfInputs b, float3 position, float3 
     StructuredBuffer<float4> cloudPos = DescriptorHandle<StructuredBuffer<float4>>(uint2(table[kRsCloudPos], 0));
     StructuredBuffer<float4> cloudCol = DescriptorHandle<StructuredBuffer<float4>>(uint2(table[kRsCloudCol], 0));
     StructuredBuffer<float4> tris = DescriptorHandle<StructuredBuffer<float4>>(uint2(table[kRsTris], 0));
-    Reservoir r = rsInitial(table, rp, cloudPos, cloudCol, tris, sc, b, position, geometricNormal, rng);
+    bool direct;
+    Reservoir r = rsInitial(table, rp, cloudPos, cloudCol, tris, sc, b, position, geometricNormal, rng, direct);
     if (r.W > 0.0)
     {
         LightEval e = rsEvalLight(cloudPos, cloudCol, tris, rp.cloudCount, r.light, r.uv, position);

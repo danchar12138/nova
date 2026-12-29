@@ -24,7 +24,9 @@ const MAX_TRIANGLES = 262144;
 export class RestirSettings {
     /** Whether the light cloud and emissive meshes light the scene. */
     enabled = true;
-    /** Candidates per shaded surface and frame. Only the primary coverage surface reuses history. */
+    /** Candidate budget per shaded surface and frame. Point-only grids prefilter up to
+     * min(64, 8 × candidates) entries per cell by range. A fully sampled single contributor
+     * with deterministic visibility keeps hard shadows. Only the guide can reuse history. */
     candidates = 8;
     /** Grid cell edge in meters. Larger lights visit more cells. The camera grid spans 64 × 32 × 64 cells. */
     cellSize = 4;

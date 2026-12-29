@@ -34,7 +34,16 @@ void main(uint3 id : SV_DispatchThreadID)
     uint pixelIndex = id.y * size.x + id.x;
     StructuredBuffer<uint> table = p.table;
     Texture2D<uint4> geomTex = DescriptorHandle<Texture2D<uint4>>(uint2(table[kRsGeomCur], 0));
-    Geom g = rsUnpackGeom(geomTex.Load(int3(id.xy, 0)));
+    uint4 geometry = geomTex.Load(int3(id.xy, 0));
+    Geom g = rsUnpackGeom(geometry);
+    StructuredBuffer<float4> resA = DescriptorHandle<StructuredBuffer<float4>>(uint2(table[kRsReservoirA], 0));
+    if (geometry.w == kRsDirect)
+    {
+        p.outDiffuse[id.xy] = resA[pixelIndex * 2];
+        p.outSpecular[id.xy] = resA[pixelIndex * 2 + 1];
+        rsStore(p.reservoirOut, pixelIndex, rsEmpty());
+        return;
+    }
     p.outDiffuse[id.xy] = float4(0, 0, 0, 0);
     p.outSpecular[id.xy] = float4(0, 0, 0, 0);
     if (!g.valid)
@@ -47,7 +56,6 @@ void main(uint3 id : SV_DispatchThreadID)
     StructuredBuffer<float4> cloudPos = DescriptorHandle<StructuredBuffer<float4>>(uint2(table[kRsCloudPos], 0));
     StructuredBuffer<float4> cloudCol = DescriptorHandle<StructuredBuffer<float4>>(uint2(table[kRsCloudCol], 0));
     StructuredBuffer<float4> tris = DescriptorHandle<StructuredBuffer<float4>>(uint2(table[kRsTris], 0));
-    StructuredBuffer<float4> resA = DescriptorHandle<StructuredBuffer<float4>>(uint2(table[kRsReservoirA], 0));
     Texture2D<float4> geomB = DescriptorHandle<Texture2D<float4>>(uint2(table[kRsGeomB], 0));
 
     float3 P = g.position;

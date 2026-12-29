@@ -778,6 +778,7 @@ void resolveSample(uint3 id, bool owner, out bool denoise, uint2 projection, Fra
         // Hybrid renderer: the lighting comes out as a diffuse and a specular signal, divided by the material factors so the denoiser sees
         // (mostly) lighting only; the composite pass multiplies the denoised result with the same factors and adds the emission.
         float3 restirDiffuse = float3(0, 0, 0), restirSpecular = float3(0, 0, 0);
+        float3 exactLocal = 0;
         if (hybridSlot(hy, kHybridLights) != kInvalid)
         {
 #if defined(NOVA_RT) && defined(NOVA_COVERAGE)
@@ -795,8 +796,14 @@ void resolveSample(uint3 id, bool owner, out bool denoise, uint2 projection, Fra
             else
 #endif
             {
-                restirDiffuse = hybridSrv(hy, kHybridLights).Load(int3(id.xy, 0)).rgb;
+                float4 direct = hybridSrv(hy, kHybridLights).Load(int3(id.xy, 0));
+                restirDiffuse = direct.rgb;
                 restirSpecular = hybridSrv(hy, kHybridLightsSpecular).Load(int3(id.xy, 0)).rgb;
+                if (direct.a > 0 && !sssSkin)
+                {
+                    exactLocal = restirDiffuse + restirSpecular;
+                    restirDiffuse = restirSpecular = 0;
+                }
             }
         }
         float4 giSample = float4(0, 0, 0, 0);
@@ -843,6 +850,7 @@ void resolveSample(uint3 id, bool owner, out bool denoise, uint2 projection, Fra
         bool separateSun = reconstructSun && sunRay >= 0.0;
         HybridShading hs = shadeSurfaceHybrid(s, viewDir, position, (ss.instanceFlags & kInstanceReceiveShadow) != 0, id.xy, f, res, reflection, lightShadow,
                                               sunRay, true, restirDiffuse, restirSpecular, giSample, separateSun, coatReflection, exactReflections);
+        hs.emission += exactLocal;
         if (separateSun)
         {
             hybridUav(hy, kHybridPenumbra)[id.xy] = float4(penumbra, 0, 0, 0);

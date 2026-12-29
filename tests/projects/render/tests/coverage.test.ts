@@ -1971,19 +1971,22 @@ it("exact graphics > hybrid coverage samples direct light on either side of a de
         cloud.set(0,3.25,.5,-22,0,0,80).markDirty();
         for (const order of orders) {
             r.antialiasing={coverage:order,perSample:[white]};
-            for (const occluded of [false,true]) {
+            r.resetTemporal();
+            for (const occluded of [false,true,false]) {
                 if (occluded) scene.add(blocker);
-                r.resetTemporal(); r.render(scene,camera);
+                r.render(scene,camera);
                 const blue=(await linearSceneRgb(r))[k+2]!;
                 measured.push(blue);
                 if (occluded) scene.remove(blocker);
             }
         }
-        // The guide passes through the spatial denoiser. The independent receiver is unfiltered.
-        expect(measured[0]).toBeGreaterThan(.15);
-        expect(measured[1]).toBeLessThan(.001);
-        expect(measured[2]).toBeGreaterThan(.15);
-        expect(measured[3]).toBeLessThan(.2*measured[2]!);
+        // With just one possible point light the shadow is binary. No neighbouring light may leak in.
+        for (const i of [0,3]) {
+            expect(measured[i]).toBeGreaterThan(.15);
+            expect(measured[i+1]).toBeLessThan(.001);
+            expect(measured[i+2]).toBeCloseTo(measured[i]!,3);
+        }
+        expect(measured[0]).toBeCloseTo(measured[3]!,3);
         scene.remove(cloud); r.resetTemporal(); r.render(scene,camera);
         expect(r.graphicsSnapshot()!.restir).toBe(false);
         expect(r.graphicsSnapshot()!.coverageLightSampling).toBe(false);
@@ -2004,6 +2007,45 @@ it("exact graphics > hybrid coverage samples direct light on either side of a de
             expect((await linearSceneRgb(r))[k+1]).toBeLessThan(.01);
             r.restir.emissiveRange=8; r.resetTemporal(); r.render(scene,camera);
             expect((await linearSceneRgb(r))[k+1]).toBeGreaterThan(.02);
+        }
+    } finally { r.dispose(); }
+});
+
+it("exact graphics > light grid preserves point energy across candidate and mask boundaries", async () => {
+    const r=view(), scene=new Scene(), camera=new PerspectiveCamera(60,1,.01,100);
+    r.mode="hybrid"; r.antialiasing="none";
+    r.rayTracedGi=r.rayTracedShadows=r.rayTracedReflections=r.ssr.enabled=false;
+    const wall=new Mesh(new PlaneGeometry(8,8),new MeshStandardMaterial({roughness:1,color:0xffffff}));
+    wall.position.z=-3;
+    scene.add(wall);
+    const k=3*(15*32+16);
+    try {
+        let reference=0;
+        for (const count of [1,8,9,31,32,33,63,64]) {
+            // Same grid cell. Only one point is within range. Move it between ends of the list.
+            const lights=new LightCloud(count,{range:1}); scene.add(lights);
+            for (const live of [0,count-1]) {
+                for (let i=0;i<count;i++) lights.set(i,i === live ? .1 : 3,.1,-2.5,1,0,0);
+                lights.markDirty(); r.render(scene,camera);
+                const red=(await linearSceneRgb(r))[k]!;
+                if (!reference) { expect(red).toBeGreaterThan(.5); reference=red; }
+                expect(red).toBeCloseTo(reference,3);
+            }
+            scene.remove(lights);
+        }
+        // Last projection sees sky. The wall covers one earlier sample, so the measured
+        // energy is independent of the spatial denoiser's rotating reconstruction kernel.
+        wall.position.x=4+3*Math.tan(Math.PI/6)/32;
+        r.antialiasing={coverage:[[-.25,0],[.25,0]]};
+        let pair=0;
+        for (const count of [1,2,8,9,32,64,65,96]) {
+            const lights=new LightCloud(count,{range:1}); scene.add(lights);
+            for (let i=0;i<count;i++) lights.set(i,0,0,-2.5,1/count,0,0);
+            r.resetTemporal(); r.render(scene,camera);
+            const red=(await linearSceneRgb(r))[k]!;
+            if (!pair) { expect(red).toBeGreaterThan(.25); pair=red; }
+            expect(red).toBeCloseTo(pair,3);
+            scene.remove(lights);
         }
     } finally { r.dispose(); }
 });
