@@ -150,5 +150,21 @@ it("exact graphics > a cold vertex cutout preserves its silhouette through resid
             expect(covered).toBeGreaterThan(0);
             expect(changed).toBe(0);
         }
+        // Submitted pages include asynchronous completions. Do not assume any IO timing.
+        for (const budget of [3, 32]) {
+            const asyncRenderer = new Renderer({width:64,height:64,upscaler:"off",present:false});
+            try {
+                const vg = asyncRenderer.virtualGeometry;
+                vg.settings.poolMB = 16;
+                vg.settings.backend = "cpu";
+                vg.settings.maxLoadsPerFrame = budget;
+                asyncRenderer.render(clustered,camera);
+                expect(pages.pageCount).toBeGreaterThan(3);
+                expect(vg.stats.residentPages + vg.stats.pendingLoads).toBe(Math.min(budget,pages.pageCount));
+                vg.settings.blocking = true;
+                asyncRenderer.render(clustered,camera);
+                expect(vg.stats.pendingLoads).toBe(0);
+            } finally { asyncRenderer.dispose(); }
+        }
     } finally { renderer.dispose(); pages.dispose(); }
 });

@@ -57,6 +57,50 @@ describe("VirtualGeometry.bakeMeshes", () => {
         } finally { geo.dispose(); }
     });
 
+    it("reduces continuous alpha away from the active cut while keeping the original interpolation", () => {
+        const grid = new PlaneGeometry(2, 2, 64, 64), pos = grid.getAttribute("position")!;
+        const rgba = new Float32Array(pos.count * 4).fill(1);
+        for (let i = 0; i < pos.count; i++) rgba[i * 4 + 3] = (1 + pos.getX(i)) / 2;
+        grid.setAttribute("color", new BufferAttribute(rgba, 4));
+        const geo = VirtualGeometry.bakeMeshes(".nova/vg/gradient.nvg", [grid], { threads: 1 });
+        try {
+            const mat = new MeshStandardMaterial({vertexAlpha: true, alphaTest: .33});
+            const mesh = new VirtualMesh(geo, 0, mat);
+            mesh.rayLodTriangles = [1024];
+            const full = mesh.referenceMesh();
+            let previous: BufferGeometry | undefined;
+            for (const [cut, opacity] of [[.33, 1], [.33, .5], [.18, .5], [.33, 1]] as const) {
+                mat.alphaTest = cut;
+                mat.opacity = opacity;
+                const current = mesh.rayProxy(1024)!.geometry;
+                expect(current === previous).toBe(false);
+                previous = current;
+                expect(mesh.rayProxy(1024)!.geometry === current).toBe(true);
+                expect(mesh.referenceMesh() === full).toBe(true);
+                for (const g of [current, mesh.rayProxies(0, 0, 400)[0]!.geometry]) {
+                    expect(g.indexCount / 3).toBeLessThan(1500);
+                    const a = g.getAttribute("color")!, p = g.getAttribute("position")!;
+                    const idx = g.index!.array;
+                    let crossings = 0;
+                    for (let i = 0; i < idx.length; i += 3) {
+                        const values = [idx[i]!, idx[i+1]!, idx[i+2]!].map(k => a.array[4*k+3]!);
+                        if (Math.min(...values)*opacity < cut && Math.max(...values)*opacity >= cut) {
+                            crossings++;
+                            expect(Math.max(...values) - Math.min(...values)).toBe(1/64);
+                        }
+                    }
+                    expect(crossings).toBe(128);
+                    for (let i = 0; i < p.count; ++i) expect(a.array[4*i+3]).toBe((1+p.getX(i))/2);
+                }
+            }
+            mat.alphaTest = 0;
+            mat.transparent = true;
+            expect(mesh.rayProxy(1024)!.geometry.indexCount).toBe(grid.indexCount);
+            mat.vertexAlpha = false;
+            expect(mesh.rayProxy(1024)!.geometry.indexCount / 3).toBeLessThan(1500);
+        } finally { geo.dispose(); }
+    });
+
     it("ray proxies take a finer level for the near instance than for the far one, and the reference gets the full mesh ", () => {
         const sphere = new SphereGeometry(1, 96, 64);
         const geo = VirtualGeometry.bakeMeshes(".nova/vg/test-meshes.nvg", [sphere], { threads: 2 });

@@ -5,7 +5,7 @@ import type { GpuBuffer } from "../gpu";
 import { InstanceOrder, checkCount } from "./instance-order";
 import { NovaError } from "../errors";
 import { Matrix4, Sphere, Vector3 } from "../math";
-import { DoubleSide, Material, MeshStandardMaterial } from "./material";
+import { DoubleSide, Material, MeshBasicMaterial, MeshStandardMaterial } from "./material";
 import { Object3D } from "./object3d";
 import { BufferAttribute, BufferGeometry, type TypedArray } from "./geometry";
 import { InstancedMesh } from "./mesh";
@@ -21,8 +21,17 @@ function attributeFloats(attribute: BufferAttribute, items: number): Float32Arra
     return out;
 }
 
+// An untextured cutout only needs the triangles straddling its hit threshold.
+// Other materials can modulate alpha per sample, so retain every varying triangle.
+function rayAlphaKey(m: Material): string {
+    if (!m.vertexAlpha) return "unused";
+    if (m.alphaTest > 0 && (m instanceof MeshBasicMaterial || m instanceof MeshStandardMaterial) && !m.map)
+        return `${Math.fround(m.opacity)}:${Math.fround(m.alphaTest)}`;
+    return "varying";
+}
+
 /** @internal Both virtual meshes and vegetation compact all streams through one vertex mapping. */
-function proxyGeometry(authored: NonNullable<VirtualGeometry["authored"][number]>, maxTriangles: number | null, mesh: number): BufferGeometry {
+function proxyGeometry(authored: NonNullable<VirtualGeometry["authored"][number]>, maxTriangles: number | null, mesh: number, material?: Material): BufferGeometry {
     const geometry = new BufferGeometry();
     const attributes: Record<string, BufferAttribute> = {
         ...authored.attributes,
@@ -34,7 +43,7 @@ function proxyGeometry(authored: NonNullable<VirtualGeometry["authored"][number]
         geometry.setIndex(new BufferAttribute(authored.indices, 1));
     } else {
         const empty = new Float32Array(0);
-        const extra = rasterAttributes(attributes, authored.positions.length / 3, mesh);
+        const extra = rasterAttributes(attributes, authored.positions.length / 3, mesh, material);
         const remap = native.vgRayRemap(authored.positions, authored.indices, maxTriangles, authored.normals ?? empty,
             attributes.uv ? attributeFloats(attributes.uv, 2) : empty, extra.mask, extra.data);
         const vertices = new Uint32Array(remap.sourceVertices!);
@@ -65,7 +74,7 @@ export function simplifyRayGeometry(source: BufferGeometry, target: number): Buf
 }
 
 // One interleaved block per mesh. No optional data is allocated for meshes using only the base NVG1 layout.
-function rasterAttributes(attrs: Readonly<Record<string, BufferAttribute>>, count: number, mesh: number): { mask: number; data: Float32Array } {
+function rasterAttributes(attrs: Readonly<Record<string, BufferAttribute>>, count: number, mesh: number, rayMaterial?: Material): { mask: number; data: Float32Array } {
     const uv = attrs.uv1, color = attrs.color, tangent = attrs.tangent;
     if (uv && uv.itemSize !== 2) throw new NovaError("NV-ASSET-0001", `VirtualGeometry.bakeMeshes: geometry ${mesh} uv1 needs two components`);
     for (const [name, attr] of [["color", color], ["tangent", tangent]] as const) {
@@ -75,12 +84,17 @@ function rasterAttributes(attrs: Readonly<Record<string, BufferAttribute>>, coun
     const stride = (uv ? 2 : 0) + (color ? 4 : 0) + (tangent ? 4 : 0);
     const data = new Float32Array(count * stride);
     const scale = color?.array instanceof Uint8Array ? 1 / 255 : color?.array instanceof Uint16Array ? 1 / 65535 : 1;
+    // Classify only the temporary ray metric. Baking and interpolation keep original alpha.
+    const classify = rayMaterial && rayAlphaKey(rayMaterial) !== "varying";
+    const opacity = Math.fround(rayMaterial?.opacity ?? 1), cutoff = Math.fround(rayMaterial?.alphaTest ?? 0);
     let at = 0;
     for (let i = 0; stride && i < count; i++) {
         if (uv) { data[at++] = uv.getX(i); data[at++] = uv.getY(i); }
         if (color) {
             data[at++] = color.getX(i) * scale; data[at++] = color.getY(i) * scale; data[at++] = color.getZ(i) * scale;
-            data[at++] = color.itemSize === 4 ? color.array[i * 4 + 3]! * scale : 1;
+            const alpha = color.itemSize === 4 ? Math.fround(color.array[i * 4 + 3]! * scale) : 1;
+            data[at++] = classify && Number.isFinite(alpha)
+                ? Number(rayMaterial.vertexAlpha && Math.fround(alpha * opacity) >= cutoff) : alpha;
         }
         if (tangent) {
             data[at++] = tangent.getX(i); data[at++] = tangent.getY(i); data[at++] = tangent.getZ(i);
@@ -343,8 +357,8 @@ export class VirtualMesh extends Object3D {
         this.type = "VirtualMesh";
         this.geometry = geometry;
         this.meshIndex = meshIndex;
-        this.syncSource();
         this.material = material;
+        this.syncSource();
         checkCount(count, 0xffffffff);
         this.instanceMatrix = new Float32Array(count * 16);
         this.count = count;
@@ -381,15 +395,23 @@ export class VirtualMesh extends Object3D {
     private referenceInstances: InstancedMesh | null = null;
     private referenceSynced = 0;
 
+    private cachedRayAlpha = "";
     private syncSource(): void {
-        if (this.cachedContainer === this.geometry && this.cachedMeshIndex === this.meshIndex) return;
+        const sameSource = this.cachedContainer === this.geometry && this.cachedMeshIndex === this.meshIndex;
+        const alpha = this.geometry.authored[this.meshIndex]?.attributes?.color?.itemSize === 4 ? rayAlphaKey(this.material) : "";
+        if (sameSource && this.cachedRayAlpha === alpha) return;
         if (!Number.isInteger(this.meshIndex) || this.meshIndex < 0 || this.meshIndex >= this.geometry.meshCount) {
             throw new NovaError("NV-RENDER-0003", `VirtualMesh: mesh index ${this.meshIndex} is outside the container (${this.geometry.meshCount} meshes)`);
         }
         this.cachedContainer = this.geometry;
         this.cachedMeshIndex = this.meshIndex;
-        this.proxy = this.referenceInstances = null;
-        this.proxySynced = this.referenceSynced = 0;
+        this.cachedRayAlpha = alpha;
+        this.proxy = null;
+        this.proxySynced = 0;
+        if (!sameSource) {
+            this.referenceInstances = null;
+            this.referenceSynced = 0;
+        }
         this.levels = [];
         this.lodConfig = this.lodKey = "";
         this.levelOf = new Uint32Array(0);
@@ -407,15 +429,16 @@ export class VirtualMesh extends Object3D {
     private standIn(maxTriangles: number | null): BufferGeometry | null {
         const authored = this.geometry.authored[this.meshIndex];
         if (!authored) return null;
-        return proxyGeometry(authored, maxTriangles, this.meshIndex);
+        return proxyGeometry(authored, maxTriangles, this.meshIndex, this.material);
     }
 
     /**
      * The mesh the ray tracer traces for this one (hybrid and path tracing modes): a coarse version of the same shape (about `maxTriangles`
      * triangles, built from the project source the container was baked from), instanced like this object, never rasterized. Null when the
      * container was opened from a file (the source is unknown). One level for every instance; the renderer uses {@link rayProxies} instead.
-     * Normals, both UV sets, colors and tangents guide reduction. Varying vertex alpha locks triangle corners across all cutoffs,
-     * so the triangle target can be exceeded. Texture alpha is not sampled. Changing the positive integer target takes effect on the next call. Empty simplification results raise NV-RENDER-0003.
+     * Normals, both UV sets, colors and tangents guide reduction. Untextured basic and standard cutouts lock triangles crossing the active
+     * vertex alpha threshold. Changing opacity or cutoff rebuilds reduced levels. Other vertex-alpha materials lock all varying
+     * triangles. Targets can be exceeded. Texture alpha is not sampled. Changing the positive integer target takes effect on the next call. Empty simplification results raise NV-RENDER-0003.
      */
     rayProxy(maxTriangles = 8192): InstancedMesh | null {
         this.syncSource();

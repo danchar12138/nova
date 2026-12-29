@@ -7,7 +7,7 @@ import { Matrix4 } from "../math";
 import type { Material } from "../scene/material";
 import { InstanceOrder } from "../scene/instance-order";
 import type { Mesh } from "../scene/mesh";
-import { VirtualGeometry, VirtualMesh } from "../scene/virtualmesh";
+import { VirtualGeometry, VirtualMesh, type VirtualMeshInfo } from "../scene/virtualmesh";
 import { BUILTIN_MATERIAL_DEFINES } from "./material-defines";
 import { INSTANCE_FLOATS, type GpuGeometry, packInstance } from "./gpuscene";
 
@@ -40,7 +40,7 @@ export class VirtualGeometrySettings {
     /** Frames a page must be unused before it can be evicted. */
     evictAfterFrames = 8;
     /** Wait for requested pages. Preload vertex cutouts before the first draw when their pages fit together
-     * with required coarse pages. Otherwise refinement waits for feedback. Check {@link VirtualGeometrySystem.stats}. */
+     * with required coarse pages. Nonblocking cutouts prefetch coarse-first with spare load budget and free slots. Check {@link VirtualGeometrySystem.stats}. */
     blocking = false;
     private requestedBackend: "auto" | "directstorage" | "cpu" = "auto";
     /** Select before streaming begins. Auto prefers DirectStorage when available. See stats.backend for the actual loader. */
@@ -281,8 +281,9 @@ export class VirtualGeometrySystem {
         this.cullData.set(viewProj, 40);
         this.planes!.write(this.cullData);
         this.packInstances(meshes, materialSlot);
-        this.pinMeshes(meshes);
-        this.stream();
+        const pending = this.res!.pending;
+        const cold = this.pinMeshes(meshes);
+        this.stream(pending, cold);
         const res = this.res!;
         if (res.tableDirtyMax >= res.tableDirtyMin) {
             this.pageTable!.write(res.table.subarray(res.tableDirtyMin, res.tableDirtyMax + 1), res.tableDirtyMin * 4);
@@ -371,7 +372,7 @@ export class VirtualGeometrySystem {
 
     private readonly cullData = new Float32Array(CULL_DATA_BYTES / 4);
     /** Keep the coarse pages of the current meshes, not every mesh ever seen by this renderer. */
-    private pinMeshes(meshes: readonly VirtualMesh[]): void {
+    private pinMeshes(meshes: readonly VirtualMesh[]): VirtualMeshInfo[] | undefined {
         const res = this.res!, pinned = res.pinned;
         pinned.clear();
         for (const m of meshes) {
@@ -401,7 +402,7 @@ export class VirtualGeometrySystem {
         }
         const pages: number[] = [];
         for (const p of pinned) if (res.state[p] === 0) pages.push(p);
-        if (pages.length === 0) return;
+        if (pages.length === 0) return undefined;
         const candidates: number[] = [];
         if (pages.length > res.freeSlots.length) {
             if (this.settings.blocking && res.pending) this.finishLoads(true);
@@ -411,6 +412,15 @@ export class VirtualGeometrySystem {
         // Nonblocking frames may still have in-flight slots. Retry missing pages on the next update.
         // A direct storage write could race the previous draw. Use a frame-ordered upload for immediate replacement.
         this.startLoads(pages, candidates, candidates.length > 0);
+        if (this.settings.blocking || !this.cutout || !res.freeSlots.length) return undefined;
+        // Only speculate when a root was just requested. Never displace a resident or compete with feedback.
+        const roots = new Set(pages), cold: VirtualMeshInfo[] = [];
+        for (const m of meshes) {
+            if (!m.count || !m.material.vertexAlpha || !(m.material.alphaTest > 0)) continue;
+            const info = m.geometry.meshes[m.meshIndex]!;
+            if (roots.delete(info.pageStart)) cold.push(info);
+        }
+        return cold;
     }
 
     private takeSlot(candidates: number[], cursor: { i: number }): number {
@@ -469,7 +479,7 @@ export class VirtualGeometrySystem {
     }
 
     /** Residency step of a frame: take the feedback of an earlier frame, start loads for the pages it asked for, finish the loads that are done. */
-    private stream(): void {
+    private stream(pendingAtStart: number, cold?: VirtualMeshInfo[]): void {
         const res = this.res!, settings = this.settings;
         if (this.feedbackUints && this.feedbackData) {
             const u = this.feedbackUints, f = this.feedbackData;
@@ -498,6 +508,24 @@ export class VirtualGeometrySystem {
             }
             this.feedbackUints = null;
             this.feedbackData = null;
+        }
+        if (cold?.length) {
+            const limit = Math.min(res.freeSlots.length, settings.maxPending - res.pending,
+                settings.maxLoadsPerFrame - (res.pending - pendingAtStart));
+            const pages: number[] = [];
+            for (let depth = 0; pages.length < limit; depth++) {
+                let more = false;
+                for (const mesh of cold) {
+                    const offset = Math.max(1, mesh.pinnedPages) + depth;
+                    if (offset >= mesh.pageCount) continue;
+                    more = true;
+                    const p = mesh.pageStart + offset;
+                    if (res.state[p] === 0) pages.push(p);
+                    if (pages.length >= limit) break;
+                }
+                if (!more) break;
+            }
+            this.startLoads(pages);
         }
         this.finishLoads(settings.blocking);
     }
