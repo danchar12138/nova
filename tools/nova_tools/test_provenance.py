@@ -105,6 +105,21 @@ class BuildProvenance(unittest.TestCase):
             self.assertIn(name, self.inspect(False)['changed_inputs'])
             path.write_bytes(data)
 
+    def test_version_relinks_core_consumers_without_cleaning_or_relabeling_probe(self):
+        previous = self.git['git_head']
+        self.git['git_head'] = 'b' * 40
+        self.put('VERSION', b'1.2.4\n')
+        consumers = ['nova', 'nova_flip', 'nova_mp4']
+        self.assertEqual(self.inspect(False)['targets'], consumers)
+        self.run_build(linked=consumers)
+        self.assertNotIn('--clean-first', self.steps[0])
+        self.assertEqual(self.inspect()['git_head'], self.git['git_head'])
+        links = json.loads((self.root / 'build/native/dev' / p.ORIGIN).read_text())['links']
+        self.assertEqual(links['nova_gpu_probe']['git_head'], previous)
+        self.put('VERSION', b'1.2.5\n')
+        self.put('tools/native/probe/main.cpp', b'changed')
+        self.assertEqual(self.inspect(False)['targets'], list(p.TARGETS))
+
     def test_icon_tracks_binary_edits_without_text_normalization(self):
         icon = 'native/app/nova.ico'
         self.put(icon, b'a\r\nb')

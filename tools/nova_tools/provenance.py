@@ -154,8 +154,12 @@ def _affected(changes):
         parts = name.split('/')
         module = parts[2] if parts[:2] == ['tools', 'native'] and len(parts) > 3 else parts[1] if len(parts) > 2 else name
         modules.add(module)
-        if parts[0] == 'native' and len(parts) > 2:
-            targets.update(TARGETS[:3] if module == 'core' else ['nova'])
+        # VERSION feeds nova_core/src/version.cpp and the app resource. The standalone
+        # GPU probe links neither. SDK refresh still requires every target at the current commit.
+        if name == 'VERSION' or (parts[0] == 'native' and module == 'core'):
+            targets.update(TARGETS[:3])
+        elif parts[0] == 'native' and len(parts) > 2:
+            targets.add('nova')
         elif parts[0] == 'tools' and module in TOOLS:
             targets.add(TOOLS[module])
         else:
