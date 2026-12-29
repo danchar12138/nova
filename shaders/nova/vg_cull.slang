@@ -136,6 +136,12 @@ void seed(uint3 id : SV_DispatchThreadID)
     if (!sphereInFrustum(p.cull[0], inst.bounds.xyz, inst.bounds.w))
         return;
     RWStructuredBuffer<uint> counters = p.counters;
+    // A partial protected cut has no drawable root when it occupies the entire pool.
+    if (p.pageTable[p.pageCount + inst.vertexBuffer] == 2u)
+    {
+        InterlockedAdd(counters[6], 1);
+        return;
+    }
     uint slot;
     InterlockedAdd(counters[0], 1, slot);
     if (slot >= kQueueCapacity)
@@ -209,8 +215,12 @@ void traverse(uint3 id : SV_DispatchThreadID)
     float dist = parallelProjection(f) ? 1.0 : max(length(groupCenter - f.cameraPosition.xyz) - groupRadius, f.cameraPosition.w);
     float errorPx = cl.lodError * scale * pixelsPerUnit / dist;
     uint flags = vgFlags(cl);
-    bool refine = cl.childCount > 0 && errorPx > p.errorPixels;
-    if (refine)
+    // The table tail publishes complete protected cuts atomically. Relaxed ancestors are
+    // traversal metadata only in this mode: their geometry need never occupy a GPU slot.
+    uint mode = p.pageTable[p.pageCount + cl.mesh];
+    bool skip = (flags & kVgFlagRelaxed) != 0 && (mode == 1u || (mode == 3u && inst.indexCount != 0u));
+    bool refine = cl.childCount > 0 && (skip || errorPx > p.errorPixels);
+    if (refine && !skip)
     {
         uint childPage = p.clusters[p.children[cl.childStart]].page;
         if (p.pageTable[childPage] == kVgNoPage)

@@ -178,9 +178,11 @@ Result<std::shared_ptr<VgContainer>> VgContainer::open(const std::filesystem::pa
         next = page.fileOffset + page.storedBytes;
     }
     for (const auto& mesh : c->meshes_) {
-        if (!mesh.pageCount || uint64_t(mesh.pageStart) + mesh.pageCount > h.pageCount || mesh.pinnedPages > mesh.pageCount ||
+        if (!mesh.pageCount || uint64_t(mesh.pageStart) + mesh.pageCount > h.pageCount ||
+            mesh.pinnedPages > mesh.pageCount || uint64_t(mesh.coverageOffset) + mesh.coveragePages > mesh.pageCount ||
             uint64_t(mesh.clusterStart) + mesh.clusterCount > h.clusterCount || mesh.rootCluster < mesh.clusterStart ||
-            mesh.rootCluster - mesh.clusterStart >= mesh.clusterCount) return makeError(err::ASSET_3, "invalid NVG1 mesh range in " + path.string());
+            mesh.rootCluster - mesh.clusterStart >= mesh.clusterCount)
+            return makeError(err::ASSET_3, "invalid NVG1 mesh range in " + path.string());
     }
     for (const auto& cluster : c->clusters_) {
         const uint32_t triangles = cluster.counts & 255u, vertices = (cluster.counts >> 8) & 255u;

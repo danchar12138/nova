@@ -135,8 +135,15 @@ it("exact graphics > a cold vertex cutout preserves its silhouette through resid
     try {
         renderer.autoExposure = renderer.gi.enabled = renderer.ao.enabled = renderer.caustics.enabled = false;
         const settings = renderer.virtualGeometry.settings;
-        settings.poolMB = 16; settings.blocking = true; settings.backend = "cpu";
-        for (const z of [2,12,60,2]) {
+        const info = pages.meshes[0]!;
+        expect(info.coveragePages).toBeGreaterThan(0);
+        expect(info.coveragePages).toBeLessThanOrEqual(4);
+        expect(info.coverageOffset).toBeGreaterThan(0);
+        expect(info.coveragePages).toBeLessThan(pages.pageCount);
+        settings.poolMB = .5; settings.blocking = true; settings.backend = "cpu";
+        for (const z of [2,12,60,2,5,2]) {
+            material.vertexAlpha = z !== 5;
+            material.needsUpdate = true;
             camera.position.set(z*.003,0,z);
             renderer.render(source,camera);
             const ref = (await renderer.sceneColor.readFloats("rgb")).pixels;
@@ -149,7 +156,29 @@ it("exact graphics > a cold vertex cutout preserves its silhouette through resid
             }
             expect(covered).toBeGreaterThan(0);
             expect(changed).toBe(0);
+            expect(renderer.virtualGeometry.stats.residentPages).toBe(info.coveragePages);
+            expect(renderer.virtualGeometry.stats.coverageReady).toBe(1);
+            expect(renderer.virtualGeometry.stats.pagesEvicted).toBe(0);
         }
+        // Mixed material instances must not discard the opaque instance's required roots.
+        const plain = new VirtualMesh(pages,0,new MeshBasicMaterial());
+        plain.position.x = 1.3;
+        clustered.add(plain);
+        renderer.render(clustered,camera);
+        const mixed = renderer.virtualGeometry.stats;
+        const snapshot = () => renderer.sceneSnapshot().virtualGeometry as {meshes: {coverage:string}[]};
+        expect(snapshot().meshes.map(row => row.coverage)).toEqual(["feedback","feedback"]);
+        expect(mixed.coverageOverBudget).toBe(1);
+        expect(mixed.coverageReady).toBe(0);
+        const mixedPixels = (await renderer.sceneColor.readFloats("rgb")).pixels;
+        expect(mixedPixels[(128*256+220)*3]!).toBeGreaterThan(.5);
+        clustered.remove(plain);
+        renderer.render(clustered,camera);
+        expect(mixed.coverageReady).toBe(1);
+        expect(mixed.coverageOverBudget).toBe(0);
+        expect(snapshot().meshes[0]!.coverage).toBe("protected");
+        renderer.render(source,camera);
+        expect(renderer.sceneSnapshot().virtualGeometry === undefined).toBe(true);
         // Submitted pages include asynchronous completions. Do not assume any IO timing.
         for (const budget of [3, 32]) {
             const asyncRenderer = new Renderer({width:64,height:64,upscaler:"off",present:false});
@@ -160,7 +189,7 @@ it("exact graphics > a cold vertex cutout preserves its silhouette through resid
                 vg.settings.maxLoadsPerFrame = budget;
                 asyncRenderer.render(clustered,camera);
                 expect(pages.pageCount).toBeGreaterThan(3);
-                expect(vg.stats.residentPages + vg.stats.pendingLoads).toBe(Math.min(budget,pages.pageCount));
+                expect(vg.stats.residentPages + vg.stats.pendingLoads).toBe(Math.min(budget,info.coveragePages));
                 vg.settings.blocking = true;
                 asyncRenderer.render(clustered,camera);
                 expect(vg.stats.pendingLoads).toBe(0);

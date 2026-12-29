@@ -81,6 +81,43 @@ TEST_CASE("virtual geometry: the cluster DAG is a consistent LOD hierarchy") {
     }
 }
 
+TEST_CASE("virtual geometry: all protected descendants are reachable with only the coverage pages") {
+    auto mesh = testGrid(128, 7);
+    mesh.attributeMask = kVgColor;
+    for (size_t i = 0; i < mesh.positions.size(); i += 3) {
+        const auto alpha = std::cos(mesh.positions[i] * 20) * std::cos(mesh.positions[i + 2] * 20) > 0 ? 1.f : 0.f;
+        mesh.attributes.insert(mesh.attributes.end(), {1.f, 1.f, 1.f, alpha});
+    }
+    auto built = buildVgMesh(mesh);
+    REQUIRE(built.ok());
+    const auto& m = built.value();
+    REQUIRE(m.mesh.coveragePages > 0);
+    CHECK(m.mesh.coverageOffset + m.mesh.coveragePages <= m.mesh.pageCount);
+    std::vector<uint32_t> todo = {m.mesh.rootCluster};
+    std::set<uint32_t> visited;
+    while (!todo.empty()) {
+        const uint32_t id = todo.back();
+        todo.pop_back();
+        REQUIRE(visited.insert(id).second);
+        const auto& c = m.clusters[id];
+        const uint32_t flags = c.counts >> 16;
+        if ((flags & kVgFlagRelaxed) == 0) {
+            CHECK(c.page >= m.mesh.coverageOffset);
+            CHECK(c.page < m.mesh.coverageOffset + m.mesh.coveragePages);
+        }
+        if (flags & kVgFlagFirstOutput) {
+            for (uint32_t i = 0; i < c.childCount; ++i) {
+                const uint32_t child = m.children[c.childStart + i];
+                if (flags & kVgFlagRelaxed)
+                    todo.push_back(child);
+                else
+                    CHECK((m.clusters[child].counts >> 16 & kVgFlagRelaxed) == 0);
+            }
+        }
+    }
+    CHECK(visited.size() > 1);
+}
+
 TEST_CASE("virtual geometry: containers round-trip through a file") {
     const auto path = std::filesystem::temp_directory_path() / "nova-vgeo-test.nvg";
     {

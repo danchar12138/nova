@@ -7,7 +7,7 @@ import { Matrix4 } from "../math";
 import type { Material } from "../scene/material";
 import { InstanceOrder } from "../scene/instance-order";
 import type { Mesh } from "../scene/mesh";
-import { VirtualGeometry, VirtualMesh, type VirtualMeshInfo } from "../scene/virtualmesh";
+import { VirtualGeometry, VirtualMesh } from "../scene/virtualmesh";
 import { BUILTIN_MATERIAL_DEFINES } from "./material-defines";
 import { INSTANCE_FLOATS, type GpuGeometry, packInstance } from "./gpuscene";
 
@@ -17,6 +17,11 @@ const QUEUE_CAPACITY = 1 << 21;
 const VISIBLE_CAPACITY = 1 << 21;
 const FLAG_VIRTUAL = 64;
 const HZB_MAX_LEVELS = 12;
+
+function vertexCutout(m: VirtualMesh): boolean { return m.material.vertexAlpha && m.material.alphaTest > 0; }
+
+// Tail of the GPU page table, shared with vg_cull.slang. Only mixed use requires two instance paths.
+const COARSE = 0, PROTECTED = 1, WAITING = 2, MIXED = 3;
 const CULL_DATA_BYTES = 224;   // 6 planes + the view-projection of the previous and of this frame
 
 /**
@@ -39,8 +44,8 @@ export class VirtualGeometrySettings {
     maxUploadsPerFrame = 96;
     /** Frames a page must be unused before it can be evicted. */
     evictAfterFrames = 8;
-    /** Wait for requested pages. Preload vertex cutouts before the first draw when their pages fit together
-     * with required coarse pages. Nonblocking cutouts prefetch coarse-first with spare load budget and free slots. Check {@link VirtualGeometrySystem.stats}. */
+    /** Wait for requested pages. Vertex cutouts use the baked coverage pages when the pool fits them.
+     * Otherwise normal screen-space feedback applies. Check {@link VirtualGeometrySystem.stats}. */
     blocking = false;
     private requestedBackend: "auto" | "directstorage" | "cpu" = "auto";
     /** Select before streaming begins. Auto prefers DirectStorage when available. See stats.backend for the actual loader. */
@@ -52,7 +57,7 @@ export class VirtualGeometrySettings {
     occlusionCulling = true;
 }
 
-/** What the last completed frame did (read back about two frames late). */
+/** CPU residency of the current submission. GPU traversal and draw counters arrive about two frames later. */
 export interface VirtualGeometryStats {
     instances: number;
     /** Clusters drawn. */
@@ -67,6 +72,12 @@ export interface VirtualGeometryStats {
     /** Clusters that wanted a finer level (or their own page) that is not resident. */
     blocked: number;
     overflow: boolean;
+    /** Distinct submitted meshes using a complete protected cut. Counts residency, not visible pixels. */
+    coverageReady: number;
+    /** Requested protected cuts still loading. */
+    coveragePending: number;
+    /** Requested protected cuts that could not fit alongside required pages and use ordinary feedback. */
+    coverageOverBudget: number;
     residentPages: number;
     poolPages: number;
     poolBytes: number;
@@ -106,7 +117,7 @@ interface Residency {
 export class VirtualGeometrySystem {
     readonly settings = new VirtualGeometrySettings();
     readonly stats: VirtualGeometryStats = {
-        instances: 0, clusters: 0, triangles: 0, visited: 0, frustumCulled: 0, occluded: 0, blocked: 0, overflow: false, residentPages: 0, poolPages: 0, poolBytes: 0,
+        instances: 0, clusters: 0, triangles: 0, visited: 0, frustumCulled: 0, occluded: 0, blocked: 0, overflow: false, coverageReady: 0, coveragePending: 0, coverageOverBudget: 0, residentPages: 0, poolPages: 0, poolBytes: 0,
         pendingLoads: 0, backend: "", pagesLoaded: 0, pagesEvicted: 0, pagesFailed: 0, stableFrames: 0,
     };
 
@@ -142,7 +153,7 @@ export class VirtualGeometrySystem {
     /** World matrices (16 floats per instance) each mesh had when it was last packed: next pack's "previous frame" for the motion vectors. */
     private lastWorlds = new Map<number, { world: Float32Array; order?: InstanceOrder; meshIndex: number }>();
     /** @internal Draw ranges are replaced on repack so an asynchronous pixel query retains its submitted mapping. */
-    instanceRanges: { start: number; count: number; objectId: number; meshIndex: number; materialId: number }[] = [];
+    instanceRanges: { start: number; count: number; objectId: number; meshIndex: number; materialId: number; vertexCutout: boolean }[] = [];
     /** The last pack had instances whose previous matrix differs from the current one. */
     private moving = false;
     private instanceCount = 0;
@@ -198,8 +209,9 @@ export class VirtualGeometrySystem {
         const poolPages = Math.max(1, Math.min(pages, Math.floor(poolMB * 1048576 / PAGE_BYTES), 32767));
         this.pool = createBuffer({ size: poolPages * PAGE_BYTES, usage: BufferUsage.Storage | BufferUsage.CopyDst | BufferUsage.Streaming, name: "nova vg pool" });
         stats.backend = geometry.setBackend(this.settings.backend, this.pool);
-        this.pageTable = createBuffer({ size: Math.max(16, pages * 4), stride: 4, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova vg page table" });
-        const table = new Uint32Array(Math.max(4, pages)).fill(NO_PAGE);
+        const tableWords = Math.max(4, pages + geometry.meshCount);
+        this.pageTable = createBuffer({ size: tableWords * 4, stride: 4, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova vg page table" });
+        const table = new Uint32Array(tableWords).fill(NO_PAGE);
         this.pageTable.write(table);
         this.queues = createBuffer({ size: 3 * QUEUE_CAPACITY * 8, stride: 8, usage: BufferUsage.Storage, name: "nova vg queues" });
         this.counters = createBuffer({ size: 64, stride: 4, usage: BufferUsage.Storage | BufferUsage.CopySrc, name: "nova vg counters" });
@@ -261,6 +273,7 @@ export class VirtualGeometrySystem {
      */
     update(meshes: readonly VirtualMesh[], materialSlot: (material: Material) => number, planes: Float32Array, frameIndex: number, viewProj: ArrayLike<number>, prevViewProj: ArrayLike<number>): void {
         this.frameClock = frameIndex + 1;
+        this.stats.coverageReady = this.stats.coveragePending = this.stats.coverageOverBudget = 0;
         if (!this.settings.enabled || meshes.length === 0) {
             // A later draw may have exactly the same signature, but no consecutive visibility history.
             // Invalidate the packed list and occlusion, not the raster pool or its pending page loads.
@@ -282,8 +295,9 @@ export class VirtualGeometrySystem {
         this.planes!.write(this.cullData);
         this.packInstances(meshes, materialSlot);
         const pending = this.res!.pending;
-        const cold = this.pinMeshes(meshes);
-        this.stream(pending, cold);
+        const cuts = this.pinMeshes(meshes);
+        this.stream(pending);
+        this.publishCuts(cuts);
         const res = this.res!;
         if (res.tableDirtyMax >= res.tableDirtyMin) {
             this.pageTable!.write(res.table.subarray(res.tableDirtyMin, res.tableDirtyMax + 1), res.tableDirtyMin * 4);
@@ -302,7 +316,7 @@ export class VirtualGeometrySystem {
         for (const m of meshes) {
             total += m.count;
             if (m.material.alphaTest > 0) this.cutout = true;
-            mix(m.id); mix(m.worldVersion); mix(m.instanceVersion); mix(m.count); mix(m.meshIndex); mix(m.material.id); mix(materialSlot(m.material)); mix(m.material.version); mix((m.receiveShadow ? 1 : 0) | (m.receiveLocalShadow ? 2 : 0));
+            mix(Number(vertexCutout(m))); mix(m.id); mix(m.worldVersion); mix(m.instanceVersion); mix(m.count); mix(m.meshIndex); mix(m.material.id); mix(materialSlot(m.material)); mix(m.material.version); mix((m.receiveShadow ? 1 : 0) | (m.receiveLocalShadow ? 2 : 0));
             levels = Math.max(levels, m.geometry.meshes[m.meshIndex]!.levels);
         }
         const signature = `${hash}:${total}:${meshes.length}`;
@@ -328,7 +342,7 @@ export class VirtualGeometrySystem {
             this.fakeMesh.receiveShadow = m.receiveShadow;
             this.fakeMesh.receiveLocalShadow = m.receiveLocalShadow;
             const materialIndex = materialSlot(m.material);
-            this.instanceRanges.push({ start: n, count: m.count, objectId: m.id, meshIndex: m.meshIndex, materialId: m.material.id });
+            this.instanceRanges.push({ start: n, count: m.count, objectId: m.id, meshIndex: m.meshIndex, materialId: m.material.id, vertexCutout: vertexCutout(m) });
             const old = this.lastWorlds.get(m.id), order = m.instanceOrder;
             const previous = old?.meshIndex === m.meshIndex ? old : undefined;
             const current = previous && previous.order === order && previous.world.length === m.count*16 ? previous.world : new Float32Array(m.count*16);
@@ -354,6 +368,7 @@ export class VirtualGeometrySystem {
                 const f = n * INSTANCE_FLOATS;
                 storeU[f + 48] = m.meshIndex;
                 storeU[f + 49] = info.rootCluster;
+                storeU[f + 51] = Number(vertexCutout(m)); // virtual indexCount is unused by mesh draws
                 store[f + 53] = scale;
             }
         }
@@ -372,37 +387,89 @@ export class VirtualGeometrySystem {
 
     private readonly cullData = new Float32Array(CULL_DATA_BYTES / 4);
     /** Keep the coarse pages of the current meshes, not every mesh ever seen by this renderer. */
-    private pinMeshes(meshes: readonly VirtualMesh[]): VirtualMeshInfo[] | undefined {
-        const res = this.res!, pinned = res.pinned;
+    private pinMeshes(meshes: readonly VirtualMesh[]): Map<number, number> {
+        const res = this.res!, pinned = res.pinned, cuts = new Map<number, number>();
+        const opaque = new Set<number>(), requests = new Set<number>();
         pinned.clear();
         for (const m of meshes) {
+            if (!m.count) continue;
             const info = m.geometry.meshes[m.meshIndex]!;
+            if (vertexCutout(m)) requests.add(m.meshIndex);
+            else opaque.add(m.meshIndex);
             if (pinned.has(info.pageStart)) continue;
             const count = Math.min(info.pageCount, Math.max(1, info.pinnedPages));
             for (let p = info.pageStart; p < info.pageStart + count; p++) pinned.add(p);
+            if (info.coveragePages) cuts.set(m.meshIndex, COARSE);
+        }
+        const infoOf = (index: number) => this.geometry!.meshes[index]!;
+        // Exchange cheaper cuts first. A mixed mesh must retain its ordinary LOD roots as well.
+        const cost = (index: number): number => {
+            const info = infoOf(index), coarse = Math.max(1, info.pinnedPages);
+            const overlap = Math.min(info.coveragePages, Math.max(0, coarse - info.coverageOffset));
+            return info.coveragePages - (opaque.has(index) ? overlap : coarse);
+        };
+        const coverage: number[] = [];
+        for (const index of [...requests].filter(i => cuts.has(i)).sort((a,b) => cost(a)-cost(b))) {
+            const info = infoOf(index), extra = cost(index);
+            if (extra > 0 && pinned.size + extra > res.slotPage.length) {
+                this.stats.coverageOverBudget++;
+                continue;
+            }
+            const mixed = opaque.has(index);
+            if (!mixed) {
+                for (let i = 0; i < Math.max(1, info.pinnedPages); i++) pinned.delete(info.pageStart + i);
+            }
+            cuts.set(index, mixed ? MIXED : PROTECTED);
+            const first = info.pageStart + info.coverageOffset;
+            for (let p = first; p < first + info.coveragePages; p++) {
+                if (!pinned.has(p) && res.state[p] === 0) coverage.push(p);
+                pinned.add(p);
+            }
         }
         if (pinned.size > res.slotPage.length) {
-            throw new NovaError("NV-RENDER-0003", `virtual geometry requires ${pinned.size} coarse pages, pool holds ${res.slotPage.length}. Increase poolMB before rendering.`);
+            throw new NovaError("NV-RENDER-0003", `virtual geometry requires ${pinned.size} minimum pages, pool holds ${res.slotPage.length}. Increase poolMB before rendering.`);
         }
-        // A cold GPU has no feedback yet. A coarse cluster can lose a cutout even on a planar mesh.
-        // Avoid changing nonblocking streaming or evicting another mesh's required pages.
-        if (this.settings.blocking && this.cutout) {
-            const extra = new Map<number, number>();
-            let needed = pinned.size;
-            for (const m of meshes) {
-                if (!m.material.vertexAlpha || !(m.material.alphaTest > 0)) continue;
-                const info = m.geometry.meshes[m.meshIndex]!;
-                if (extra.has(info.pageStart)) continue;
-                extra.set(info.pageStart, info.pageCount);
-                needed += Math.max(0, info.pageCount - Math.max(1, info.pinnedPages));
-            }
-            if (needed <= res.slotPage.length) {
-                for (const [first,count] of extra) for (let p=first; p<first+count; ++p) pinned.add(p);
-            }
+        // A material edit alone does not invalidate geometry. Reuse an already complete cut
+        // after disabling vertex alpha, without initiating new loads or displacing another cut.
+        for (const index of opaque) {
+            if (requests.has(index) || !cuts.has(index)) continue;
+            const info = infoOf(index), first = info.pageStart + info.coverageOffset;
+            if (pinned.size + info.coveragePages - Math.max(1, info.pinnedPages) > res.slotPage.length) continue;
+            let p = first;
+            while (p < first + info.coveragePages && res.state[p] === 2) p++;
+            if (p < first + info.coveragePages) continue;
+            for (let i = 0; i < Math.max(1, info.pinnedPages); i++) pinned.delete(info.pageStart + i);
+            for (p = first; p < first + info.coveragePages; p++) pinned.add(p);
+            cuts.set(index, PROTECTED);
+        }
+        // When there is no protected boundary in the metadata, only a fully resident mesh
+        // guarantees a blocking cold start without waiting for the first GPU request.
+        if (this.settings.blocking) for (const index of requests) {
+            const info = infoOf(index);
+            if (info.coveragePages || pinned.size + info.pageCount - Math.max(1, info.pinnedPages) > res.slotPage.length) continue;
+            for (let i = 0; i < info.pageCount; i++) pinned.add(info.pageStart + i);
         }
         const pages: number[] = [];
         for (const p of pinned) if (res.state[p] === 0) pages.push(p);
-        if (pages.length === 0) return undefined;
+        if (pages.length === 0) return cuts;
+        if (!this.settings.blocking && coverage.length) {
+            const limit = Math.min(this.settings.maxPending - res.pending, this.settings.maxLoadsPerFrame);
+            // New coverage pages were appended after mandatory roots. Preserve their order and
+            // keep a coarse preview during a multi-frame transfer whenever a slot is available.
+            if (pages.length > limit) {
+                pages.length -= coverage.length;
+                for (const [index, mode] of cuts) {
+                    const info = infoOf(index);
+                    if (mode !== PROTECTED || !info.coverageOffset || pinned.size >= res.slotPage.length) continue;
+                    pinned.add(info.pageStart);
+                    if (res.state[info.pageStart] === 0 && pages.length < limit) pages.push(info.pageStart);
+                }
+                for (const page of coverage) {
+                    if (pages.length >= limit) break;
+                    pages.push(page);
+                }
+            }
+        }
         const candidates: number[] = [];
         if (pages.length > res.freeSlots.length) {
             if (this.settings.blocking && res.pending) this.finishLoads(true);
@@ -412,15 +479,44 @@ export class VirtualGeometrySystem {
         // Nonblocking frames may still have in-flight slots. Retry missing pages on the next update.
         // A direct storage write could race the previous draw. Use a frame-ordered upload for immediate replacement.
         this.startLoads(pages, candidates, candidates.length > 0);
-        if (this.settings.blocking || !this.cutout || !res.freeSlots.length) return undefined;
-        // Only speculate when a root was just requested. Never displace a resident or compete with feedback.
-        const roots = new Set(pages), cold: VirtualMeshInfo[] = [];
-        for (const m of meshes) {
-            if (!m.count || !m.material.vertexAlpha || !(m.material.alphaTest > 0)) continue;
-            const info = m.geometry.meshes[m.meshIndex]!;
-            if (roots.delete(info.pageStart)) cold.push(info);
+        return cuts;
+    }
+
+    private publishCuts(cuts: Map<number, number>): void {
+        const res = this.res!;
+        for (const [index, requested] of cuts) {
+            const info = this.geometry!.meshes[index]!;
+            let mode = requested;
+            if (requested !== COARSE) {
+                const first = info.pageStart + info.coverageOffset;
+                for (let p = first; p < first + info.coveragePages; p++) {
+                    if (res.state[p] === 2) continue;
+                    mode = requested === PROTECTED && res.state[info.pageStart] !== 2 ? WAITING : COARSE;
+                    break;
+                }
+                if (mode === requested) this.stats.coverageReady++;
+                else this.stats.coveragePending++;
+            }
+            const word = res.state.length + index;
+            if (res.table[word] !== mode) {
+                res.table[word] = mode;
+                this.markTable(word);
+            }
         }
-        return cold;
+    }
+
+    /** @internal Read the submitted page table without GPU readback. The same mesh can have mixed material roles. */
+    residencySnapshot(offset: number, limit: number) {
+        const res = this.res!, geometry = this.geometry!;
+        const { poolPages, residentPages, pendingLoads, coverageReady, coveragePending, coverageOverBudget } = this.stats;
+        return { total: this.instanceRanges.length, poolPages, residentPages, pendingLoads, coverageReady, coveragePending, coverageOverBudget,
+            meshes: this.instanceRanges.slice(offset,offset+limit).map(row => {
+                const info = geometry.meshes[row.meshIndex]!;
+                const mode = res.table[res.state.length + row.meshIndex];
+                const coverage = mode === PROTECTED || (mode === MIXED && row.vertexCutout) ? "protected"
+                    : mode === WAITING ? "waiting" : "feedback";
+                return { ...row, coverage, coveragePages: info.coveragePages, pageCount: info.pageCount };
+            }) };
     }
 
     private takeSlot(candidates: number[], cursor: { i: number }): number {
@@ -479,7 +575,7 @@ export class VirtualGeometrySystem {
     }
 
     /** Residency step of a frame: take the feedback of an earlier frame, start loads for the pages it asked for, finish the loads that are done. */
-    private stream(pendingAtStart: number, cold?: VirtualMeshInfo[]): void {
+    private stream(pendingAtStart: number): void {
         const res = this.res!, settings = this.settings;
         if (this.feedbackUints && this.feedbackData) {
             const u = this.feedbackUints, f = this.feedbackData;
@@ -493,7 +589,7 @@ export class VirtualGeometrySystem {
             if (wanted.length > 0) {
                 this.lastRequestClock = this.frameClock;
                 wanted.sort((a, b) => f[b * 2 + 1]! - f[a * 2 + 1]!);
-                const budget = Math.min(settings.maxLoadsPerFrame, Math.max(0, settings.maxPending - res.pending), wanted.length);
+                const budget = Math.min(settings.maxLoadsPerFrame - Math.max(0, res.pending - pendingAtStart), settings.maxPending - res.pending, wanted.length);
                 if (budget > 0) {
                     // Pages unused for a while are the victims, the oldest (and, among equals, the finest level = highest page) first.
                     const candidates: number[] = [];
@@ -508,24 +604,6 @@ export class VirtualGeometrySystem {
             }
             this.feedbackUints = null;
             this.feedbackData = null;
-        }
-        if (cold?.length) {
-            const limit = Math.min(res.freeSlots.length, settings.maxPending - res.pending,
-                settings.maxLoadsPerFrame - (res.pending - pendingAtStart));
-            const pages: number[] = [];
-            for (let depth = 0; pages.length < limit; depth++) {
-                let more = false;
-                for (const mesh of cold) {
-                    const offset = Math.max(1, mesh.pinnedPages) + depth;
-                    if (offset >= mesh.pageCount) continue;
-                    more = true;
-                    const p = mesh.pageStart + offset;
-                    if (res.state[p] === 0) pages.push(p);
-                    if (pages.length >= limit) break;
-                }
-                if (!more) break;
-            }
-            this.startLoads(pages);
         }
         this.finishLoads(settings.blocking);
     }

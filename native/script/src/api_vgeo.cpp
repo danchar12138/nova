@@ -156,7 +156,7 @@ struct BakeKey {
     }
     fs::path file(fs::path base, bool compress) {
         number(compress);
-        const auto suffix = std::format("-vg3-m-{:016x}", value);
+        const auto suffix = std::format("-vg4-m-{:016x}", value);
         fs::path name = base.stem();
         name += suffix;
         name += base.extension();

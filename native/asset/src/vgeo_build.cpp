@@ -42,12 +42,14 @@ struct WorkCluster {
     int32_t consumer = -1;         // group that consumed this cluster
     bool first = false;
     bool leaf = false;
+    bool relaxed = false;
     uint32_t page = 0, offset = 0;
 };
 
 struct WorkGroup {
     std::vector<uint32_t> inputs;
     uint32_t level = 0;
+    bool relaxed = false;
     uint32_t childStart = 0;
 };
 
@@ -323,25 +325,31 @@ Result<VgBuiltMesh> buildVgMesh(const VgSource& input) {
                         err = err2;
                     }
                 }
-                if (outCount == 0) continue;   // fully collapsed: nothing to draw coarser
+                // An empty group would disconnect all its descendants, even at full detail.
+                if (outCount == 0) {
+                    simplified = merged;
+                    outCount = merged.size();
+                    err = 0;
+                }
                 simplified.resize(outCount);
 
                 WorkGroup g;
                 g.inputs = inputs;
                 g.level = level;
                 const int32_t gi = static_cast<int32_t>(groups.size());
-                const size_t firstNew = cl.size();
+                g.relaxed =
+                    relaxed || std::any_of(inputs.begin(), inputs.end(), [&](uint32_t id) { return cl[id].relaxed; });
                 std::vector<uint32_t> outs = splitIntoClusters(simplified, positions, vertexCount, cl);
                 const float absErr = std::max({err, childError, relaxed ? 2.0f * sphere.r : 0.0f});
                 for (size_t k = 0; k < outs.size(); ++k) {
                     WorkCluster& o = cl[outs[k]];
                     o.group = gi;
+                    o.relaxed = g.relaxed;
                     o.lodError = absErr;
                     o.lodSphere = sphere;
                     o.first = k == 0;
                     next.push_back(outs[k]);
                 }
-                (void)firstNew;
                 for (uint32_t c : inputs) cl[c].consumer = gi;
                 groups.push_back(std::move(g));
             }
@@ -372,7 +380,16 @@ Result<VgBuiltMesh> buildVgMesh(const VgSource& input) {
     std::vector<uint32_t> groupOrder(groups.size());
     std::iota(groupOrder.begin(), groupOrder.end(), 0u);
     std::stable_sort(groupOrder.begin(), groupOrder.end(), [&](uint32_t a, uint32_t b) { return groups[a].level > groups[b].level; });
-    for (uint32_t g : groupOrder) units.push_back({groups[g].inputs, 0});
+    // Place the first protected descendants of relaxed nodes together. Keep whole input groups
+    // atomic so ordinary feedback traversal still works with less memory than this cut needs.
+    for (uint32_t g : groupOrder) {
+        const auto& inputs = groups[g].inputs;
+        const bool boundary = groups[g].relaxed &&
+                              std::any_of(inputs.begin(), inputs.end(), [&](uint32_t id) { return !cl[id].relaxed; });
+        units.push_back({inputs, !groups[g].relaxed ? 2u : boundary ? 1u : 0u});
+    }
+    std::stable_sort(units.begin(), units.end(), [](const Unit& a, const Unit& b) { return a.order < b.order; });
+    uint32_t firstCoverage = UINT32_MAX, coveragePages = 0;
 
     VgBuiltMesh out;
     std::vector<uint8_t> page;
@@ -387,6 +404,11 @@ Result<VgBuiltMesh> buildVgMesh(const VgSource& input) {
         for (uint32_t c : u.clusters) bytes += blobs[c].size();
         if (bytes > kVgPageBytes) return makeError(err::ASSET_1, "virtual geometry: a cluster group does not fit into a page");
         if (page.size() + bytes > kVgPageBytes) flush();
+        if (u.order == 1) {
+            const auto index = static_cast<uint32_t>(out.pages.size());
+            firstCoverage = std::min(firstCoverage, index);
+            coveragePages = index - firstCoverage + 1;
+        }
         for (uint32_t c : u.clusters) {
             cl[c].page = static_cast<uint32_t>(out.pages.size());
             cl[c].offset = static_cast<uint32_t>(page.size());
@@ -410,7 +432,8 @@ Result<VgBuiltMesh> buildVgMesh(const VgSource& input) {
         std::memcpy(r.lodSphere, c.lodSphere.c, 12);
         r.lodSphere[3] = c.lodSphere.r;
         r.lodError = c.lodError;
-        const uint32_t flags = (c.first ? kVgFlagFirstOutput : 0u) | (c.leaf ? kVgFlagLeaf : 0u);
+        const uint32_t flags =
+            (c.relaxed ? kVgFlagRelaxed : 0u) | (c.first ? kVgFlagFirstOutput : 0u) | (c.leaf ? kVgFlagLeaf : 0u);
         r.counts = static_cast<uint32_t>(c.tris.size() / 3) | (static_cast<uint32_t>(c.verts.size()) << 8) | (flags << 16);
         r.offset = c.offset;
         r.page = c.page;
@@ -440,6 +463,8 @@ Result<VgBuiltMesh> buildVgMesh(const VgSource& input) {
     m.rootCluster = root;
     m.pageCount = static_cast<uint32_t>(out.pages.size());
     m.pinnedPages = std::min<uint32_t>(m.pageCount, 2);
+    m.coverageOffset = coveragePages ? firstCoverage : 0;
+    m.coveragePages = coveragePages;
     m.triangles = static_cast<uint32_t>(src.indices.size() / 3);
     m.levels = level + 1;
     return out;

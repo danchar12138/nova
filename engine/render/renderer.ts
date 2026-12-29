@@ -1346,6 +1346,8 @@ export class Renderer {
     }
 
     /** Inspect current objects of the last packed mesh list. `imageAxes` samples triangle zero only.
+     * Active virtual raster draws appear separately under `virtualGeometry` with the same offset and limit.
+     * Compare requested vertex cutouts with protected, waiting or feedback traversal and pool pressure.
      * `rayCutout` identifies packed meshes using tightened acceleration inputs. See {@link Mesh.trimRayCutouts}.
      * `submitted` reads the last GPU table by material ID. Compare `specularAA` and base/coat variance
      * bindings with current material properties. Binding alone does not prove visibility or pixel contribution.
@@ -1360,7 +1362,9 @@ export class Renderer {
         }
         if (typeof audit !== "boolean") throw new NovaError("NV-RENDER-0001", "expected boolean audit");
         const reports = new Map<number, GeometryAudit>();
-        return { frame: this.info.frame, total: this.lastDrawables.length, offset, meshes: this.lastDrawables.slice(offset, offset + limit).map((mesh, i) => {
+        return { frame: this.info.frame, total: this.lastDrawables.length, offset,
+            ...(this.virtualGeometry.active ? {virtualGeometry: this.virtualGeometry.residencySnapshot(offset,limit)} : {}),
+            meshes: this.lastDrawables.slice(offset, offset + limit).map((mesh, i) => {
             const slot = this.slots[offset + i]!, mat = mesh.material;
             const flags = this.materialFlags[slot.materialIndex]!, modes = this.normalFilters[slot.materialIndex]!;
             const submitted = {

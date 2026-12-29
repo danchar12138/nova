@@ -6,6 +6,7 @@ static const uint kVgPageBytes = 131072u;
 static const uint kVgVertexBytes = 20u;
 static const uint kVgFlagFirstOutput = 1u;
 static const uint kVgFlagLeaf = 2u;
+static const uint kVgFlagRelaxed = 4u;
 static const uint kVgNoPage = 0xffffffffu;
 static const uint kInstanceVirtual = 64u;   // an InstanceData record of a virtual mesh: vertexBuffer = mesh index, indexBuffer = root cluster, pad0 = max scale (float)
 

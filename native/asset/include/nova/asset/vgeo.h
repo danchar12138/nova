@@ -39,6 +39,7 @@ inline constexpr uint32_t kVgNoPage = 0xffffffffu;
 
 /// Cluster flags (high 16 bits of `counts`).
 inline constexpr uint32_t kVgFlagFirstOutput = 1;   // the first cluster of its producer group: the only one that expands the group
+inline constexpr uint32_t kVgFlagRelaxed = 4;       // this cluster or a descendant relaxed alpha protection
 inline constexpr uint32_t kVgFlagLeaf = 2;          // finest level: no producer group
 
 /// 64 bytes, read by shaders/nova/vgeo.slang (same layout).
@@ -70,7 +71,8 @@ struct VgMesh {
     uint32_t pinnedPages;    // the first pages (coarse levels) stay resident
     uint32_t triangles;      // triangles of the finest level
     uint32_t levels;
-    uint32_t reserved[2];
+    uint32_t coverageOffset;  // relative to pageStart, first page of the protected cut
+    uint32_t coveragePages;   // zero when regular traversal suffices
 };
 static_assert(sizeof(VgMesh) == 80);
 

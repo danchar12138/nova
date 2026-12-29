@@ -124,6 +124,10 @@ export interface VirtualMeshInfo {
     pageStart: number;
     pageCount: number;
     pinnedPages: number;
+    /** First page of the cut preserving vertex-alpha boundaries, relative to pageStart. */
+    coverageOffset: number;
+    /** Pages needed to skip all clusters that relaxed vertex-alpha locks. Zero if no cut was baked. */
+    coveragePages: number;
     /** Triangles of the finest level. */
     triangles: number;
     /** Levels of the cluster hierarchy. */
@@ -173,7 +177,7 @@ export class VirtualGeometry {
             this.meshes.push({
                 center: [f[o]!, f[o + 1]!, f[o + 2]!], radius: f[o + 3]!, boundsMin: [f[o + 4]!, f[o + 5]!, f[o + 6]!], boundsMax: [f[o + 8]!, f[o + 9]!, f[o + 10]!],
                 clusterStart: u[o + 7]!, clusterCount: u[o + 11]!, rootCluster: u[o + 12]!, pageStart: u[o + 13]!, pageCount: u[o + 14]!, pinnedPages: u[o + 15]!,
-                triangles: u[o + 16]!, levels: u[o + 17]!,
+                triangles: u[o + 16]!, levels: u[o + 17]!, coverageOffset: u[o + 18]!, coveragePages: u[o + 19]!,
             });
         }
     }
